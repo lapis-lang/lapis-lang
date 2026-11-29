@@ -163,6 +163,13 @@ production below.
 A comment's content is **free text**: it may contain tabs, and any other character except an
 unbalanced `*/`. The whitespace rules below apply to code only.
 
+**Metasyntax is not decoration — it is why the scanner cannot be a production.** Written as a
+production, this rule is genuinely ambiguous: a run of `n` delimiters has `2^n` derivations (each
+`/*` may lex as one opener or two lone characters), and the engine keeps every distinct derivation,
+so `/* a/*a/*… */` costs exponential time in the number of runs. Scanning before any token phase is
+what makes the counter sufficient. Two consequences are tracked: the cost, and whether nesting
+should survive at all (`overview.md` §12.80).
+
 ### 2.7 Whitespace
 
 ```

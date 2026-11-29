@@ -19,6 +19,7 @@ import { DataType, Family, Field, Variant } from "../src/core/types.ts"
 import {
     createLawHarness,
     createOpFixtures,
+    createPatternType,
     createStackType,
     NatSourceGrammar,
 } from "./fixtures.ts"
@@ -171,7 +172,8 @@ Deno.test("renderSource: a token renders as its bare type name and round-trips",
     // name-lexed source). `Pat("x")` is NOT LC syntax: it was the old
     // renderer's output and failed to re-parse (the malformed-candidate
     // bug this contract fixes).
-    const rendered = new TokenVal("Pat", "Pat").renderSource()
+    const pat = createPatternType("Pat", ["[a-z]+"])
+    const rendered = new TokenVal(pat, "Pat").renderSource()
     assertEquals(rendered, "Pat")
 })
 
@@ -182,7 +184,7 @@ Deno.test("renderSource: a deviant token (text ≠ type name) declines", () => {
     // enumerated matched texts are TEXTS, not pattern sources — has no
     // source form: `match("<text>")` would not re-evaluate, and the
     // round-trip judgment never emits a malformed candidate.
-    assertEquals(new TokenVal("Pat", "x").renderSource(), undefined)
+    assertEquals(new TokenVal(createPatternType("Pat", ["[a-z]+"]), "x").renderSource(), undefined)
 })
 
 Deno.test("renderSource: a closure-valued field declines the whole candidate", () => {

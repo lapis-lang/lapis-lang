@@ -192,7 +192,7 @@ Deno.test("elaborate: a fold with `in:` installs, types and evaluates", () => {
     // `Nat → Nat → Nat`.
     const { operations, registry, opRegistry } = pipeline(NAT_PICK)
     assertEquals(operations.length, 1)
-    assertEquals(opRegistry.lookup("pick")?.paramTypes.length, 2)
+    assertEquals(opRegistry.unique("pick")?.paramTypes.length, 2)
 
     const def = operations[0]!.definition
     const value = evalOf(`(${def}) Zero() Succ(Zero())`, registry)[0]
@@ -415,7 +415,7 @@ Deno.test("elaborate: a non-carrier `out:` installs and keeps its declared type"
     // The declaration and the registry must agree; comparing the declaration
     // alone would pass even if the *definition* had inferred something else.
     assertEquals(op.resultType.toString(), "Bool")
-    assertEquals(opRegistry.lookup("isZero")?.resultType.toString(), "Bool")
+    assertEquals(opRegistry.unique("isZero")?.resultType.toString(), "Bool")
     // The carrier is still the parameter — the seed change must not have
     // narrowed the fold's domain. Looked up by name so the assertion does not
     // depend on the declaration order in the fixture.
@@ -1045,7 +1045,7 @@ data Holder
     fold pick <in: B, out: B>
         H other -> other
 `)
-    assertEquals(result.opRegistry.lookup("pick"), undefined)
+    assertEquals(result.opRegistry.unique("pick"), undefined)
     assertEquals(result.operations.length, 0)
     // The types are still published — the failure is per-operation.
     assertEquals(result.registry.lookup("Holder"), result.types.find((t) => t.name === "Holder"))
@@ -1055,7 +1055,7 @@ Deno.test("elaborate: a well-formed fold enters `Ω`", () => {
     const result = elaborateVerdictOf(STACK_TOP)
     assertEquals(result.ok, true)
     assertEquals(result.errors, [])
-    const sealed = result.opRegistry.lookup("top")
+    const sealed = result.opRegistry.unique("top")
     assert(sealed !== undefined)
     assertEquals(sealed.name, "top")
     assertEquals(sealed.definition, result.operations[0]?.definition)
@@ -1078,8 +1078,8 @@ data Holder
     assertEquals(result.ok, false)
     assertEquals(result.errors.map((e) => e.operation), ["bad"])
     assertEquals(result.operations.map((o) => o.name), ["good"])
-    assert(result.opRegistry.lookup("good") !== undefined)
-    assertEquals(result.opRegistry.lookup("bad"), undefined)
+    assert(result.opRegistry.unique("good") !== undefined)
+    assertEquals(result.opRegistry.unique("bad"), undefined)
 })
 
 Deno.test("elaborate: an operation the core cannot install is `not-well-formed`", () => {
@@ -1142,7 +1142,7 @@ Deno.test("elaborate: a fold whose result is not its carrier installs", () => {
     // deciding it: the emitted text and the declared signature are what agree.
     const result = pipeline(SIZE_LIST)
     assertEquals(result.operations.length, 1)
-    assertEquals(result.opRegistry.lookup("size")?.resultType.toString(), "Nat")
+    assertEquals(result.opRegistry.unique("size")?.resultType.toString(), "Nat")
     assertEquals(
         result.operations[0]?.definition,
         "\\e:List. fold [List] e { Nil() -> Zero(), Cons(head rest) -> Succ(rest) }",
@@ -1261,7 +1261,7 @@ Deno.test("elaborate: structural recursion installs without a self-call", () => 
         result.operations[0]?.definition,
         "\\e:Nat. \\in_:Nat. fold [Nat] e { Zero() -> in_, Succ(pred) -> Succ(pred) }",
     )
-    assert(result.opRegistry.lookup("add") !== undefined)
+    assert(result.opRegistry.unique("add") !== undefined)
 })
 
 Deno.test("elaborate: a structurally recursive operation computes its sum", () => {
@@ -1289,4 +1289,82 @@ Deno.test("elaborate: a structurally recursive operation computes its sum", () =
     assertEquals(add(0, 1), 1)
     assertEquals(add(1, 1), 2)
     assertEquals(add(2, 3), 5)
+})
+
+// ── Operation identity: Ω is keyed by (owner, name) ──────────────────────
+
+/** Two types, each declaring a well-typed `size`, both computing. */
+const TWO_OWNERS = `data Nat
+    Zero
+    Succ pred: Family
+
+    fold size <out: Nat>
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+
+data Tree
+    Leaf
+    Node left: Family right: Family
+
+    fold size <out: Nat>
+        Leaf -> Zero
+        Node left right -> Succ pred: left
+`
+
+Deno.test("identity: two types may each declare `size`, and both install", () => {
+    // The finding this replaces: the second declaration was rejected with
+    // "operation is already declared in Ω" while resolution said the program
+    // was fine. Each `size` is over its own carrier, so both are entries.
+    const { operations, opRegistry } = pipeline(TWO_OWNERS)
+
+    assertEquals(operations.map((op) => op.name), ["size", "size"])
+    assertEquals(opRegistry.ownersOf("size").map((op) => op.owner), ["Nat", "Tree"])
+    assertEquals(opRegistry.lookup("Nat", "size")?.resultType.toString(), "Nat")
+    assertEquals(opRegistry.lookup("Tree", "size")?.resultType.toString(), "Nat")
+})
+
+Deno.test("identity: each owner's operation computes on its own carrier", () => {
+    // Installation alone does not distinguish the two — a swapped pair would
+    // install just as happily. The assertion is on the value: `Nat`'s `size` is
+    // its depth, `Tree`'s counts the left spine.
+    const { registry, opRegistry } = pipeline(TWO_OWNERS)
+
+    const sizeOf = (term: string): number | undefined => {
+        const forest = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ]
+        if (forest.length !== 1) return undefined
+        const magnitude = (value: unknown): number => {
+            if (!(value instanceof VariantVal)) throw new Error("not a variant")
+            return value.variantName === "Zero" ? 0 : 1 + magnitude([...value.fields.values()][0])
+        }
+        return magnitude(forest[0])
+    }
+
+    assertEquals(sizeOf("#size(Succ(Succ(Zero())))"), 2)
+    // One `Node` layer plus its left child, which is a `Leaf`.
+    assertEquals(sizeOf("#size(Node(Leaf(), Leaf()))"), 1)
+})
+
+Deno.test("identity: a duplicate within one owner is rejected, naming the owner", () => {
+    // The other half of the rule: two owners may share a name, one owner may
+    // not declare it twice, and the message says which owner.
+    const { ok, errors } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+    fold size <out: Nat>
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+
+    fold size <out: Nat>
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+`)
+    assertEquals(ok, false)
+    assert(
+        errors.some((e) => e.message?.includes(`already declared on "Nat"`) === true),
+        `expected the owner to be named, got: ${errors.map((e) => e.message).join(" | ")}`,
+    )
 })

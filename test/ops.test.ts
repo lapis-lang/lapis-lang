@@ -15,7 +15,9 @@ import {
     OpRegistry,
     OpSig,
 } from "../src/index.ts"
-import { Any, FunType, Nothing, TypeEnv } from "../src/core/types.ts"
+import { Any, Family, FunType, Nothing, TypeEnv } from "../src/core/types.ts"
+import { DataType, Field, Variant } from "../src/core/types.ts"
+import { TypeRegistry } from "../src/core/grammar.ts"
 import { type Value, ValueEnv, VariantVal } from "../src/core/values.ts"
 import { createOpFixtures, createTestFixtures } from "./fixtures.ts"
 
@@ -78,8 +80,8 @@ Deno.test("Ω: declare accepts an acyclic chain (mul references earlier add)", (
     // createOpFixtures declares add then mul (mul references add) — if the
     // acyclicity check rejected valid chains, fixture construction would throw.
     const { opRegistry } = createOpFixtures()
-    assertEquals(opRegistry.lookup("add") !== undefined, true)
-    assertEquals(opRegistry.lookup("mul") !== undefined, true)
+    assertEquals(opRegistry.unique("add") !== undefined, true)
+    assertEquals(opRegistry.unique("mul") !== undefined, true)
 })
 
 Deno.test("Ω: declare rejects self-reference", () => {
@@ -116,7 +118,7 @@ Deno.test("Ω: the scan's exclusions — built-in call forms are not op referenc
         new OpSig("usesMatch", [nat], nat, 'match("[0-9]+")'),
         permissive,
     )
-    assertEquals(ops.lookup("usesMatch") !== undefined, true)
+    assertEquals(ops.unique("usesMatch") !== undefined, true)
 })
 
 Deno.test("Ω: the scan's boundaries — what is not an op application", () => {
@@ -146,7 +148,7 @@ Deno.test("Ω: the scan ignores quoted pattern text", () => {
     // strips quoted spans before matching.
     const ops = new OpRegistry()
     ops.declare(new OpSig("quoted", [nat], nat, 'match("#foo(bar)")'), permissive)
-    assertEquals(ops.lookup("quoted") !== undefined, true)
+    assertEquals(ops.unique("quoted") !== undefined, true)
 })
 
 Deno.test("Ω: the scan catches a symbolic op reference", () => {
@@ -172,7 +174,7 @@ Deno.test("Ω: the scan still catches genuine op references inside definitions",
     // And once declared, the reference is accepted (acyclic chain).
     ops.declare(new OpSig("known", [nat], nat, "\\x:Nat. x"), permissive)
     ops.declare(new OpSig("refsKnown", [nat], nat, "#known(x)"), permissive)
-    assertEquals(ops.lookup("refsKnown") !== undefined, true)
+    assertEquals(ops.unique("refsKnown") !== undefined, true)
 })
 
 Deno.test("Ω: declare rejects a duplicate operation name", () => {
@@ -213,7 +215,7 @@ Deno.test("Ω: an operation may be named with a reserved word", () => {
     // declaraable and appliable — `#fold(a, b)` is an op application.
     const ops = new OpRegistry()
     ops.declare(new OpSig("fold", [nat, nat], nat, "\\x:Nat. \\y:Nat. x"), permissive)
-    assertEquals(ops.lookup("fold") !== undefined, true)
+    assertEquals(ops.unique("fold") !== undefined, true)
 })
 
 // ── Ω: well-formedness — the definition types as the declared signature ──────
@@ -275,7 +277,7 @@ Deno.test("Ω: declare accepts a definition that is well-formed", () => {
         tc.opWellFormedness,
     )
     assertEquals(sealed.checked, true)
-    assertEquals(ops.lookup("identity") !== undefined, true)
+    assertEquals(ops.unique("identity") !== undefined, true)
 })
 
 Deno.test("Ω: well-formedness checks against the earlier-declared operations", () => {
@@ -745,4 +747,198 @@ Deno.test("E-Op: a well-formed definition still evaluates deterministically", ()
     const [val] = result
     assert(val instanceof VariantVal)
     assertEquals(natDepth(val), 2)
+})
+
+// ── Ω: operation identity is (owner, name) ───────────────────────────────
+
+Deno.test("identity: two owners may each declare an operation of one name", () => {
+    // `size` on Nat and on Bool are different operations: each is over its own
+    // carrier (`lc.md` §2.5), so the second is not a redeclaration.
+    const { ops, tc } = checkedOps()
+    const first = ops.declare(
+        new OpSig(
+            "size",
+            [nat],
+            nat,
+            "\\x:Nat. fold [Nat] x { Zero() -> Zero(), Succ(p) -> Succ(p) }",
+        ),
+        tc.opWellFormedness,
+    )
+    const second = ops.declare(
+        new OpSig(
+            "size",
+            [bool],
+            nat,
+            "\\b:Bool. fold [Bool] b { True() -> Zero(), False() -> Zero() }",
+        ),
+        tc.opWellFormedness,
+    )
+
+    assertEquals(first.owner, "Nat")
+    assertEquals(second.owner, "Bool")
+    assertEquals(ops.lookup("Nat", "size"), first)
+    assertEquals(ops.lookup("Bool", "size"), second)
+    assertEquals(ops.ownersOf("size").length, 2)
+})
+
+Deno.test("identity: a redeclaration within ONE owner is still rejected", () => {
+    const { ops, tc } = checkedOps()
+    const def = "\\x:Nat. fold [Nat] x { Zero() -> Zero(), Succ(p) -> p }"
+    ops.declare(new OpSig("size", [nat], nat, def), tc.opWellFormedness)
+
+    assertThrows(
+        () => ops.declare(new OpSig("size", [nat], nat, def), tc.opWellFormedness),
+        OpDeclarationError,
+        "already declared on",
+    )
+})
+
+Deno.test("identity: the owner is the carrier, derived from paramTypes[0]", () => {
+    // `lc.md` §2.5 pins the carrier as the first parameter, so the owner is
+    // read off the signature rather than stored separately — a stored copy
+    // could disagree with it.
+    const sig = new OpSig("f", [bool, nat], nat, "\\b:Bool. \\n:Nat. n")
+    assertEquals(sig.owner, "Bool")
+})
+
+Deno.test("identity: the receiver selects which owner's operation a call means", () => {
+    // Both are installed under one name. `#size(...)` resolves by the type of
+    // its first argument, so each carrier gets its own definition — here the
+    // two disagree, which is what makes the assertion discriminating.
+    const { ops, tc } = checkedOps()
+    ops.declare(
+        new OpSig(
+            "size",
+            [nat],
+            nat,
+            // A Nat's size is its depth.
+            "\\x:Nat. fold [Nat] x { Zero() -> Zero(), Succ(p) -> Succ(p) }",
+        ),
+        tc.opWellFormedness,
+    )
+    ops.declare(
+        new OpSig(
+            "size",
+            [bool],
+            nat,
+            // A Bool's size is always zero.
+            "\\b:Bool. fold [Bool] b { True() -> Zero(), False() -> Zero() }",
+        ),
+        tc.opWellFormedness,
+    )
+
+    const evalWith = (
+        src: string,
+    ) => [...new LCEval().setRegistry(registry).setOpRegistry(ops).parseWith(src, new ValueEnv())]
+
+    const natResult = evalWith("#size(Succ(Succ(Zero())))")
+    assertEquals(natResult.length, 1)
+    assertEquals(natDepth(natResult[0]), 2)
+
+    const boolResult = evalWith("#size(True())")
+    assertEquals(boolResult.length, 1)
+    assertEquals(natDepth(boolResult[0]), 0)
+})
+
+Deno.test("identity: the receiver selects the child's entry, not the parent's", () => {
+    // The one case where "the receiver selects" and "first declared wins"
+    // disagree: a child receiver also satisfies the parent's signature (width
+    // subtyping), so a first-pick would silently run the PARENT's definition on
+    // a child value. The two definitions differ, so the result discriminates.
+    const list = DataType.define("List")
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", Family)]),
+        )
+        .build()
+    const intList = DataType.define("IntList", list)
+        .addVariant(new Variant("Cons", [new Field("head", Any), new Field("rest", Family)]))
+        .build()
+
+    const registry = new TypeRegistry()
+    registry.register(list)
+    registry.register(intList)
+    registry.register(nat)
+    const ops = new OpRegistry()
+    // The permissive checker: these assertions are about which OWNER the
+    // registry selects, not about whether the definitions type-check.
+
+    // Declared parent-first, so "first pick" would choose `List`.
+    ops.declare(
+        new OpSig("depth", [list], nat, "\\l:List. Zero()"),
+        permissive,
+    )
+    ops.declare(
+        new OpSig("depth", [intList], nat, "\\l:IntList. Zero()"),
+        permissive,
+    )
+
+    assertEquals(ops.ownersOf("depth").map((op) => op.owner), ["List", "IntList"])
+    assertEquals(ops.lookupBy(intList, "depth")?.owner, "IntList", "the child's own entry")
+    assertEquals(ops.lookupBy(list, "depth")?.owner, "List", "the parent's, for a parent receiver")
+})
+
+Deno.test("identity: an ambiguous name on a carrier that declares none selects nothing", () => {
+    // `size` belongs to two owners. A receiver of a THIRD carrier declares no
+    // entry and has no parent to delegate to, so the application has no
+    // entry — it must not first-pick either candidate.
+    const { ops, tc } = checkedOps()
+    ops.declare(
+        new OpSig(
+            "size",
+            [nat],
+            nat,
+            "\\x:Nat. fold [Nat] x { Zero() -> Zero(), Succ(p) -> Succ(p) }",
+        ),
+        tc.opWellFormedness,
+    )
+    ops.declare(
+        new OpSig(
+            "size",
+            [bool],
+            nat,
+            "\\b:Bool. fold [Bool] b { True() -> Zero(), False() -> Zero() }",
+        ),
+        tc.opWellFormedness,
+    )
+
+    assertEquals(ops.ownersOf("size").length, 2, "the name is ambiguous by construction")
+    assertEquals(ops.lookup("Stack", "size"), undefined, "Stack declares none")
+
+    // A `Stack` receiver: neither candidate matches it, so T-Op's owner premise
+    // fails and the term is ill-typed (an empty forest).
+    const typed = [
+        ...new LCTypeCheck().setRegistry(registry).setOpRegistry(ops)
+            .parseWith("#size(Empty())", new TypeEnv()),
+    ]
+    assertEquals(typed.length, 0, "no entry for Stack → no parse, not a first-pick")
+
+    // The control: a receiver that DOES declare the name still resolves, so the
+    // assertion above is about selection and not about the term being malformed.
+    const control = [
+        ...new LCTypeCheck().setRegistry(registry).setOpRegistry(ops)
+            .parseWith("#size(Zero())", new TypeEnv()),
+    ]
+    assertEquals(control.length, 1, "Nat declares size → resolves")
+})
+
+Deno.test("identity: a name one owner declares needs no receiver to resolve", () => {
+    // Selection only disambiguates. With a single owner there is nothing to
+    // choose, so a caller that cannot determine the receiver's type — a
+    // capture scan binding a recursive field to ⊥ (`lc.md` §5.2) — still
+    // resolves. This is what keeps a definition that applies an earlier op
+    // type-checkable.
+    const { ops, tc } = checkedOps()
+    ops.declare(
+        new OpSig(
+            "add",
+            [nat, nat],
+            nat,
+            "\\x:Nat. \\y:Nat. fold [Nat] x { Zero() -> y, Succ(p) -> Succ(p) }",
+        ),
+        tc.opWellFormedness,
+    )
+
+    assertEquals(ops.lookupBy(undefined, "add")?.owner, "Nat")
+    assertEquals(ops.lookupBy(Nothing, "add")?.owner, "Nat")
 })

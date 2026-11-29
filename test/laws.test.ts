@@ -345,7 +345,7 @@ Deno.test("screen: idempotent on mul is falsified (mul(2,2) ≠ 2)", () => {
         () =>
             screenLaw(
                 { kind: "idempotent", target: "mul" },
-                opRegistry.lookup("mul")!,
+                opRegistry.unique("mul")!,
                 opRegistry,
                 evalOf,
             ),
@@ -375,7 +375,7 @@ Deno.test("screen: LawError carries the counterexample", () => {
     try {
         screenLaw(
             { kind: "identity", target: "add", argument: "Succ(Zero())" },
-            opRegistry.lookup("add")!,
+            opRegistry.unique("add")!,
             opRegistry,
             evalOf,
         )
@@ -450,7 +450,7 @@ Deno.test("screen: identity requires BOTH directions — proj2's right identity 
         () =>
             screenLaw(
                 { kind: "identity", target: "proj2", argument: "Zero()" },
-                ops.lookup("proj2")!,
+                ops.unique("proj2")!,
                 ops,
                 makeEvalTerm(ev),
             ),
@@ -468,7 +468,7 @@ Deno.test("screen: commutative falsified — the Cartesian sweep reaches a ≠ b
         () =>
             screenLaw(
                 { kind: "commutative", target: "proj2" },
-                ops.lookup("proj2")!,
+                ops.unique("proj2")!,
                 ops,
                 makeEvalTerm(ev),
             ),
@@ -496,7 +496,7 @@ Deno.test("screen: absorbing requires BOTH directions — proj1 annihilates from
         () =>
             screenLaw(
                 { kind: "absorbing", target: "proj1", argument: "Zero()" },
-                ops.lookup("proj1")!,
+                ops.unique("proj1")!,
                 ops,
                 makeEvalTerm(ev),
             ),
@@ -524,7 +524,7 @@ Deno.test("screen: involutory falsified on identity-like op", () => {
         () =>
             screenLaw(
                 { kind: "involutory", target: "succOp" },
-                ops.lookup("succOp")!,
+                ops.unique("succOp")!,
                 ops,
                 makeEvalTerm(ev),
             ),
@@ -552,7 +552,7 @@ Deno.test("screen: an instance that evaluates to error sentinels is skipped, not
     // ho2 is non-screenable (function-typed param) — the screen declines.
     const checked = screenLaw(
         { kind: "associative", target: "ho2" },
-        ops.lookup("ho2")!,
+        ops.unique("ho2")!,
         ops,
         evalOf,
     )
@@ -616,7 +616,7 @@ Deno.test("screen: heterogeneous commutative — passed with zero coverage (all 
     const ev = new LCEval().setRegistry(registry).setOpRegistry(ops)
     const checked = screenLaw(
         { kind: "commutative", target: "trunc" },
-        ops.lookup("trunc")!,
+        ops.unique("trunc")!,
         ops,
         makeEvalTerm(ev),
     )
@@ -644,7 +644,7 @@ Deno.test("screen: a non-screenable domain (higher-order op) is declined, not fa
     const e = laws()
     const checked = screenLaw(
         { kind: "associative", target: "ho" },
-        ops.lookup("ho")!,
+        ops.unique("ho")!,
         ops,
         evalOf,
     )
@@ -956,7 +956,7 @@ Deno.test({
 // ── Fixtures (keep the fixture surface exercised) ─────────────────────────────
 
 Deno.test("fixtures: the op registry exposes the fixture operations", () => {
-    assert(opRegistry.lookup("add") !== undefined)
-    assert(opRegistry.lookup("mul") !== undefined)
+    assert(opRegistry.unique("add") !== undefined)
+    assert(opRegistry.unique("mul") !== undefined)
     void bool
 })

@@ -411,7 +411,7 @@ export function screenLaw(
 
     // Distributive's relational operand operation must be screenable too.
     if (RELATIONAL_KINDS.includes(law.kind)) {
-        const other = omega.lookup(law.argument!)
+        const other = omega.unique(law.argument!)
         if (!other || !screenableDomain(other)) return { outcome: "declined" }
     }
 
@@ -790,7 +790,7 @@ function patternSpaceOf(
             )
         }
     }
-    let enumerated: readonly TokenVal[] = [...seen].map((text) => new TokenVal(type.name, text))
+    let enumerated: readonly TokenVal[] = [...seen].map((text) => new TokenVal(type, text))
     if (spec) {
         enumerated = filterTokenSubSpace(enumerated, spec, law.target, type.name, eval_)
         if (enumerated.length === 0) {
@@ -992,7 +992,7 @@ export function inhabitantsUpToSize(
             )
         }
         const tokens: Value[] = [...strings]
-            .map((text) => new TokenVal(type.name, text))
+            .map((text) => new TokenVal(type, text))
         if (!type.hasVariants) {
             // A pattern-ONLY carrier's space is exactly the token set —
             // sort to the certificate's per-length order and return.
@@ -1149,7 +1149,7 @@ function spaceUpToSize(
                     const strings = typeUnionStrings(fieldType, tokenLen, PREFIX_BUDGET)
                     const fieldTokens: readonly Value[] = strings === undefined ? [] : [...strings]
                         .filter((text) => text.length === tokenLen)
-                        .map((text) => new TokenVal(fieldType.name, text))
+                        .map((text) => new TokenVal(fieldType, text))
                     return [...variantSpace, ...fieldTokens]
                 }
                 if (fieldType instanceof DataType && fieldType.patterns.length > 0) {
@@ -1172,7 +1172,7 @@ function spaceUpToSize(
                     const tokenLen = size - 1
                     return strings === undefined ? [] : [...strings]
                         .filter((text) => text.length === tokenLen)
-                        .map((text) => new TokenVal(fieldType.name, text))
+                        .map((text) => new TokenVal(fieldType, text))
                 }
                 return [] as readonly Value[]
             })
@@ -1682,7 +1682,7 @@ export function declareCheckedLaw(
     /** The derivation certificate (defined only on the derivable regime). */
     derivation: DerivationCertificate | undefined
 } {
-    const op = omega.lookup(law.target)
+    const op = omega.unique(law.target)
     if (!op) {
         throw new LawDeclarationError(law.target, "the target operation is not declared in Ω")
     }

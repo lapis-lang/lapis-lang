@@ -471,11 +471,12 @@ Deno.test("renderSource: a direct-constructed token with arbitrary text declines
     // NOT re-evaluate (42 is not a declared pattern), and the round-trip
     // judgment never emits a partial render. This is the law_testing.test's
     // original decline contract, now route-qualified.
-    const deviant = new TokenVal("NatPat", "42")
+    const natPat = createPatternType("NatPat", ["[0-9]+"])
+    const deviant = new TokenVal(natPat, "42")
     assertEquals(deviant.renderSource(), undefined)
     // The escape-payload token (text = a pattern source) is also declined
     // on the default route — the route, not the text, decides.
-    const notIntroduced = new TokenVal("NatPat", "[0-9]+")
+    const notIntroduced = new TokenVal(natPat, "[0-9]+")
     assertEquals(notIntroduced.renderSource(), undefined)
     // And a pattern-route token whose payload needs escaping round-trips
     // through the delimiter escapes.
@@ -588,7 +589,7 @@ Deno.test("T-Pattern: the derivation fragment rejects the construction", () => {
         h.tc.opWellFormedness,
     )
     const shapeError = assertThrows(
-        () => readDefShape(h.opRegistry.lookup("shapeProbe")!, h.registry, h.opRegistry),
+        () => readDefShape(h.opRegistry.unique("shapeProbe")!, h.registry, h.opRegistry),
         DefinitionShapeError,
     )
     // The rejection names the construct — not a bare parse failure.

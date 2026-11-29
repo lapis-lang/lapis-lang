@@ -444,10 +444,10 @@ class DerivationReader extends AbstractLC<ReaderShape> {
         return { k: "op", name: opName, args }
     }
 
-    protected override matchedToken(dataTypeName: string, _text: string): Term {
+    protected override matchedToken(carrier: DataType, _text: string): Term {
         throw new DefinitionShapeError(
             "",
-            `matched token (\`${dataTypeName}\` — a pattern-type atom)`,
+            `matched token (\`${carrier.name}\` — a pattern-type atom)`,
         )
     }
 
@@ -466,7 +466,7 @@ class DerivationReader extends AbstractLC<ReaderShape> {
      * is also the one a future direct-action consumer would see).
      */
     protected override matchedPattern(
-        _dataTypeName: string,
+        _carrier: DataType,
         _patternSource: string,
         rawSource: string,
     ): Term {
@@ -486,12 +486,12 @@ class DerivationReader extends AbstractLC<ReaderShape> {
     // `readRejectedConstruct` invokes them DIRECTLY — the seam a test or
     // future consumer uses to reach the real diagnostics without
     // reimplementing the actions' message shape.
-    exposedMatchedToken(dataTypeName: string, text: string): Term {
-        return this.matchedToken(dataTypeName, text)
+    exposedMatchedToken(carrier: DataType, text: string): Term {
+        return this.matchedToken(carrier, text)
     }
 
-    exposedMatchedPattern(dataTypeName: string, rawSource: string): Term {
-        return this.matchedPattern(dataTypeName, rawSource, rawSource)
+    exposedMatchedPattern(carrier: DataType, rawSource: string): Term {
+        return this.matchedPattern(carrier, rawSource, rawSource)
     }
 
     exposedPatternFold(
@@ -534,7 +534,7 @@ export function readRejectedConstruct(
     // the only exits before the final arm).
     switch (kind) {
         case "token":
-            reader.exposedMatchedToken(args[0]!, args[1] ?? "")
+            reader.exposedMatchedToken(DataType.define(args[0]!).build(), args[1] ?? "")
             break
         case "patternFold":
             // args[0]: the carrier's name (the diagnostic never reads it, the
@@ -547,7 +547,7 @@ export function readRejectedConstruct(
             )
             break
         case "pattern":
-            reader.exposedMatchedPattern(args[0]!, args[1] ?? "")
+            reader.exposedMatchedPattern(DataType.define(args[0]!).build(), args[1] ?? "")
             break
     }
     // The exposed methods ALWAYS throw (each names its construct); reaching
@@ -1025,7 +1025,7 @@ function unfoldOpOne(
         if (!isPatternValue(current)) return undefined
         args.push(current)
     }
-    const definition = omega.lookup(opApp.name)
+    const definition = omega.unique(opApp.name)
     if (!definition) return undefined
     const read = readDefinitionSilent(definition, registry, omega)
     if (read === undefined) return undefined
@@ -1863,7 +1863,7 @@ export function deriveLaw(
     for (const body of handlerBodies) freeOps(body, referenced)
     const axioms: AxiomSource[] = []
     for (const name of referenced) {
-        const called = omega.lookup(name)
+        const called = omega.unique(name)
         if (!called) continue
         for (const installed of laws.lookup(name)) {
             if (installed.provenance === "primitive" || installed.provenance === "discharged") {

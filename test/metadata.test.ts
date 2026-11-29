@@ -23,7 +23,9 @@ const expectedTyping = [
     ]],
     ["T-Let", ["let_"], ["def : σ  ∧  σ <: τ"], ["result : τ'"]],
     ["T-Obs", ["obs"], [], ["result : Gₖ(T)[α:=T]"]],
-    ["T-Op", ["opApp"], ["Ω(op) = σ₁→...→σₙ→τ  ∧  arity matches"], ["result : τ"]],
+    ["T-Op", ["opApp"], ["Ω(T, op) = σ₁→...→σₙ→τ  ∧  T is t₁'s carrier  ∧  arity matches"], [
+        "result : τ",
+    ]],
     ["T-Pattern", ["matchedPattern"], [], ["result : T"]],
     ["T-TAbs", ["typeAbs"], [], ["result : ∀α<:σ.τ"]],
     ["T-TApp", ["typeApp"], ["body : ∀α<:σ.τ  ∧  T₂ <: σ"], ["result : τ[α:=T₂]"]],

@@ -279,7 +279,7 @@ export class LawRegistry {
         }
 
         // 2. The target must be a declared operation.
-        const targetOp = omega.lookup(target)
+        const targetOp = omega.unique(target)
         if (!targetOp) {
             return "the target operation is not declared in Ω"
         }
@@ -300,7 +300,7 @@ export class LawRegistry {
             if (argument === undefined) {
                 return `kind "${kind}" requires the operation it distributes over`
             }
-            const otherOp = omega.lookup(argument)
+            const otherOp = omega.unique(argument)
             if (!otherOp) {
                 return `distributes "${argument}", which is not declared in Ω`
             }
@@ -505,7 +505,7 @@ function checkSchemaWellTyped(
     if (kind === "distributive") {
         // f distributes g: f(a, g(b, c)) ≡ g(f(a, b), f(a, c)). g's result
         // must feed f's operand slots; f's result must feed g's slots.
-        const g = omega.lookup(argument!)
+        const g = omega.unique(argument!)
         if (!g) return `distributes "${argument}", which is not declared in Ω`
         const gResult = g.resultType
         if (!isSubtype(gResult, carrier)) {

@@ -173,9 +173,26 @@ declaration. This is a stratification of `Ω` by declaration order, and it is wh
 unfolding terminate without a fuel argument (§6.1's progress argument relies on it). Its cost is
 that no operation may be recursive **by name** — which is not a restriction on what a program can
 compute, because a data fold's recursion is its own induction rather than a self-call (§5.2), and
-`unfold` is productive rather than recursive. The remaining question is identity, not recursion:
-`Ω`'s keys are operation names, so two types cannot each declare an operation of the same name — see
-see `overview.md` §12.50.
+`unfold` is productive rather than recursive.
+
+**Keying: an operation is identified by its carrier and its name.** An entry is
+`(T, op) : σ₁→...→σₙ→τ`, where `T` is the operation's **owner** — the type whose body declared it —
+and two types may each carry an operation of the same name without collision. This is forced by the
+declaration form: a `fold` is written inside a `data` body, so it is an operation _over that type_
+by construction, and its emitted definition always begins `λe:T.` (`elaboration.md` §3.1). Within
+one owner a name is still unique.
+
+What identifies the operation, then, is not the name alone but the pair, and **the carrier is always
+the first parameter**: `def(T, op)` is `λe:T. …`, and an `in:` argument is curried _after_ it, so
+`σ₁ = T` in every entry. That single fact is what makes the call site sufficient: an application
+`(T, op)(t₁, …, tₙ)` supplies its owner by supplying its receiver, and no separate qualifier is
+needed in the term grammar (§5.8). There is deliberately **no `Type operation` form** — a type is
+not a value, so an operation is reachable only through an instance of its carrier (`12 double`,
+`xs size`, `b not`).
+
+The remaining question is therefore not a surface one. `Ω`'s entries are keyed by the pair, and
+`lc.md`'s term grammar spells an application by argument position, so a qualified _entry_ needs no
+qualified _spelling_. See `overview.md` §12.50.
 
 **Law authority (provenance ladder).** Laws in `E` are **axioms carrying a provenance tag**:
 `primitive` (pinned by the language definition — builtin operations with fixed law sets, authority
@@ -545,12 +562,17 @@ T = ν α. Πⱼ oⱼ(Gⱼ(α))
 ### 5.8 Named operation application
 
 `op(t₁, ..., tₙ)` types by the signature `Ω` carries (§2.4): the premises check that the operation
-is declared, that the arity matches, and that each argument is a subtype of the declared parameter
-type. `Ω` is an environment carried by the judgment (`Ω; Γ ⊢ t : σ`, §2.4) — the rule reads it; it
-never enters the term grammar.
+is declared **for the owner that `t₁` inhabits**, that the arity matches, and that each argument is
+a subtype of the declared parameter type. `Ω` is an environment carried by the judgment
+(`Ω; Γ ⊢ t : σ`, §2.4) — the rule reads it; it never enters the term grammar.
+
+The owner premise is what distinguishes two entries of the same name, and it costs nothing extra at
+the call site: §2.5 pins the carrier as the first parameter, so `t₁`'s type _is_ the owner, and the
+lookup key `(T, op)` is read off the argument the rule already types. A name declared by no owner
+`t₁` inhabits is not an entry, so the premise fails exactly as it would for an undeclared name.
 
 ```
-Ω(op) = σ₁ → ... → σₙ → τ     n = arity(op)
+Ω(T, op) = σ₁ → ... → σₙ → τ     n = arity(op)     Γ ⊢ t₁ : T
 Γ ⊢ tᵢ : σᵢ   (for each argument i)
 ─────────────────────────────────────────────────────────────────  (T-Op)
            Γ ⊢ op(t₁, ..., tₙ) : τ

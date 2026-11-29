@@ -104,7 +104,7 @@ const ZERO_ARG = "Zero()"
 Deno.test("readDefShape: add's definition reads with the axis and recursion marks", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     const shape = readDefShapeFor(add, h)
     assertEquals(shape.params.length, 2)
     assertEquals(shape.axis, 0)
@@ -124,7 +124,7 @@ Deno.test("readDefShape: a nested-constructor body (double) parses", () => {
         "double",
         "\\n:Nat. fold [Nat] n { Zero() -> Zero(), Succ(p) -> Succ(Succ(p)) }",
     )
-    const shape = readDefShapeFor(h.opRegistry.lookup("double")!, h)
+    const shape = readDefShapeFor(h.opRegistry.unique("double")!, h)
     assertEquals(shape.axis, 0)
     assertEquals(shape.handlers.length, 2)
 })
@@ -146,7 +146,7 @@ Deno.test("readDefShape: loud rejections name the construct", () => {
         h.tc.opWellFormedness,
     )
     const shapeError = assertThrows(
-        () => readDefShapeFor(h.opRegistry.lookup("badUnfold")!, h, unfoldDef),
+        () => readDefShapeFor(h.opRegistry.unique("badUnfold")!, h, unfoldDef),
         DefinitionShapeError,
     )
     // The rejection names the offending construct (an unfold) — not a bare
@@ -171,7 +171,7 @@ Deno.test("readDefShape: loud rejections name the construct", () => {
     assertThrows(
         () =>
             readDefShapeFor(
-                h.opRegistry.lookup("add")!,
+                h.opRegistry.unique("add")!,
                 h,
                 "\\a:Nat. fold [Nat] a { Zero() -> Zero(), Succ(p) -> p }",
             ),
@@ -200,7 +200,7 @@ Deno.test("readDefShape: shape checks beyond well-formedness are loud", () => {
         h.tc.opWellFormedness,
     )
     const shapeError = assertThrows(
-        () => readDefShapeFor(opRegistry.lookup("compoundScrut")!, h),
+        () => readDefShapeFor(opRegistry.unique("compoundScrut")!, h),
         DefinitionShapeError,
     )
     assert(shapeError.message.includes("scrutinee"))
@@ -211,7 +211,7 @@ Deno.test("readDefShape: shape checks beyond well-formedness are loud", () => {
 Deno.test("derivableFragment: a fold-built definition passes; others decline", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     const law = { kind: "identity" as const, target: "add", argument: ZERO_ARG }
     assertEquals(derivableFragment(law, add, h.registry, h.opRegistry), true)
 
@@ -224,7 +224,7 @@ Deno.test("derivableFragment: a fold-built definition passes; others decline", (
     assertEquals(
         derivableFragment(
             { kind: "identity", target: "notFold", argument: ZERO_ARG },
-            h.opRegistry.lookup("notFold")!,
+            h.opRegistry.unique("notFold")!,
             h.registry,
             h.opRegistry,
         ),
@@ -248,7 +248,7 @@ Deno.test("derivableFragment: a fold-built definition passes; others decline", (
 Deno.test("deriveLaw: identity: Zero on add derives from the fold schema alone", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     const result = deriveLaw(
         { kind: "identity", target: "add", argument: ZERO_ARG },
         add,
@@ -283,7 +283,7 @@ Deno.test("deriveLaw: identity: Zero on addZero derives from add's primitive law
         h.opRegistry,
         "primitive",
     )
-    const addZero = h.opRegistry.lookup("addZero")!
+    const addZero = h.opRegistry.unique("addZero")!
     const result = deriveLaw(
         { kind: "identity", target: "addZero", argument: ZERO_ARG },
         addZero,
@@ -302,7 +302,7 @@ Deno.test("deriveLaw: identity: Zero on addZero derives from add's primitive law
 Deno.test("deriveLaw: associative on add closes with the IH at the step case", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     const result = deriveLaw(
         { kind: "associative", target: "add" },
         add,
@@ -321,7 +321,7 @@ Deno.test("deriveLaw: associative on add closes with the IH at the step case", (
 Deno.test("deriveLaw: commutative on add is NOT derivable (the honest edge)", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     const result = deriveLaw(
         { kind: "commutative", target: "add" },
         add,
@@ -341,7 +341,7 @@ Deno.test("deriveLaw: the IH misuse guard — no IH at a constructor head", () =
     // constB's right identity direction is FALSE (constB(Succ(p), Zero) =
     // Zero() ≠ Succ(p)) — the engine must decline it, and the certificate
     // must NOT record an IH application at a constructor head.
-    const constB = h.opRegistry.lookup("constB")!
+    const constB = h.opRegistry.unique("constB")!
     const result = deriveLaw(
         { kind: "identity", target: "constB", argument: ZERO_ARG },
         constB,
@@ -363,7 +363,7 @@ Deno.test("deriveLaw: the step budget is honored (budget exhaustion → residual
         h.opRegistry,
         "primitive",
     )
-    const addZero = h.opRegistry.lookup("addZero")!
+    const addZero = h.opRegistry.unique("addZero")!
     // A zero budget: no axiom/IH step may run — the Succ case (which needs
     // add's axiom) stays open, budget named.
     const result = deriveLaw(
@@ -388,7 +388,7 @@ Deno.test("deriveLaw: an asserted law is never an axiom step (no laundering)", (
         h.opRegistry,
         "asserted",
     )
-    const addZero = h.opRegistry.lookup("addZero")!
+    const addZero = h.opRegistry.unique("addZero")!
     const result = deriveLaw(
         { kind: "identity", target: "addZero", argument: ZERO_ARG },
         addZero,
@@ -404,7 +404,7 @@ Deno.test("deriveLaw: an asserted law is never an axiom step (no laundering)", (
 Deno.test("deriveLaw: a non-constructor argument term shape-rejects", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     const result = deriveLaw(
         { kind: "identity", target: "add", argument: "#add(a, b)" },
         add,
@@ -421,7 +421,7 @@ Deno.test("deriveLaw: a non-constructor argument term shape-rejects", () => {
 Deno.test("routing: identity: Zero on add installs discharged with a certificate", () => {
     const h = natHarness()
     declareNatOp(h, "add", ADD_DEF)
-    const add = h.opRegistry.lookup("add")!
+    const add = h.opRegistry.unique("add")!
     // The PRE-GATE regime routes residual (the gate is a post-residual
     // upgrade inside declareCheckedLaw, not part of screeningRegime).
     assertEquals(
@@ -557,7 +557,7 @@ function readDefShapeRaw(
         ),
         h.tc.opWellFormedness,
     )
-    return readDefShape(opRegistry.lookup(name)!, h.registry, opRegistry)
+    return readDefShape(opRegistry.unique(name)!, h.registry, opRegistry)
 }
 
 // The ScreeningRegime union's new arm is part of the public surface.

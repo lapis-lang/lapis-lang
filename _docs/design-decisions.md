@@ -535,6 +535,109 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   dependence. A numeric tag would have needed all three, and would make two compilation units mint
   colliding names.
 
+## Operation identity is the carrier and the name
+
+- **`Ω` is keyed by `(owner, name)`, not by name.** The owner is the type whose body declared the
+  operation. Two types may each carry an `add`; within one owner a name is still unique. This is
+  forced by the declaration form — a `fold` is written inside a `data` body, so it is an operation
+  _over that type_ by construction — and it is what lets `prelude.md` hold `add` on two carriers at
+  once.
+- **The carrier is always the first parameter.** `def(T, op)` begins `λe:T.`, and an `in:` argument
+  is curried after it, so `σ₁ = T` in every entry. This is the fact the whole call-site rule rests
+  on, and it is why no signature needs an extra owner field: the owner is recoverable from the
+  parameter list it already has.
+- **The receiver selects the owner; nothing else does.** `(T, op)(t₁, …, tₙ)` names its owner by
+  supplying `t₁`, so `T-Op` reads the lookup key off an argument it already types (`lc.md` §5.8). No
+  qualifier is added to the term grammar and none is added to the surface.
+- **There is no `Type operation` form.** A type name is not a value, so `Int double` is not a
+  qualified reference — it is a meaningless expression, and resolution rejects it as
+  `unknown-constructor`. An operation is reachable only through an instance of its carrier
+  (`12 double`, `xs size`, `b not`). In particular there is no `Type#name` / `Type.name` spelling:
+  `#` is deliberately outside every surface operator set (above) and `.` is core syntax.
+- **`OpRef.qualifier` is therefore not missing a wire.** The field exists in the surface AST for a
+  spelling the grammar does not have and the language does not want. Its staying unset is the
+  correct state, not an unfinished path.
+- **Duplicate versus shadowing.** Uniqueness is scoped to the owner: two owners may share a name,
+  one owner may not declare it twice. Bare use inside a `data T` body resolves lexically — `T`'s own
+  binding, else a unique match in `Ω`, else ambiguous-with-candidates — the same rule constructors
+  use. A name two types share **by inheritance** (`IntList <: List` both declaring `Cons`) is a
+  distinct question, owned by `#86`: `overview.md` §2.4 already says a lookup on a child "first
+  checks what `Point3` declares, then delegates to `Point2`", and that delegation rule is not
+  settled here.
+- **The law machinery is a consumer, not a bystander.** A law names its target operation, so a law
+  on a name two carriers declare has to name which one it constrains. Until the surface can spell
+  that (`properties:` is unimplemented — finding §12.35), the core resolves a law's target by
+  `unique`: it accepts the entry only when exactly one carrier declares the name, and otherwise
+  declines. Declining is deliberate — screening against whichever entry came first would silently
+  constrain the wrong operation — and it means a law over an ambiguous name is currently not
+  expressible rather than silently mis-scoped.
+- **The owner is a type identity, and today that identity is the name.** That is sufficient for one
+  compilation unit and **not obviously sufficient for modules**, which the design already commits
+  to: a module is a function from dependencies to exports, so `module Lists (T: Type)` instantiated
+  as `Lists Num` and `Lists String` produces two _independent_ types that share a name
+  (`overview.md` §5.3, §12.24). Measured: two distinct `DataType` objects named `List` are `equals`,
+  because `DataType.equals` compares names, so they collapse to one key. Two observations to settle
+  when the module system lands — neither decided here:
+  - `VariantVal` carries its `DataType` **by reference**, so a _value_ already distinguishes two
+    instances; `TokenVal` carries only `dataTypeName`, so a _pattern_ type's instances do not. An
+    owner key that must survive module instantiation wants an identity the value kinds can supply,
+    which the name cannot.
+  - Whether the key becomes instance identity, or stays a name resolved per instantiation, is a
+    _scoping_ question rather than a keying one, and belongs with the module system's scope rules.
+    What this decision fixes is only that the owner is **a** type identity — so the key has a slot
+    for one — not which identity it is.
+
+## A value carries the identity of the type it inhabits, not its name
+
+Values must be able to answer _which type instance_ they belong to, because two instances of one
+generic module share a name (`Lists Num` and `Lists String` both export `List`). Without that, an
+operation lookup or a variant construction cannot tell them apart, and a name-keyed registry
+silently answers with whichever registered last.
+
+- **The rule.** A value carries a reference to the type instance it inhabits. Its `name` is a
+  _display_ projection and must not be used for identity. This generalises what `VariantVal` already
+  does — it holds its `DataType` object — to every value kind.
+- **`TokenVal` is the one that does not, and it can.** It stores `dataTypeName`, and both of its
+  introduction routes _already resolve the type instance and then discard it_: the bare atom form
+  takes `registry.lookup(name)` (`grammar.ts`, `patternTokenProd`) and the `match("p")` form takes
+  `patternTypeName(source)` (`patternMatchProd`), each of which yields the registry's `DataType`.
+  Both actions currently pass `resolved.name` across the production boundary.
+- **The cost is confined to three places.** `TokenVal`'s constructor (it would take the carrier
+  instance, keeping `dataTypeName` as a derived display getter), the two eval actions that forward
+  the name today, and law checking's enumerated sample text — which already holds the `DataType` it
+  is enumerating (`patternSpaceOf(type, …)`), so it can pass the instance rather than a name.
+- **`equals` follows identity, not names.** Today it compares `dataTypeName`; with instances it
+  compares the carrier, which is stricter in exactly the case that matters (two module instances)
+  and identical everywhere else, since one instance has one name.
+- **Why now rather than with the module system.** The change is mechanical today and cross-cutting
+  later: every site that constructs a value, and every registry that keys by a value's type, would
+  have to be revisited. Making values identity-carrying now means the module system only has to
+  decide _scoping_, which is the question that actually belongs to it.
+- **What this does not decide.** Whether the registries key by instance or by name remains open
+  (above). This decision is only that a _value_ can answer the question, so that choice stays
+  available.
+- **`DataType.equals` still compares names, and should be aligned when the module system lands.**
+  This is deliberate rather than an oversight, but it is the last place where "same name" still
+  means "same type", so it is recorded as a follow-up with its constraints:
+  - **It does not currently change subtyping.** `S-Refl` uses `equals`, but `isDataTypeSubtype` is
+    _structural_ — it matches variants by name and compares field types — so two same-named
+    instances are already mutual subtypes, and `S-Refl` is redundant for data types. Aligning
+    `equals` to identity therefore leaves the subtyping relation alone.
+  - **The one place to re-check is the σ-fixpoint.** `fold`'s convergence test is
+    `(a, b) => a.equals(b)` (`typing_grammar.ts`), so two same-named instances flowing through one
+    fold would stop converging. That is a module-time concern, not a today one.
+  - **A structural relation across module instances is itself a question.** If `Lists Num` and
+    `Lists String` both export a shape-identical `List`, `isDataTypeSubtype` says each is a subtype
+    of the other. Whether that is wanted (structural typing) or not (nominal, with the instance as
+    the name's scope) is the same scope decision §12.24 leaves open — do not settle it by changing
+    `equals` alone.
+  - **`equals` is a structural test, identity is a separate notion.** The follow-up should ask
+    whether the two concepts need separate predicates rather than merging them, since `equals` is
+    also used for display and deduplication.
+  - **Which verdict is right is its own question.** Whether the data subtype relation is meant to be
+    structural (shape decides) or nominal/family-scoped (a shared declaration decides) is tracked
+    separately — `overview.md` §12.79.
+
 ## Elaboration has a verdict
 
 Elaboration is not a text emitter that leaves correctness to a later stage. `elaborateProgram`

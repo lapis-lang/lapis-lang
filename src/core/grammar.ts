@@ -433,7 +433,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
      * coincide in this grammar-based lexer — the token's source IS its
      * content; a richer lexer would pass the lexed span's text here).
      */
-    protected abstract matchedToken(dataTypeName: string, text: string): S["atom"]
+    protected abstract matchedToken(carrier: DataType, text: string): S["atom"]
 
     /**
      * A pattern-matched construction: `match("p")` — the explicit introduction
@@ -447,7 +447,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
      * this action is reached.
      */
     protected abstract matchedPattern(
-        dataTypeName: string,
+        carrier: DataType,
         patternSource: string,
         rawSource: string,
     ): S["atom"]
@@ -1136,7 +1136,10 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
             if (!isPatternCarrierType(resolved)) {
                 return empty<S["atom"]>()
             }
-            return epsilon(name).map(() => this.matchedToken(name, name))
+            // The carrier INSTANCE rides along, not its name: a value answers
+            // which type it inhabits (`design-decisions.md`, "A value carries
+            // the identity of the type it inhabits").
+            return epsilon(name).map(() => this.matchedToken(resolved as DataType, name))
         })
     }
 
@@ -1179,7 +1182,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
             // identity — two spellings of one AST (`[0123456789]` and
             // `[0-9]`) introduce EQUAL tokens, whichever spelling the term
             // carried. The raw spelling stays available for diagnostics.
-            return epsilon(this.matchedPattern(resolved.typeName, resolved.source, source))
+            return epsilon(this.matchedPattern(resolved.type, resolved.source, source))
         })
     }
 
@@ -1213,7 +1216,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
      */
     protected patternTypeName(
         patternSource: string,
-    ): { typeName: string; source: string } | undefined {
+    ): { type: DataType; source: string } | undefined {
         let ast: ReturnType<typeof parsePattern>
         try {
             ast = parsePattern(patternSource)
@@ -1234,7 +1237,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
         if (!resolved) {
             return undefined
         }
-        return { typeName: resolved.name, source: canonical }
+        return { type: resolved, source: canonical }
     }
 
     /**
@@ -1400,7 +1403,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
      */
     @rule
     protected opProd(ctx: unknown): Parser<S["atom"]> {
-        return this.opCall(ctx).map(([opSig, args]) => this.opApp(opSig.name, args))
+        return this.opCall(ctx).map(([candidates, args]) => this.opApp(candidates[0]!.name, args))
     }
 
     /**
@@ -1424,7 +1427,7 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
      * subclasses instantiates separately, re-exploring the same parse space at
      * every enclosing alternative.
      */
-    protected opCall(ctx: unknown): Parser<[CheckedOpSig, S["atom"][]]> {
+    protected opCall(ctx: unknown): Parser<[CheckedOpSig[], S["atom"][]]> {
         return seq(
             char(OP_NAME_SIGIL),
             this.opIdent,
@@ -1432,13 +1435,16 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
             this.ws,
         ).bind(([, lexeme]) => {
             const name = parseOperationName(`${OP_NAME_SIGIL}${lexeme}`)
-            if (name === undefined) return empty<[CheckedOpSig, S["atom"][]]>()
-            const opSig = this.opRegistry.lookup(name)
-            if (opSig === undefined) return empty<[CheckedOpSig, S["atom"][]]>()
+            if (name === undefined) return empty<[CheckedOpSig[], S["atom"][]]>()
+            // The gate admits a name that *some* owner declares; the receiver's
+            // type is not known here (arguments are unparsed), so the owner is
+            // selected later by T-Op/E-Op (`lc.md` §2.5).
+            const candidates = this.opRegistry.ownersOf(name)
+            if (candidates.length === 0) return empty<[CheckedOpSig[], S["atom"][]]>()
             return sepBy(this.atomProd(ctx), seq(this.ws, char(","), this.ws))
                 .bind((args) =>
                     seq(this.ws, char(")"))
-                        .map(() => [opSig, args] as [CheckedOpSig, S["atom"][]])
+                        .map(() => [candidates, args] as [CheckedOpSig[], S["atom"][]])
                 )
         })
     }
