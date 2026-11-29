@@ -1513,7 +1513,7 @@ class CostEngine extends AbstractLC<CostShape> {
      * the classifier sees the opaque result, not a certified one.
      */
     protected override opApp(opName: string, args: CostSummary[]): CostSummary {
-        const op = this.omega.lookup(opName)
+        const op = this.omega.unique(opName)
         if (op === undefined) {
             const base = args.reduce(summaryPlus, emptySummary())
             return {
@@ -1537,12 +1537,12 @@ class CostEngine extends AbstractLC<CostShape> {
     }
 
     /** match("p") — a matched token: a named size variable (the text is unknown). */
-    protected override matchedToken(dataTypeName: string, _text: string): CostSummary {
+    protected override matchedToken(carrier: DataType, _text: string): CostSummary {
         return {
             cost: SizeExpr.ONE,
             depth: DepthExpr.constant(1),
-            resultSize: SizeExpr.variable(`token(${dataTypeName})`),
-            provenance: { kind: "token", name: dataTypeName },
+            resultSize: SizeExpr.variable(`token(${carrier.name})`),
+            provenance: { kind: "token", name: carrier.name },
             resultKind: "data",
             edges: [],
             unresolved: [],
@@ -1580,7 +1580,7 @@ class CostEngine extends AbstractLC<CostShape> {
      * rendered certificate whatever the pattern contains.
      */
     protected override matchedPattern(
-        dataTypeName: string,
+        carrier: DataType,
         patternSource: string,
         _rawSource: string,
     ): CostSummary {
@@ -1588,8 +1588,8 @@ class CostEngine extends AbstractLC<CostShape> {
         return {
             cost: SizeExpr.ONE,
             depth: DepthExpr.constant(1),
-            resultSize: SizeExpr.variable(`token(${dataTypeName}:${source})`),
-            provenance: { kind: "token", name: dataTypeName },
+            resultSize: SizeExpr.variable(`token(${carrier.name}:${source})`),
+            provenance: { kind: "token", name: carrier.name },
             resultKind: "data",
             edges: [],
             unresolved: [],
@@ -2330,7 +2330,7 @@ export class CostPass extends SemanticPass<CostPassShape> {
         const argNodes = directChildren(node, "atomProd")
         const args = argNodes.map((a) => this.defer(a))
         return (env) => {
-            const op = this.omega.lookup(name)
+            const op = this.omega.unique(name)
             if (op === undefined) {
                 // The structural residual: the tree names an op Ω does not
                 // declare — recorded (the report states it), never a crash.

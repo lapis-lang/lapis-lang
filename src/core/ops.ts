@@ -53,6 +53,33 @@
 import { FunType, type Type } from "./types.ts"
 
 /**
+ * A type's owner name followed by its ancestors' — the delegation order
+ * `overview.md` §2.4 gives for a lookup on a child ("first checks what `Point3`
+ * declares, then delegates to `Point2`").
+ *
+ * Only the declared carriers (μ- and ν-types) can own an operation, and each
+ * exposes `name` and a `parent` chain. A `TokenType` carries no name of its
+ * own — a pattern type is named by the registry entry that introduces it — so
+ * it contributes no owner here.
+ *
+ * The walk is cycle-guarded: a malformed hierarchy must not hang the resolver.
+ */
+function carrierChain(type: Type | undefined): string[] {
+    const chain: string[] = []
+    let current = type as { readonly name?: string; readonly parent?: unknown } | undefined
+    const seen = new Set<string>()
+    while (typeof current?.name === "string") {
+        if (seen.has(current.name)) break
+        seen.add(current.name)
+        chain.push(current.name)
+        const parent = current.parent
+        if (parent === null || parent === undefined || typeof parent !== "object") break
+        current = parent as typeof current
+    }
+    return chain
+}
+
+/**
  * The signature/definition well-formedness condition that a sealed operation
  * carries (lc.md §2.5, well-formedness): the definition types as
  * `paramTypes → resultType`.
@@ -295,12 +322,19 @@ export function scanOpReferences(source: string): Set<string> {
 // ── Operation signature ───────────────────────────────────────────────────────
 
 /**
- * An operation signature: `op : σ₁ → ... → σₙ → τ`.
+ * An operation signature: `(T, op) : σ₁ → ... → σₙ → τ`.
  *
  * The `definition` is the operation's defining LC term, as concrete-syntax
  * source. It is evaluated on demand (E-Op applies it to the argument values);
  * it is never inlined into the parse input, so the named form stays
  * recognizable to law-aware passes.
+ *
+ * **An operation is identified by its owner and its name** (`lc.md` §2.5).
+ * The owner is the type whose body declared it, and the carrier is always the
+ * first parameter — `def(T, op)` begins `λe:T.` and an `in:` argument is
+ * curried after it — so `owner` is derivable from `paramTypes[0]` and is never
+ * a separate decision. Two owners may each declare an operation of one name;
+ * within one owner a name is unique.
  */
 export class OpSig {
     constructor(
@@ -310,6 +344,25 @@ export class OpSig {
         /** The defining LC term, as concrete-syntax source text. */
         readonly definition: string,
     ) {}
+
+    /**
+     * The type whose body declared this operation — `Ω`'s first key.
+     *
+     * Derived from the carrier, never stored: `lc.md` §2.5 pins the carrier as
+     * the first parameter, so a stored copy could disagree with `paramTypes[0]`
+     * and re-open the question the derivation settles. An operation has at
+     * least one parameter (a fold is declared inside a `data` body and its
+     * definition begins `λe:T.`), so the carrier is always present; an empty
+     * parameter list is a malformed signature and yields `""`, which matches no
+     * declared type.
+     *
+     * A named type answers with its name. `TokenType` carries no name of its
+     * own — a pattern type is named by the registry entry that introduces it —
+     * so the caller resolves that case against `TypeRegistry`.
+     */
+    get owner(): string {
+        return carrierChain(this.paramTypes[0])[0] ?? ""
+    }
 
     /**
      * The full signature type `σ₁ → ... → σₙ → τ`.
@@ -352,8 +405,14 @@ export class OpDeclarationError extends Error {
 // ── The operation registry (Ω) ────────────────────────────────────────────────
 
 /**
- * `Ω` — the operation signature environment. Maps operation names to their
- * signatures and defining terms, in declaration order.
+ * `Ω` — the operation signature environment, keyed by **owner and name**
+ * (`lc.md` §2.5): `(T, op) ↦ CheckedOpSig`.
+ *
+ * Two types may each declare an operation of one name without collision,
+ * because each is an operation over its own carrier; within one owner a name is
+ * unique. The owner is `OpSig.owner` — the carrier, which `lc.md` §2.5 pins as
+ * the first parameter — so a call site selects its entry by supplying a receiver
+ * of the right type, and no qualifier syntax is needed.
  *
  * The registry is append-only: `declare` adds an operation at the end of the
  * declaration order, and the acyclicity check runs against the operations
@@ -370,9 +429,21 @@ export class OpDeclarationError extends Error {
  * thing and evaluate as another, a Preservation violation through Ω.
  */
 export class OpRegistry {
-    private readonly ops = new Map<string, CheckedOpSig>()
-    /** Declaration order — the stratification order for the acyclicity check. */
-    private readonly order: string[] = []
+    /** The entries, by owner and then by name — `Ω`'s pair key. */
+    private readonly ops = new Map<string, Map<string, CheckedOpSig>>()
+    /**
+     * Every name any owner declares, for the parse gate.
+     *
+     * `opCall` runs before the arguments are parsed, so the receiver's type is
+     * not yet known and the gate cannot consult the pair key. It admits a name
+     * that **some** owner declares and leaves the owner selection to the typing
+     * and evaluation rules, which do have the argument. This index is therefore
+     * an over-approximation of the key set and must never be used to *resolve*
+     * an entry.
+     */
+    private readonly names = new Set<string>()
+    /** Declaration order as `[owner, name]` — the stratification order. */
+    private readonly order: [string, string][] = []
 
     /**
      * Declare an operation: run every declaration-time check and install the
@@ -390,8 +461,10 @@ export class OpRegistry {
      * 1b. **Built-in call forms** — `match` (and any future call form) are
      *    reserved from operation names: an op so named would be
      *    indistinguishable from the language form `match("p")`.
-     * 2. **Duplicate** — redeclaring an operation name is rejected; the
-     *    signature and definition would silently diverge.
+     * 2. **Duplicate within the owner** — declaring `(T, op)` twice is
+     *    rejected; the signature and definition would silently diverge. A
+     *    second owner declaring the same name is a *different* entry and is
+     *    accepted (`lc.md` §2.5).
      * 3. **Acyclicity** — the definition may only reference operations already
      *    declared in `Ω` (declaration-order stratification). Self-reference,
      *    forward reference, and cycles are all rejected here.
@@ -431,12 +504,20 @@ export class OpRegistry {
             )
         }
 
-        // 2. Duplicate: redeclaration is rejected.
-        if (this.ops.has(op.name)) {
-            throw new OpDeclarationError(op.name, "operation is already declared in Ω")
+        // 2. Duplicate: scoped to the owner. `(T, op)` twice is a redeclaration;
+        //    `(T, op)` and `(U, op)` are two operations.
+        const owner = op.owner
+        if (this.ops.get(owner)?.has(op.name) === true) {
+            throw new OpDeclarationError(
+                op.name,
+                `operation is already declared on "${owner}" in Ω`,
+            )
         }
 
         // 3. Acyclicity: the definition may only reference earlier operations.
+        //    A reference names an operation by name alone, so it is satisfied
+        //    when *any* owner declares it earlier — the definition's own
+        //    receiver selects which one at application time.
         for (const referenced of scanOpReferences(op.definition)) {
             if (referenced === op.name) {
                 throw new OpDeclarationError(
@@ -444,7 +525,7 @@ export class OpRegistry {
                     "self-reference — an operation may only reference operations declared earlier in Ω",
                 )
             }
-            if (!this.ops.has(referenced)) {
+            if (!this.names.has(referenced)) {
                 throw new OpDeclarationError(
                     op.name,
                     `references "${referenced}", which is not declared earlier in Ω ` +
@@ -463,18 +544,98 @@ export class OpRegistry {
         }
 
         const sealed = brandChecked(op)
-        this.ops.set(op.name, sealed)
-        this.order.push(op.name)
+        const byOwner = this.ops.get(owner) ?? new Map<string, CheckedOpSig>()
+        byOwner.set(op.name, sealed)
+        this.ops.set(owner, byOwner)
+        this.names.add(op.name)
+        this.order.push([owner, op.name])
         return sealed
     }
 
-    /** Look up an operation by name (always a checked entry). */
-    lookup(name: string): CheckedOpSig | undefined {
-        return this.ops.get(name)
+    /**
+     * Look up `(owner, name)` — always a checked entry.
+     *
+     * The owner is required: a name alone no longer identifies an entry
+     * (`lc.md` §2.5). Callers holding a receiver's type pass it here.
+     */
+    lookup(owner: string, name: string): CheckedOpSig | undefined {
+        return this.ops.get(owner)?.get(name)
+    }
+
+    /**
+     * Every owner that declares `name` — the parse gate's view, and the
+     * material for an ambiguity diagnostic.
+     *
+     * Ordered by declaration, so a caller reporting candidates lists them in
+     * the order the program declared them.
+     */
+    ownersOf(name: string): CheckedOpSig[] {
+        const found: CheckedOpSig[] = []
+        for (const [owner, entryName] of this.order) {
+            if (entryName !== name) continue
+            const entry = this.ops.get(owner)?.get(name)
+            if (entry !== undefined) found.push(entry)
+        }
+        return found
+    }
+
+    /** Whether any owner declares `name` — the parse gate's predicate. */
+    declaresName(name: string): boolean {
+        return this.names.has(name)
+    }
+
+    /**
+     * The single entry `name` denotes, or `undefined` when none or several
+     * owners declare it.
+     *
+     * For callers that hold a *name* without a receiver — the law machinery's
+     * `target`/`argument`, and derivation's axiom-base scan. A name two owners
+     * declare is genuinely ambiguous there: reporting "no entry" keeps such a
+     * caller from silently constraining or discharging against the wrong
+     * operation. A site that has the receiver must use `lookup` or
+     * `lookupAlong` instead.
+     */
+    unique(name: string): CheckedOpSig | undefined {
+        const candidates = this.ownersOf(name)
+        return candidates.length === 1 ? candidates[0] : undefined
+    }
+
+    /**
+     * The entry an application of `name` to a receiver of type `receiver`
+     * selects.
+     *
+     * `lc.md` §2.5 pins the carrier as the first parameter, so the receiver's
+     * type name is the owner, and a subtype that declares no entry of its own
+     * delegates to its parent (`overview.md` §2.4: "first checks what `Point3`
+     * declares, then delegates to `Point2`").
+     *
+     * **A name exactly one owner declares needs no receiver.** Selection only
+     * ever disambiguates; where there is nothing to disambiguate it must not
+     * fail, or every call whose receiver's type the caller cannot determine —
+     * a capture scan binding a recursive field to `⊥` (`lc.md` §5.2), a
+     * `Nothing` receiver, an ill-typed argument — would reject a definition
+     * that is otherwise fine. Ambiguity is the only case that requires the
+     * receiver, and it is the only case absence of one can make undecidable.
+     *
+     * One implementation, used by T-Op. E-Op holds a runtime value rather than
+     * a type, so `eval_grammar.ts` applies the same rule to the value's carrier.
+     */
+    lookupBy(receiver: Type | undefined, name: string): CheckedOpSig | undefined {
+        const candidates = this.ownersOf(name)
+        if (candidates.length === 1) return candidates[0]
+        if (candidates.length === 0) return undefined
+        if (receiver === undefined) return undefined
+        for (const owner of carrierChain(receiver)) {
+            const entry = this.ops.get(owner)?.get(name)
+            if (entry !== undefined) return entry
+        }
+        return undefined
     }
 
     /** All declared operations, in declaration order (all checked). */
     all(): CheckedOpSig[] {
-        return this.order.map((name) => this.ops.get(name)!)
+        return this.order.map(([owner, name]) => this.ops.get(owner)?.get(name)!).filter((op) =>
+            op !== undefined
+        )
     }
 }

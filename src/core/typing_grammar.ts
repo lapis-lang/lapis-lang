@@ -1429,10 +1429,15 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * premises so a genuine type error is never masked.
      */
     @requires(
-        (_self: LCTypeCheck, opName: string, args: Type[]) =>
-            _self.opRegistry.lookup(opName) !== undefined &&
-            _self.opRegistry.lookup(opName)!.paramTypes.length === args.length,
-        { rule: "T-Op", role: "premise", formula: "Ω(op) = σ₁→...→σₙ→τ  ∧  arity matches" },
+        (_self: LCTypeCheck, opName: string, args: Type[]) => {
+            const op = _self.opRegistry.lookupBy(args[0], opName)
+            return op !== undefined && op.paramTypes.length === args.length
+        },
+        {
+            rule: "T-Op",
+            role: "premise",
+            formula: "Ω(T, op) = σ₁→...→σₙ→τ  ∧  T is t₁'s carrier  ∧  arity matches",
+        },
     )
     @ensures(
         (_self: LCTypeCheck, _args: [string, Type[]], _old, result: Type) =>
@@ -1440,8 +1445,10 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
         { rule: "T-Op", role: "conclusion", formula: "result : τ" },
     )
     protected opApp(opName: string, args: Type[]): Type {
-        const opSig = this.opRegistry.lookup(opName)
-        if (!opSig) return Any // unknown op → ill-typed (unreachable via opProd's gate)
+        // The receiver selects the entry (`lc.md` §2.5): two owners may declare
+        // one name, and `args[0]`'s carrier says which is meant.
+        const opSig = this.opRegistry.lookupBy(args[0], opName)
+        if (!opSig) return Any // unknown op for this receiver → ill-typed (unreachable via opProd's gate)
 
         // Premise: arity must match exactly.
         if (args.length !== opSig.paramTypes.length) return Any
@@ -1481,8 +1488,15 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
     // #op(t₁, ..., tₙ)  — T-Op via bind (type-checks signature premises)
     @rule
     protected override opProd(ctx: unknown): Parser<Type> {
-        return this.opCall(ctx).bind(([opSig, args]) => {
-            return epsilon(this.checkOpPremises(opSig, args))
+        return this.opCall(ctx).bind(([candidates, args]) => {
+            // The owner premise (`lc.md` §5.8): the entry is selected by the
+            // type of `t₁`, so a name several owners declare resolves to the
+            // one the receiver inhabits. No candidate matching is a failed
+            // premise — the name is not an operation for this receiver.
+            // `lookupBy` is the one implementation of the ownership rule.
+            const selected = this.opRegistry.lookupBy(args[0], candidates[0]!.name)
+            if (selected === undefined) return empty<Type>()
+            return epsilon(this.checkOpPremises(selected, args))
                 .bind((result) => result === undefined ? empty<Type>() : epsilon<Type>(result))
         })
     }
@@ -1649,21 +1663,21 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * and under an `Any` annotation the wrong type satisfies S-Refl — the
      * same absorption shape the variantProd override closes for T-Variant.
      */
-    protected matchedToken(dataTypeName: string, _text: string): Type {
-        const resolved = this.registry.lookup(dataTypeName)
-        // The dual-accept premise: a registered DataType, or a data
-        // type whose declaration (through its parent chain — comb
-        // inheritance) carries pattern members. A violation is a caller bug —
-        // the token gate (patternTokenProd) must be consulted before this
-        // action. The shared type guard both throws AND narrows: the return
-        // needs no cast, so a future change to `lookup`'s union surfaces as a
-        // compile error here, not as a silent widening.
-        if (!isPatternCarrierType(resolved)) {
+    protected matchedToken(carrier: DataType, _text: string): Type {
+        const carrierName = carrier.name
+        // The carrier arrives as an INSTANCE — the production resolved it
+        // through the registry and passed it on, so no second lookup can
+        // disagree with the gate that admitted the term. The premise check
+        // remains as a loud guard: a violation here is a caller bug, because
+        // the token gate (patternTokenProd) must be consulted first, and a
+        // silent `Any` would type an unregistered token (under an `Any`
+        // annotation the wrong type satisfies S-Refl).
+        if (!isPatternCarrierType(carrier)) {
             throw new Error(
-                `matchedToken premise violated: "${dataTypeName}" does not resolve to a registered pattern carrier — the token gate (patternTokenProd) must be consulted before this action`,
+                `matchedToken premise violated: "${carrierName}" is not a registered pattern carrier — the token gate (patternTokenProd) must be consulted before this action`,
             )
         }
-        return resolved
+        return carrier
     }
 
     // ── T-Pattern: Γ ⊢ match("p") : T ───────────────────────────────────────────
@@ -1683,29 +1697,26 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * close.
      */
     @ensures(
-        (_self: LCTypeCheck, _args: [string, string, string], _old, result: Type) =>
+        (_self: LCTypeCheck, _args: [DataType, string, string], _old, result: Type) =>
             isWellFormedType(result),
         { rule: "T-Pattern", role: "conclusion", formula: "result : T" },
     )
     protected matchedPattern(
-        dataTypeName: string,
+        carrier: DataType,
         _patternSource: string,
         _rawSource: string,
     ): Type {
-        const resolved = this.registry.lookup(dataTypeName)
-        // The dual-accept premise (the pattern gate's walk already proved the
-        // pattern is DECLARED on the carrier): a registered DataType,
-        // or a data type whose declaration (through its parent chain) carries
-        // pattern members. A violation is a caller bug — the pattern gate
-        // (patternMatchProd) must be consulted before this action. The shared
-        // type guard both throws AND narrows — no cast (the same
-        // compile-error-not-silent-widening discipline matchedToken applies).
-        if (!isPatternCarrierType(resolved)) {
+        const carrierName = carrier.name
+        // The carrier is the instance the pattern gate resolved, so the
+        // premise below is a loud caller-bug guard rather than a second
+        // resolution — the same compile-error-not-silent-widening discipline
+        // `matchedToken` applies.
+        if (!isPatternCarrierType(carrier)) {
             throw new Error(
-                `matchedPattern premise violated: "${dataTypeName}" does not resolve to a registered pattern carrier — the pattern gate (patternMatchProd) must be consulted before this action`,
+                `matchedPattern premise violated: "${carrierName}" is not a registered pattern carrier — the pattern gate (patternMatchProd) must be consulted before this action`,
             )
         }
-        return resolved
+        return carrier
     }
 
     /**

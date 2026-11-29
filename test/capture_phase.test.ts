@@ -62,7 +62,7 @@ function harness(name: string, definition: string) {
         new OpSig(name, [nat], nat, "\\x:Nat. x"),
         permissive,
     )
-    const installed = opRegistry.lookup(name)!
+    const installed = opRegistry.unique(name)!
     Object.defineProperty(installed, "definition", { value: definition })
 
     return {

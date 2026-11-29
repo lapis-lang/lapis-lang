@@ -277,8 +277,18 @@ export class TokenVal extends Value {
     /** How this token was introduced — "token" (the bare atom) or "pattern" (match("p")). */
     readonly route: "token" | "pattern"
     constructor(
-        /** The pattern-matched type this token inhabits. */
-        readonly dataTypeName: string,
+        /**
+         * The pattern-matched type this token inhabits — the **instance**, not
+         * its name.
+         *
+         * A value answers which type instance it belongs to, because two
+         * instances of one generic module share a name (`Lists Num` and
+         * `Lists String` both export `List`) and a name cannot tell them apart.
+         * `VariantVal` already holds its `DataType`; this kind is the one that
+         * used to hold only the name. `dataTypeName` remains as a display
+         * projection (below) and must not be used for identity.
+         */
+        readonly dataType: DataType,
         /** The raw matched text — the token's entire content. */
         readonly text: string,
         /** The introduction route (the bare atom by default — the E-Token shape). */
@@ -288,20 +298,29 @@ export class TokenVal extends Value {
         this.route = route
     }
 
+    /** The carrier's name — a DISPLAY projection, never an identity. */
+    get dataTypeName(): string {
+        return this.dataType.name
+    }
+
     /**
      * Two tokens are equal (structurally, like `equals`) iff they
-     * inhabit the SAME pattern type AND their raw text is equal. The type
-     * name is part of the identity because cross-type token collisions are
-     * plausible (two pattern types can share the token atom's name-lexed
-     * form) and a law's schema operands range over a typed carrier — a
-     * `PatA` token and a `PatB` token with identical text are distinct
-     * values, as distinct as two variants of different data types with the
-     * same constructor shape.
+     * inhabit the SAME pattern type AND their raw text is equal. The carrier is
+     * part of the identity because cross-type token collisions are plausible (two
+     * pattern types can share the token atom's name-lexed form) and a law's
+     * schema operands range over a typed carrier — a `PatA` token and a `PatB`
+     * token with identical text are distinct values, as distinct as two variants
+     * of different data types with the same constructor shape.
+     *
+     * The comparison is on the carrier INSTANCE, not its name: `DataType.equals`
+     * is name-based, which would make two module instances of one generic type
+     * (both named `List`) indistinguishable — exactly the case the name could
+     * not settle.
      */
     override equals(other: Value): boolean {
         if (this === other) return true
         return other instanceof TokenVal &&
-            this.dataTypeName === other.dataTypeName &&
+            this.dataType === other.dataType &&
             this.text === other.text
     }
 

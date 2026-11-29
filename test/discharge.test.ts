@@ -149,7 +149,7 @@ Deno.test("screeningRegime: Bool ops are finite, Nat ops are residual", () => {
         "andOp",
         "\\a:Bool. \\b:Bool. fold [Bool] a { True() -> b, False() -> False() }",
     )
-    const andOp = h.opRegistry.lookup("andOp")!
+    const andOp = h.opRegistry.unique("andOp")!
     assertEquals(screeningRegime({ kind: "associative", target: "andOp" }, andOp), "finite")
 
     // A Nat op routes residual: Succ chains nest without bound, so no finite
@@ -165,7 +165,7 @@ Deno.test("screeningRegime: Bool ops are finite, Nat ops are residual", () => {
         ),
         h.tc.opWellFormedness,
     )
-    const natId = h.opRegistry.lookup("natId")!
+    const natId = h.opRegistry.unique("natId")!
     assertEquals(screeningRegime({ kind: "associative", target: "natId" }, natId), "residual")
 })
 
@@ -219,13 +219,13 @@ Deno.test("screeningRegime: the sweep estimate is the exact per-position product
     assertEquals(
         screeningRegime(
             { kind: "identity", target: "bigId", argument: "True()" },
-            h.opRegistry.lookup("bigId")!,
+            h.opRegistry.unique("bigId")!,
         ),
         "finite",
         "the Big position carries exponent 0 — never swept",
     )
     assertEquals(
-        screeningRegime({ kind: "associative", target: "pairOp" }, h.opRegistry.lookup("pairOp")!),
+        screeningRegime({ kind: "associative", target: "pairOp" }, h.opRegistry.unique("pairOp")!),
         "finite",
         "2¹⁴ × 2⁶ = 2²⁰ exactly at the budget",
     )
@@ -246,7 +246,7 @@ Deno.test("screeningRegime: the sweep estimate is the exact per-position product
     assertEquals(
         screeningRegime(
             { kind: "commutative", target: "mixedComm" },
-            h.opRegistry.lookup("mixedComm")!,
+            h.opRegistry.unique("mixedComm")!,
         ),
         "residual",
     )
@@ -408,7 +408,7 @@ Deno.test("screen: typed field samples — residual folds over field variants ev
     assert(oneSample instanceof VariantVal, "the sampler's field vocabulary can build One(True())")
     const sweep = screenLaw(
         { kind: "associative", target: "nsOr" },
-        h.opRegistry.lookup("nsOr")!,
+        h.opRegistry.unique("nsOr")!,
         h.opRegistry,
         evalOfHarness(h.registry, h.opRegistry),
     )
@@ -469,7 +469,7 @@ Deno.test("discharge: the certified screen rejects a dead evaluator — construc
         () =>
             screenLaw(
                 { kind: "associative", target: "andOp" },
-                h.opRegistry.lookup("andOp")!,
+                h.opRegistry.unique("andOp")!,
                 h.opRegistry,
                 blindEval,
             ),
@@ -684,7 +684,7 @@ Deno.test("screeningRegime: a function-typed parameter routes residual even with
         ),
         h.tc.opWellFormedness,
     )
-    const hoSecond = h.opRegistry.lookup("hoSecond")!
+    const hoSecond = h.opRegistry.unique("hoSecond")!
     assertEquals(
         screeningRegime({ kind: "identity", target: "hoSecond", argument: "Zero()" }, hoSecond),
         "residual",
@@ -1009,7 +1009,7 @@ Deno.test("token: the gate's core guarantee — a Γ/ρ-bound PascalCase name is
     const ev = new ExposedEval().setRegistry(h.registry)
     const boundRho = new ValueEnv().extend(
         "NatPat",
-        new TokenVal("NatPat", "NatPat"), // any Value — the gate reads only membership
+        new TokenVal(createPatternType("NatPat", ["[0-9]+"]), "NatPat"), // any Value — the gate reads only membership
     )
     assert(
         ev.nameBoundExposed("NatPat", boundRho),
@@ -1222,7 +1222,7 @@ Deno.test("certified screen: per-position coverage via the raw screen over (Bool
     )
     const sweep = screenLaw(
         { kind: "commutative", target: "truncBoolNat" },
-        h.opRegistry.lookup("truncBoolNat")!,
+        h.opRegistry.unique("truncBoolNat")!,
         h.opRegistry,
         evalOfHarness(h.registry, h.opRegistry),
     )
@@ -1454,7 +1454,7 @@ Deno.test("certified screen: a wide-flat record certifies its raised min class (
     // certification itself is the same machinery the residual route runs.
     const sweep = screenLaw(
         { kind: "commutative", target: "recId" },
-        h.opRegistry.lookup("recId")!,
+        h.opRegistry.unique("recId")!,
         h.opRegistry,
         evalOfHarness(h.registry, h.opRegistry),
     )
@@ -1512,7 +1512,7 @@ Deno.test("certified screen: an 18-Bool record's min class exceeds the prefix bu
         () =>
             screenLaw(
                 { kind: "commutative", target: "wideId" },
-                h.opRegistry.lookup("wideId")!,
+                h.opRegistry.unique("wideId")!,
                 h.opRegistry,
                 evalOfHarness(h.registry, h.opRegistry),
             ),
@@ -1551,7 +1551,7 @@ Deno.test("certified screen: an enumeration hole is a loud error — the certifi
         () =>
             screenLaw(
                 { kind: "commutative", target: "natProj" },
-                h.opRegistry.lookup("natProj")!,
+                h.opRegistry.unique("natProj")!,
                 h.opRegistry,
                 holeyEval,
             ),
@@ -1574,7 +1574,7 @@ Deno.test("certified screen: a pattern type with NO patterns still declines (no 
         () =>
             screenLaw(
                 { kind: "associative", target: "hollowTok" },
-                h.opRegistry.lookup("hollowTok")!,
+                h.opRegistry.unique("hollowTok")!,
                 h.opRegistry,
                 evalOfHarness(h.registry, h.opRegistry),
             ),

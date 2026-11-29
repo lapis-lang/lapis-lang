@@ -31,6 +31,7 @@ import {
     Variant,
 } from "../src/core/types.ts"
 import { TokenVal, VariantVal } from "../src/core/values.ts"
+import { createPatternType } from "./fixtures.ts"
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -284,16 +285,34 @@ Deno.test("value virtuals: Value.equals (VariantVal) — constructor, carrier na
 })
 
 Deno.test("value virtuals: Value.equals (TokenVal) — type name + text identity", () => {
-    // Token identity: same pattern-type name + same text; a different type
-    // name with the same text is unequal (cross-type collisions are
+    // Token identity: same pattern-type instance + same text; a different type
+    // instance with the same text is unequal (cross-type collisions are
     // distinct values).
-    const x = new TokenVal("Pat", "x")
-    const y = new TokenVal("Pat", "x")
-    const z = new TokenVal("Pat", "y")
-    const other = new TokenVal("OtherPat", "x")
+    const pat = createPatternType("Pat", ["[a-z]+"])
+    const otherPat = createPatternType("OtherPat", ["[a-z]+"])
+    const x = new TokenVal(pat, "x")
+    const y = new TokenVal(pat, "x")
+    const z = new TokenVal(pat, "y")
+    const other = new TokenVal(otherPat, "x")
     assertEquals(x.equals(y), true)
     assertEquals(x.equals(z), false)
     assertEquals(x.equals(other), false)
+})
+
+Deno.test("value virtuals: a token carries its carrier INSTANCE, not its name", () => {
+    // Two instances of one generic type share a name — what `module Lists (T:
+    // Type)` instantiated twice produces (`Lists Num`, `Lists String`). A
+    // name-keyed identity cannot separate them, so the carrier is held by
+    // reference and compared as such.
+    const nums = createPatternType("List", ["[0-9]+"])
+    const words = createPatternType("List", ["[a-z]+"])
+    const a = new TokenVal(nums, "42")
+    const b = new TokenVal(words, "42")
+
+    assertEquals(a.dataType, nums)
+    assertEquals(a.dataTypeName, b.dataTypeName, "same name — the case a name cannot settle")
+    assertEquals(a.equals(b), false, "distinct instances, identical text")
+    assertEquals(a.equals(new TokenVal(nums, "42")), true, "same instance, same text")
 })
 
 Deno.test("value virtuals: Value.size — node count and token length", () => {
@@ -301,6 +320,6 @@ Deno.test("value virtuals: Value.size — node count and token length", () => {
     const succ = new VariantVal("Succ", nat(), new Map([["pred", zero]]))
     assertEquals(zero.size(), 1)
     assertEquals(succ.size(), 2)
-    const token = new TokenVal("Pat", "abc")
+    const token = new TokenVal(createPatternType("Pat", ["[a-z]+"]), "abc")
     assertEquals(token.size(), 3, "a token's size is its text length")
 })

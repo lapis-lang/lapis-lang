@@ -64,7 +64,7 @@ import { Any, CodataType, DataType, FamilyType, type Type } from "./types.ts"
 
 import { patternToString } from "./pattern_lang.ts"
 
-import { type OpSig } from "./ops.ts"
+import { type CheckedOpSig, type OpSig } from "./ops.ts"
 
 import { AbstractLC, type LCShape } from "./grammar.ts"
 
@@ -115,6 +115,48 @@ function capturingEnv(env: unknown): ValueEnv {
 /** Whether `env` is a capture-phase environment. */
 function isCapturing(env: unknown): boolean {
     return env instanceof ValueEnv && env.capturing
+}
+
+/**
+ * The operation a call whose first argument is `receiver` denotes — E-Op's
+ * owner selection, the runtime counterpart of `T-Op`'s premise.
+ *
+ * `lc.md` §2.5 pins the carrier as the first parameter and identifies an entry
+ * by `(owner, name)`, so a value's own data type *is* the owner, and two owners
+ * declaring one name are distinguished by the value they are applied to.
+ *
+ * **A name exactly one owner declares needs no receiver**, mirroring
+ * `OpRegistry.lookupBy`: a capture-phase placeholder is not a value with a
+ * carrier, and selection has nothing to disambiguate in the single-entry case.
+ * A name several owners declare and a receiver that matches none leaves the
+ * application unselected, which the production reports as an empty forest.
+ */
+function selectOwner(
+    candidates: readonly CheckedOpSig[],
+    receiver: Value | undefined,
+): CheckedOpSig | undefined {
+    if (candidates.length === 1) return candidates[0]
+    const chain = carrierChain(receiver)
+    for (const owner of chain) {
+        const match = candidates.find((candidate) => candidate.owner === owner)
+        if (match !== undefined) return match
+    }
+    return undefined
+}
+
+/**
+ * A value's carrier name followed by its ancestors' — the delegation order
+ * `overview.md` §2.4 gives ("first checks what `Point3` declares, then
+ * delegates to `Point2`").
+ *
+ * A `VariantVal` carries its declared type directly. A `TokenVal` carries only
+ * the *name* of the pattern type that introduced it, which is exactly what the
+ * entry is keyed by, so no registry walk is needed.
+ */
+function carrierChain(receiver: Value | undefined): string[] {
+    if (receiver instanceof VariantVal) return [receiver.dataType.name]
+    if (receiver instanceof TokenVal) return [receiver.dataTypeName]
+    return []
 }
 /**
  * Error sentinel returned when evaluation fails (unknown variant, unbound
@@ -1021,7 +1063,12 @@ export class LCEval extends AbstractLC<EvalShape> {
     // #op(t₁, ..., tₙ)  — E-Op (definition application via _forward)
     @rule({ rule: "E-Op", production: "opProd" })
     protected override opProd(ctx: unknown): Parser<Value> {
-        return this.opCall(ctx).bind(([opSig, args]) => {
+        return this.opCall(ctx).bind(([candidates, args]) => {
+            // The receiver selects the entry (E-Op), the same way T-Op does:
+            // the owner is the carrier `t₁` inhabits (`lc.md` §2.5). A receiver
+            // no candidate matches is a failed premise, not a first-pick.
+            const opSig = selectOwner(candidates, args[0])
+            if (opSig === undefined) return empty<Value>()
             // Capture phase: inside a body parsed only for its span, an
             // application must not run — it fires when the body is replayed
             // via `_forward`.
@@ -1407,7 +1454,7 @@ export class LCEval extends AbstractLC<EvalShape> {
      */
     @requires(
         (_self: LCEval, opName: string, _args: Value[]) =>
-            _self.opRegistry.lookup(opName) !== undefined,
+            _self.opRegistry.declaresName(opName) !== undefined,
         { rule: "E-Op", role: "premise", formula: "op ∈ Ω  ∧  args : v₁...vₙ", type: "τ" },
     )
     @ensures(
@@ -1424,8 +1471,8 @@ export class LCEval extends AbstractLC<EvalShape> {
      * axiom of the operational semantics (lc.md §2.3): no subterm evaluation,
      * the value IS the matched text.
      */
-    protected matchedToken(dataTypeName: string, text: string): Value {
-        return new TokenVal(dataTypeName, text)
+    protected matchedToken(carrier: DataType, text: string): Value {
+        return new TokenVal(carrier, text)
     }
 
     /**
@@ -1457,7 +1504,7 @@ export class LCEval extends AbstractLC<EvalShape> {
      * linkage.
      */
     @ensures(
-        (_self: LCEval, _args: [string, string, string], _old, result: Value) =>
+        (_self: LCEval, _args: [DataType, string, string], _old, result: Value) =>
             result instanceof TokenVal,
         {
             rule: "E-Pattern",
@@ -1467,10 +1514,10 @@ export class LCEval extends AbstractLC<EvalShape> {
         },
     )
     protected matchedPattern(
-        dataTypeName: string,
+        carrier: DataType,
         patternSource: string,
         _rawSource: string,
     ): Value {
-        return new TokenVal(dataTypeName, patternSource, "pattern")
+        return new TokenVal(carrier, patternSource, "pattern")
     }
 }

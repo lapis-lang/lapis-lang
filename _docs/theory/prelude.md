@@ -421,9 +421,10 @@ and `Stream`. The surface `data` production now parses and builds those types, s
 core. What is missing is the rest of the operation pipeline — an operation's emitted definition does
 not enter `Ω` unless it checks against its declared signature. A fold whose declaration and
 definition agree now elaborates, checks, and installs; this document's own recursive folds (`add`,
-`size`) are among them. What remains open is `Ω`'s **keying**: two types may not each declare an
-operation of the same name (`overview.md` §12.50), which is what an `Int`/`Nat` pair of `add`s
-needs. Recursion and currying are not obstructions today.
+`size`) are among them. `Ω` is keyed by the operation's **carrier and its name** (`lc.md` §2.5), so
+the two `add`s this document declares — on `Int` (§3.1) and on `Nat` (§3.2) — are two entries rather
+than a collision, and each call selects its own by the receiver's type. Recursion and currying are
+not obstructions today.
 
 So the executable tier is `Nat` + `List` _in the core_: a fixture can declare them and fold over
 them, with no new evaluation machinery. Source-level folds do not yet run. The documented tier is
