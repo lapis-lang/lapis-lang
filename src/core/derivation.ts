@@ -108,8 +108,23 @@ export type Term =
     | { readonly k: "app"; readonly fn: Term; readonly arg: Term }
     /** A named operation application from Ω — the law-relevant form. */
     | { readonly k: "op"; readonly name: string; readonly args: readonly Term[] }
-    /** A variant construction `Cᵢ(tⱼ…)` — the fold-computation redex head. */
-    | { readonly k: "con"; readonly variant: string; readonly args: readonly Term[] }
+    /**
+     * A variant construction `Cᵢ(tⱼ…)` — the fold-computation redex head.
+     *
+     * `carrier` is the constructing type's name when the source named it, and
+     * absent for a bare construction. It is carried, not inferred: the bare
+     * spelling resolves its type by NAME through the registry's variant index,
+     * so a re-parse of a rendered term would answer with whichever type
+     * registered last. Keeping the name on the node is what lets `renderTerm`
+     * put it back and what keeps two constructions distinguishable in
+     * `termEquals`.
+     */
+    | {
+        readonly k: "con"
+        readonly variant: string
+        readonly carrier?: string
+        readonly args: readonly Term[]
+    }
     /** The fold form — the engine's unfold move's subject. */
     | {
         readonly k: "fold"
@@ -124,8 +139,16 @@ export type Term =
     /** An observation `t.o` — the codata elimination (rejected by the reader). */
     | { readonly k: "obs"; readonly scrutinee: Term; readonly observer: string }
 
-/** Syntactic term equality — the reflexivity/congruence moves' comparison. */
-function termEquals(a: Term, b: Term): boolean {
+/**
+ * Syntactic term equality — the reflexivity/congruence moves' comparison.
+ *
+ * Exported because a `Term` is part of the package's public surface
+ * (`renderTerm` is), and this is the relation that surface is compared by. A
+ * construction's carrier takes part: two constructions whose sources named
+ * different types are different terms, even when the variant name and arguments
+ * agree.
+ */
+export function termEquals(a: Term, b: Term): boolean {
     if (a.k !== b.k) return false
     switch (a.k) {
         case "var":
@@ -142,6 +165,7 @@ function termEquals(a: Term, b: Term): boolean {
                 a.args.every((arg, i) => termEquals(arg, (b as typeof a).args[i]!))
         case "con":
             return a.variant === (b as typeof a).variant &&
+                a.carrier === (b as typeof a).carrier &&
                 a.args.length === (b as typeof a).args.length &&
                 a.args.every((arg, i) => termEquals(arg, (b as typeof a).args[i]!))
         case "fold":
@@ -171,10 +195,14 @@ export function renderTerm(term: Term): string {
             return `(${renderTerm(term.fn)} ${renderTerm(term.arg)})`
         case "op":
             return `${term.name}(${term.args.map(renderTerm).join(", ")})`
-        case "con":
-            return term.args.length > 0
+        case "con": {
+            const ctor = term.args.length > 0
                 ? `${term.variant}(${term.args.map(renderTerm).join(", ")})`
                 : `${term.variant}()`
+            // A construction whose source named its type renders the qualified
+            // core form, so the text round-trips to the same carrier.
+            return term.carrier === undefined ? ctor : `#${term.carrier} ${ctor}`
+        }
         case "fold":
             return `fold [${term.carrier}] ${renderTerm(term.scrutinee)} {${
                 term.handlers
@@ -219,6 +247,7 @@ function substVar(term: Term, name: string, replacement: Term): Term {
             return {
                 k: "con",
                 variant: term.variant,
+                carrier: term.carrier,
                 args: term.args.map((arg) => substVar(arg, name, replacement)),
             }
         case "fold":
@@ -368,6 +397,16 @@ class DerivationReader extends AbstractLC<ReaderShape> {
 
     protected override variantCon(name: string, args: Term[]): Term {
         return { k: "con", variant: name, args }
+    }
+
+    /**
+     * A construction that named its type. The carrier is recorded on the node
+     * so the term renders back to the same `#T` spelling — dropping it here
+     * would make `renderTerm` emit the bare form, which re-parses to whichever
+     * type registered last.
+     */
+    protected override variantConOwner(owner: DataType, name: string, args: Term[]): Term {
+        return { k: "con", variant: name, carrier: owner.name, args }
     }
 
     protected override obs(_scrutinee: Term, observerName: string): Term {
@@ -1192,7 +1231,7 @@ function stepOnce(
                 if (stepped !== undefined) {
                     const args = [...term.args]
                     args[i] = stepped
-                    return { k: "con", variant: term.variant, args }
+                    return { k: "con", variant: term.variant, carrier: term.carrier, args }
                 }
             }
             return undefined
@@ -1536,7 +1575,7 @@ function matchRewrite(
                 if (arg !== undefined) {
                     const args = [...term.args]
                     args[i] = arg
-                    return { k: "con", variant: term.variant, args }
+                    return { k: "con", variant: term.variant, carrier: term.carrier, args }
                 }
             }
             return undefined
@@ -1922,10 +1961,13 @@ export function deriveLaw(
         const cases: { variant: string; closure: CaseClosure }[] = []
         for (const handler of shape.handlers) {
             // The case pattern: the variant's constructor over the handler's
-            // field-binding names (the case's variables).
+            // field-binding names (the case's variables). Its carrier is the
+            // axis carrier, so the skeleton's terms render with the type the
+            // induction is over.
             const pattern: Term = {
                 k: "con",
                 variant: handler.variantName,
+                carrier: shape.carrier.name,
                 args: handler.bindings.map((b) => ({ k: "var" as const, name: b.name })),
             }
             const caseLeft = bindAxis(motive.left, axisVar, pattern)

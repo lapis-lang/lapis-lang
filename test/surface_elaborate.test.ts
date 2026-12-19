@@ -1368,3 +1368,105 @@ Deno.test("identity: a duplicate within one owner is rejected, naming the owner"
         `expected the owner to be named, got: ${errors.map((e) => e.message).join(" | ")}`,
     )
 })
+
+// ── A qualified construction names its carrier ─────────────────────────────
+//
+// Two types declare one variant name with the SAME field names in OPPOSITE
+// order. Both are arity 2 over `Nat`, so the subtype relation cannot tell them
+// apart and a name-keyed lookup answers with whichever registered last. Only the
+// qualifier says which type the author meant, and only that type's field order
+// decides which argument fills which slot.
+
+/** `A` declares `(x, y)`; `B` declares `(y, x)`. The source names `A`. */
+const TWO_WRAPS = (first: "A" | "B") => {
+    const a = `data A
+    Wrap x: Nat y: Nat
+`
+    const b = `data B
+    Wrap y: Nat x: Nat
+`
+    return `data Nat
+    Zero
+    Succ pred: Family
+${first === "A" ? a + b : b + a}
+data Box
+    Box1 b: B
+    fold mkA <out: A>
+        Box1 b -> A Wrap y: (Succ pred: Zero) x: Zero
+`
+}
+
+/** A `Nat`'s magnitude, read off the value the pipeline produced. */
+function natMagnitude(value: unknown): number {
+    if (!(value instanceof VariantVal)) throw new Error("not a variant")
+    return value.variantName === "Zero" ? 0 : 1 + natMagnitude([...value.fields.values()][0])
+}
+
+Deno.test("elaborate: a qualified construction names its carrier in the core text", () => {
+    const { operations } = pipeline(TWO_WRAPS("A"))
+    // `#A Wrap(…)` — the qualifier is part of the emitted term. A bare
+    // `Wrap(…)` would let the core answer with whichever type registered last.
+    assert(
+        operations[0]?.definition.includes("#A Wrap(") === true,
+        operations[0]?.definition,
+    )
+})
+
+Deno.test("elaborate: a qualified construction's field order is the NAMED type's", () => {
+    // `A` declares `(x, y)`, so the emitted arguments are `x` then `y`:
+    // x = Zero, y = Succ(Zero). `B` declares the opposite, and reading its order
+    // here would swap the two — the transposition this form exists to prevent.
+    for (const first of ["A", "B"] as const) {
+        const { operations } = pipeline(TWO_WRAPS(first))
+        assert(
+            operations[0]?.definition.includes("#A Wrap(Zero(), (Succ(Zero())))") === true,
+            `${first} published first: ${operations[0]?.definition}`,
+        )
+    }
+})
+
+Deno.test("elaborate: a qualified construction produces the NAMED carrier's value", () => {
+    // The end-to-end assertion: the value's carrier and both slots. A test that
+    // only asserts `ok` passes on a silent transposition.
+    for (const first of ["A", "B"] as const) {
+        const { registry, opRegistry } = pipeline(TWO_WRAPS(first))
+        const forest = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith("#mkA(Box1(#B Wrap(Zero(), Zero())))", new ValueEnv()),
+        ]
+        assertEquals(forest.length, 1, `${first} published first`)
+        const value = forest[0]
+        assert(value instanceof VariantVal, `${first} published first: not a variant`)
+        assertEquals(value.dataType.name, "A", `${first} published first: carrier`)
+        assertEquals(natMagnitude(value.fields.get("x")), 0, `${first}: x`)
+        assertEquals(natMagnitude(value.fields.get("y")), 1, `${first}: y`)
+    }
+})
+
+Deno.test("elaborate: a qualified zero-field reference names its carrier", () => {
+    // The same defect in the no-fields arm: `A Only` must not emit `Only()` and
+    // let the core pick whichever type registered last.
+    const { operations, registry, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+data B
+    Only
+data A
+    Only
+data Box
+    Box1 b: B
+    fold pick <out: A>
+        Box1 b -> A Only
+`)
+    assert(
+        operations[0]?.definition.includes("#A Only()") === true,
+        operations[0]?.definition,
+    )
+    const forest = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith("#pick(Box1(#B Only()))", new ValueEnv()),
+    ]
+    assertEquals(forest.length, 1)
+    assert(forest[0] instanceof VariantVal)
+    assertEquals(forest[0].dataType.name, "A")
+})

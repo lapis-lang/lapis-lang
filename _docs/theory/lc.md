@@ -59,6 +59,7 @@ t, u ::= x                              variable
        | λx:σ. t                        lambda
        | t u                            application
        | Cᵢ(t₁, ..., tₙ)                named variant construction
+       | #T Cᵢ(t₁, ..., tₙ)             qualified variant construction
        | match(pₖ)                      pattern-matched construction
        | fold [T] t {Cᵢ(xⱼ) → tᵢ}       fold (catamorphism)
        | e.oⱼ                           observation
@@ -69,6 +70,19 @@ t, u ::= x                              variable
        | let x:σ = t in u               let-binding
        | #op(t₁, ..., tₙ)               named operation application
 ```
+
+`#T Cᵢ(t₁, ..., tₙ)` is the **qualified** construction: it names the carrier `T` whose constructor
+is meant. The bare form leaves `T` to a by-name lookup, which is only meaningful when exactly one
+type declares `Cᵢ` — `T-Variant` (§5.1 of this document) is applied _at_ a `T`, so the qualified
+form is the one that states the rule's own premise in the term. It shares the `#` sigil with
+operation application because both carry a name the surrounding grammar could not otherwise place,
+and the two never compete: `#` followed by a type name (`[A-Z]`-initial) is a construction, `#`
+followed by an operation name (`[a-z_]`-initial or symbolic) is an application.
+
+The bare form remains, and remains name-gated: it is how core text spells a construction whose
+carrier is unambiguous, and what a reader (a law instantiation, a derivation fragment) produces when
+it only knows the constructor's name. What the bare form cannot do is distinguish two carriers that
+declare one variant name; that is the case the qualified form exists for.
 
 `#op(t₁, ..., tₙ)` is the application of a _named operation_ — the symbolic identity of a fold
 declared in the surface language. It is _definitional_ sugar: `Ω` maps each operation name to its
@@ -244,6 +258,17 @@ match("p") ⇓ tok                                    (E-Pattern)
 
 (λx:σ. t) v → [x ↦ v] t                              (E-App)
 
+#T Cₖ(vⱼ) ⇓ ⟨Cₖ, T, {xⱼ ↦ vⱼ}⟩                        (E-Variant, qualified)
+  where the value's carrier is the T the term names, and its field map
+  is read off THAT T's declaration of Cₖ — the argument in position j
+  fills the j-th declared field, so two carriers declaring one variant
+  name with different field orders yield different values.
+
+Cₖ(vⱼ) ⇓ ⟨Cₖ, T, {xⱼ ↦ vⱼ}⟩                            (E-Variant)
+  where T is the type the registry's variant index associates with the
+  name Cₖ — the bare form's carrier, meaningful while that answer is
+  unique (E-Variant, qualified, is the form that states it).
+
 fold [T] (Cₖ(vⱼ)) {Cᵢ(xⱼ) → tᵢ}
   → [xⱼ ↦ vⱼ'] tₖ                                    (E-Fold, variant arm)
   where for each field j:
@@ -418,6 +443,22 @@ T = ν α. Πⱼ oⱼ(Gⱼ(α))     T' = ν α. Πⱼ oⱼ(G'ⱼ(α))     (same 
    ────────────────────────────────────────────────────────────────  (T-Pattern)
                       Γ ⊢ tok : T
 ```
+
+`T-Variant` is applied **at** a `T` it is given, and the bare construction's `T` is whatever the
+implementation's variant index answers for the name `Cₖ` — sound only while that answer is unique.
+`T-Variant` is therefore also the shape of the qualified form, with the carrier taken from the term
+rather than looked up:
+
+```
+T = μ α. Σᵢ Cᵢ(Fᵢ(α))     Cₖ ∈ {Cᵢ}
+Γ ⊢ tⱼ : Fₖ(T)[α := T]   (for each field j)
+────────────────────────────────────────────────────────────────  (T-Variant, qualified)
+           Γ ⊢ #T Cₖ(tⱼ) : T
+```
+
+The two rules are the same judgment at the same `T`; they differ only in where `T` comes from. The
+qualified form is not a second conclusion, so a program that constructs `#A Wrap(…)` types as `A`
+and not as whichever other type happens to declare a `Wrap`.
 
 ### 5.2 Fold (catamorphism — data elimination, merged)
 

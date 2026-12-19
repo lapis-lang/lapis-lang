@@ -11,8 +11,8 @@
  */
 
 import { assert, assertEquals } from "@std/assert"
-import { LCTypeCheck } from "../src/index.ts"
-import { Any, FunType, TypeEnv } from "../src/core/types.ts"
+import { DataType, LCTypeCheck, TypeRegistry, Variant } from "../src/index.ts"
+import { Any, Field, FunType, TypeEnv } from "../src/core/types.ts"
 import { createTestFixtures } from "./fixtures.ts"
 
 const { registry } = createTestFixtures()
@@ -102,4 +102,36 @@ Deno.test("Syntax: keyword-forming words are legal variable names", () => {
     // needs `ident ":"` after "let", so only the variable reading survives.
     assertEquals(tc.parseWith("let x:Any = fold in y", gamma).size, 1)
     assertEquals(tc.parseWith("let x:Any = let in y", gamma).size, 1)
+})
+
+// ── A qualified construction's owner is lexically separate ──────────────────
+//
+// `#Owner Variant(args)` requires one whitespace character between the owner and
+// the variant. With an optional separator, a type named `AW` makes `#AW(args)`
+// readable as owner `A` + variant `W` with no separator, and that reading wins —
+// the term silently constructs `A`.
+
+Deno.test("Syntax: a qualified construction's owner needs a separator", () => {
+    const a = DataType.define("A")
+        .addVariant(new Variant("W", [new Field("x", Any), new Field("y", Any)]))
+        .build()
+    // The name that makes the empty-separator reading reachable.
+    const aw = DataType.define("AW")
+        .addVariant(new Variant("W", [new Field("x", Any), new Field("y", Any)]))
+        .build()
+    const registryWithBoth = new TypeRegistry()
+    registryWithBoth.register(a)
+    registryWithBoth.register(aw)
+    registryWithBoth.register(createTestFixtures().registry.lookup("Nat")!)
+    const checker = new LCTypeCheck().setRegistry(registryWithBoth)
+
+    // `#AW(…)` is `AW`'s own form is not reachable — it would need a
+    // separator — so no owner-qualified reading exists and the parse is empty
+    // rather than an unqualified construction of `A`.
+    assertEquals(checker.parseWith("#AW(Zero(), Zero())", new TypeEnv()).size, 0)
+
+    // With the separator, the production admits it and names `A`.
+    const qualified = [...checker.parseWith("#A W(Zero(), Zero())", new TypeEnv())]
+    assertEquals(qualified.length, 1)
+    assertEquals(qualified[0]?.toString(), "A")
 })

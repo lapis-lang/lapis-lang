@@ -392,6 +392,26 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
     protected abstract varRef(name: string, ctx: unknown): S["atom"]
     protected abstract paren(e: S["expr"]): S["atom"]
     protected abstract variantCon(name: string, args: S["atom"][]): S["atom"]
+
+    /**
+     * A construction that names its carrier: `#Owner Variant(args)`.
+     *
+     * The default delegates to `variantCon`, which is correct for a subclass
+     * whose atom does not resolve a carrier. The cost summary is the one such
+     * subclass: it records a `provenance` naming the constructor, and the
+     * carrier plays no part in a cost. Every subclass that CAN carry the
+     * carrier does — the type checker and the evaluator use the named type, and
+     * the derivation fragment records its name on the node so the term renders
+     * back to the same spelling.
+     *
+     * The default keeps the bare and qualified forms agreeing for a subclass
+     * that does not distinguish them, which is what makes the new production
+     * additive rather than a second behaviour to keep in step.
+     */
+    protected variantConOwner(_owner: DataType, name: string, args: S["atom"][]): S["atom"] {
+        return this.variantCon(name, args)
+    }
+
     protected abstract obs(scrutinee: S["atom"], observerName: string): S["expr"]
     /**
      * A fold handler arm — ONE discriminated record for both member kinds
@@ -1080,13 +1100,15 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
         )
     }
 
-    // ( expr )  |  Ident(args)  |  ident(args)  |  Ident  |  patternToken
+    // ( expr )  |  #Owner Variant(args)  |  Ident(args)  |  ident(args)  |  Ident  |  patternToken
     @rule
     protected atomProd(ctx: unknown): Parser<S["atom"]> {
         return or(
             // ( expr )
             seq(char("("), this.ws, this.exprProd(ctx), this.ws, char(")"))
                 .map(([, , e]) => this.paren(e)),
+            // Qualified variant construction: `#` `Type ␣ Variant(args)`
+            this.variantQualifiedProd(ctx),
             // Named operation application: ident(args) — registry-gated, tight paren
             this.opProd(ctx),
             // Variant construction: Ident(args)
@@ -1371,6 +1393,77 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
             .map(([name, , , , args]) =>
                 this.variantCon(name as string, (args as S["atom"][]) ?? [])
             )
+    }
+
+    // #Owner Variant(args)  — qualified variant construction
+    //
+    // The bare form above resolves its carrier by NAME, through the registry's
+    // variant index. That index is keyed by name alone, so when two types
+    // declare one variant name it answers with whichever registered last — and
+    // a construction that named its type cannot be distinguished from one that
+    // did not. This production carries the carrier in the term, which is what
+    // T-Variant's premise already requires: the rule is applied AT a `T`, and
+    // the term should say which.
+    //
+    // Disjoint from `#op(args)` by one lookahead: `#` followed by an uppercase
+    // letter starts a type name (`variantName` is `[A-Z]`-initial) while
+    // `opIdent` starts with `[a-z_]` or a symbolic run. The two never compete,
+    // so no registry read is needed to choose the reading — the same property
+    // `#op` relies on.
+    //
+    // The owner needs `ws1` after it: with the empty-separator `ws`, a type
+    // named `AW` makes `#AW(args)` readable two ways — owner `A` + variant `W`
+    // with no separator, or the owner-less `#` form — and the first wins, which
+    // silently constructs `A`. Requiring one whitespace character keeps the
+    // owner and the variant lexically separate. The registry gates the branch
+    // before the arguments are parsed, for the reason `opCall` documents:
+    // replaying a rejected argument list at every enclosing alternative is a
+    // combinatorial blowup.
+    @rule
+    protected variantQualifiedProd(ctx: unknown): Parser<S["atom"]> {
+        return this.variantOwnerCall(ctx).map(([owner, variant, args]) =>
+            this.variantConOwner(owner, variant, args)
+        )
+    }
+
+    /**
+     * `# Owner ␣ Variant "(" args ")"` — see `variantQualifiedProd`.
+     *
+     * Not a `@rule`, for the reason `opCall` gives: it declares no judgment and
+     * holds no recursion of its own, so the memoizable unit is `atomProd`.
+     */
+    protected variantOwnerCall(
+        ctx: unknown,
+    ): Parser<[DataType, string, S["atom"][]]> {
+        return seq(
+            char(OP_NAME_SIGIL),
+            this.ws,
+            this.variantName,
+            this.ws1,
+            this.variantName,
+            this.ws,
+            char("("),
+            this.ws,
+        ).bind(([, , ownerName, , variantName]) => {
+            const owner = this.registry.lookup(ownerName as string)
+            // A qualifier must name a declared data type that declares the
+            // variant. Anything else is not this production's reading, so the
+            // branch is empty and the parse falls through.
+            if (!(owner instanceof DataType)) return empty<[DataType, string, S["atom"][]]>()
+            if (owner.findVariant(variantName as string) === undefined) {
+                return empty<[DataType, string, S["atom"][]]>()
+            }
+            return sepBy(this.atomProd(ctx), seq(this.ws, char(","), this.ws))
+                .bind((args) =>
+                    seq(this.ws, char(")")).map(() =>
+                        [
+                            owner,
+                            variantName as string,
+                            (args as S["atom"][]) ?? [],
+                        ] as [DataType, string, S["atom"][]]
+                    )
+                )
+        })
     }
 
     // Ident  — variable reference

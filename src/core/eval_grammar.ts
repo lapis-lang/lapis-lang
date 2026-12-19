@@ -307,6 +307,23 @@ export class LCEval extends AbstractLC<EvalShape> {
     protected variantCon(name: string, args: Value[]): Value {
         const dataType = this.registry.lookupVariant(name)
         if (!dataType) return EVAL_ERROR(`unknown variant: ${name}`)
+        return this.constructVariant(dataType, name, args)
+    }
+
+    /**
+     * A qualified construction — `#Owner Variant(args)` — builds a value of the
+     * carrier its term names.
+     *
+     * The value already carries its `DataType` by reference, so naming the
+     * carrier is all that is needed for two types declaring one variant name to
+     * stay distinguishable: the field map is built from the NAMED type's field
+     * list, which is what decides each argument's slot.
+     */
+    protected override variantConOwner(owner: DataType, name: string, args: Value[]): Value {
+        return this.constructVariant(owner, name, args)
+    }
+
+    private constructVariant(dataType: DataType, name: string, args: Value[]): Value {
         const variant = dataType.findVariant(name)
         if (!variant) return EVAL_ERROR(`variant ${name} not found in ${dataType.name}`)
 
