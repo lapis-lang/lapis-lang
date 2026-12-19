@@ -26,6 +26,7 @@ import {
 import {
     isSubtype,
     LCTypeCheck,
+    OP_NAME_SIGIL,
     OpDeclarationError,
     OpRegistry,
     OpSig,
@@ -765,20 +766,38 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // `Empty()` is the nullary constructor (`lc.md` §2.2's
             // `variantProd`). The surface spells the constructor by name alone
             // (`grammar.ts`'s `construction`), so elaboration supplies the parens.
-            return `${primary.name}()`
+            //
+            // The qualifier is carried through, not dropped: the core's bare
+            // form resolves its carrier by NAME, so two types declaring one
+            // variant would make the emitted term mean whichever registered
+            // last, not the one the author named.
+            return primary.qualifier === undefined
+                ? `${primary.name}()`
+                : `${OP_NAME_SIGIL}${primary.qualifier} ${primary.name}()`
         case "construction": {
             // The core's construction is positional, so the named arguments are
             // emitted in the variant's **declaration** order. The caller wrote
             // each field by name and the order they wrote it in carries no
             // meaning; resolution has already ensured the names are exactly the
             // declared set, so every field finds its slot.
-            const declared = declaredFieldOrder(primary, ctx)
+            //
+            // Both the order and the carrier come from the SAME type: the one
+            // the author named when the construction is qualified, otherwise
+            // the unique declarer. A qualified construction must say which type
+            // it constructs (`lc.md` §5.1's `T-Variant` is applied at a `T`), or
+            // a colliding name would place the arguments in the other type's
+            // slots.
+            const owner = constructionOwner(primary, ctx)
+            const declared = declaredFieldOrder(primary, owner, ctx)
             const values = new Map(primary.fields.map((f) => [f.key, f.value]))
             const args = declared.map((name) => {
                 const value = values.get(name)
                 return value === undefined ? "" : renderExpr(value, ctx)
             })
-            return `${primary.variant}(${args.join(", ")})`
+            const spelling = `${primary.variant}(${args.join(", ")})`
+            return primary.qualifier === undefined
+                ? spelling
+                : `${OP_NAME_SIGIL}${primary.qualifier} ${spelling}`
         }
         case "paren":
             return `(${renderExpr(primary.inner, ctx)})`
@@ -797,15 +816,51 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
 }
 
 /**
+ * The type a construction names — the qualifier when written, otherwise the
+ * unique declarer of the variant in this program.
+ *
+ * Resolution has already rejected a qualifier that names no declared type, so a
+ * miss here is an unreachable case; `undefined` lets the field-order helper fall
+ * back to the written order rather than dropping arguments.
+ */
+function constructionOwner(
+    construction: Construction,
+    ctx: RenderCtx,
+): DataType | undefined {
+    const named = construction.qualifier ?? construction.variant
+    if (construction.qualifier !== undefined) {
+        const type = ctx.published.get(construction.qualifier)
+        return type instanceof DataType ? type : undefined
+    }
+    // Bare: the unique declarer. Resolution reports `ambiguous-constructor` for a
+    // collision, so a resolved program has at most one carrier for a bare name.
+    for (const type of ctx.published.values()) {
+        if (type instanceof DataType && type.findVariant(named) !== undefined) return type
+    }
+    return undefined
+}
+
+/**
  * A construction's declared field order, as the core will emit it.
  *
- * The variant is looked up among the program's published types. Resolution has
- * already rejected an undeclared variant and a field set that is not the
- * declared one, so a miss here is a caller bug — elaboration invoked on an
- * unresolved program. The field list falls back to the written order in that
- * case rather than dropping arguments.
+ * The order is the **constructing type's** declaration order, so the owner
+ * decided in `constructionOwner` is the only authority. Resolution has already
+ * rejected an undeclared variant and a field set that is not the declared one,
+ * so a miss here is a caller bug — elaboration invoked on an unresolved program.
+ * The field list falls back to the written order in that case rather than
+ * dropping arguments.
  */
-function declaredFieldOrder(construction: Construction, ctx: RenderCtx): readonly string[] {
+function declaredFieldOrder(
+    construction: Construction,
+    owner: DataType | undefined,
+    ctx: RenderCtx,
+): readonly string[] {
+    if (owner !== undefined) {
+        const variant = owner.findVariant(construction.variant)
+        if (variant !== undefined) return variant.fields.map((f) => f.name)
+    }
+    // No owner to read: fall through to any published declarer, then the written
+    // order. Both are unreachable on a resolved program.
     for (const type of ctx.published.values()) {
         const variant = type instanceof DataType
             ? type.findVariant(construction.variant)

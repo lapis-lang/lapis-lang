@@ -118,6 +118,7 @@ export {
     renderTerm,
     SCHEMA_VARIABLE_NAMES,
     type Term,
+    termEquals,
 } from "./derivation.ts"
 
 // Grammar — concrete syntax for LC (parse, don't validate)

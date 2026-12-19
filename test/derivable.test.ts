@@ -27,6 +27,7 @@ import {
     derivableFragment,
     type DerivationCertificate,
     deriveLaw,
+    Field,
     LawError,
     LawRegistry,
     LCEval,
@@ -35,9 +36,13 @@ import {
     OpRegistry,
     OpSig,
     readDefShape,
+    renderTerm,
     type ScreeningRegime,
     screeningRegime,
+    termEquals,
+    TypeEnv,
     TypeRegistry,
+    Variant,
 } from "../src/index.ts"
 
 import { createBoolType, createNatType } from "./fixtures.ts"
@@ -563,3 +568,101 @@ function readDefShapeRaw(
 // The ScreeningRegime union's new arm is part of the public surface.
 const _regimeArm: ScreeningRegime = "derivable"
 void _regimeArm
+
+// ── The fragment keeps a construction's carrier ─────────────────────────────
+//
+// A con node records the type its source named, so a rendered term re-parses to
+// the same type. Without it, `renderTerm` emits the bare spelling, which the
+// core resolves by NAME — and with two carriers declaring one variant name that
+// answers with whichever registered last.
+
+/** Two carriers declaring `W` over `Nat` fields, in OPPOSITE field order. */
+function twoWrapHarness() {
+    const nat = createNatType()
+    const a = DataType.define("A")
+        .addVariant(
+            new Variant("W", [new Field("x", nat), new Field("y", nat)]),
+        )
+        .build()
+    const b = DataType.define("B")
+        .addVariant(
+            new Variant("W", [new Field("y", nat), new Field("x", nat)]),
+        )
+        .build()
+    const registry = new TypeRegistry()
+    // B first, A last: the index answers "A" for a bare `W`, so a lost carrier
+    // is visible as a value of the wrong type.
+    registry.register(b)
+    registry.register(a)
+    registry.register(nat)
+    const opRegistry = new OpRegistry()
+    const tc = new LCTypeCheck().setRegistry(registry).setOpRegistry(opRegistry)
+    return { nat, a, b, registry, opRegistry, tc }
+}
+
+Deno.test("fragment: a qualified construction keeps its carrier on the node", () => {
+    const h = twoWrapHarness()
+    const definition =
+        "\\n:Nat. fold [Nat] n { Zero() -> #B W(Zero(), Zero()), Succ(p) -> #B W(p, Zero()) }"
+    const shape = readDefShape(
+        new OpSig("mk", [h.nat], h.nat, definition) as Parameters<typeof readDefShape>[0],
+        h.registry,
+        h.opRegistry,
+    )
+    const zero = shape.handlers.find((hh) => hh.variantName === "Zero")!
+    assertEquals(zero.body.k, "con")
+    if (zero.body.k !== "con") throw new Error("unreachable")
+    assertEquals(zero.body.carrier, "B")
+})
+
+Deno.test("fragment: a qualified construction renders back to the same spelling", () => {
+    // The round-trip assertion. `#B W(…)` must NOT render as `W(…)`: with B
+    // registered first and A last, a bare `W` re-parses to A.
+    const h = twoWrapHarness()
+    const definition =
+        "\\n:Nat. fold [Nat] n { Zero() -> #B W(Zero(), Zero()), Succ(p) -> #B W(p, Zero()) }"
+    const shape = readDefShape(
+        new OpSig("mk", [h.nat], h.nat, definition) as Parameters<typeof readDefShape>[0],
+        h.registry,
+        h.opRegistry,
+    )
+    const zero = shape.handlers.find((hh) => hh.variantName === "Zero")!
+    const rendered = renderTerm(zero.body)
+    assert(rendered.startsWith("#B "), rendered)
+
+    const forest = [...h.tc.parseWith(rendered, new TypeEnv())]
+    assertEquals(forest.length, 1)
+    assertEquals(forest[0]?.toString(), "B")
+})
+
+Deno.test("fragment: a bare construction still renders bare", () => {
+    // The carrier is absent, so nothing is invented: a definition that wrote the
+    // bare form renders it.
+    const h = twoWrapHarness()
+    const definition =
+        "\\n:Nat. fold [Nat] n { Zero() -> W(Zero(), Zero()), Succ(p) -> W(p, Zero()) }"
+    const shape = readDefShape(
+        new OpSig("mk", [h.nat], h.nat, definition) as Parameters<typeof readDefShape>[0],
+        h.registry,
+        h.opRegistry,
+    )
+    const zero = shape.handlers.find((hh) => hh.variantName === "Zero")!
+    assertEquals(zero.body.k, "con")
+    if (zero.body.k !== "con") throw new Error("unreachable")
+    assertEquals(zero.body.carrier, undefined)
+    assertEquals(renderTerm(zero.body).startsWith("#"), false)
+})
+Deno.test("fragment: equality distinguishes two carriers of one variant", () => {
+    // Two `W`s over the same arguments, from different carriers. Syntactic
+    // equality must not merge them: the engine's rewrite moves compare
+    // obligations by this relation, so merging would let the wrong type stand in
+    // for the right one.
+    const args = [{ k: "var", name: "p" } as const]
+    const fromA = { k: "con", variant: "W", carrier: "A", args } as const
+    const fromB = { k: "con", variant: "W", carrier: "B", args } as const
+    const bare = { k: "con", variant: "W", args } as const
+    assertEquals(termEquals(fromA, fromA), true)
+    assertEquals(termEquals(fromA, fromB), false)
+    assertEquals(termEquals(fromA, bare), false)
+    assertEquals(termEquals(bare, bare), true)
+})

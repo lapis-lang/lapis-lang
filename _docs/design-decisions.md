@@ -557,6 +557,33 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
 - **`OpRef.qualifier` is therefore not missing a wire.** The field exists in the surface AST for a
   spelling the grammar does not have and the language does not want. Its staying unset is the
   correct state, not an unfinished path.
+- **Constructor position is the opposite case, and its qualifier now rides the term.** A
+  construction's qualifier is not a qualifier on a _value_ — it names the type that owns the
+  constructor, and the surface writes it precisely when a bare name is ambiguous
+  (`surface-grammar.md` §2.8). Unlike an operation, a constructor has no receiver to select its
+  owner, so "the receiver selects" has no analogue: the owner must be in the term. The core
+  therefore spells a qualified construction `#T Cₖ(t₁, …, tₙ)` (`lc.md` §2.2), and `T-Variant` is
+  applied at that `T` (`lc.md` §5.1). The **bare** form stays, and stays name-gated — core text that
+  knows only the constructor's name still parses, and the surface's `ambiguous-constructor` rule is
+  what makes a bare surface name unique. Do not close the collision question by making a colliding
+  bare name fatal: that would delete the qualified form `surface-grammar.md` §2.8 requires rather
+  than implement it (overview §12.81; the collision policy itself is #161's).
+- **The qualifier's type is also the field order's authority.** A construction's arguments are
+  emitted in **declaration** order, and "declaration" now means the named type's — not any in-scope
+  declarer's. Reading the order from a different type than the carrier is what let a transposition
+  through even after the carrier was carried: with `A = Wrap(x, y)` and `B = Wrap(y, x)` both in
+  scope, `A Wrap y: … x: …` produced the value in `B`'s slot order. There is one authority for both
+  halves, and it is the type the author wrote.
+- **A term-level representation that names its carrier must keep the name.** The core's construction
+  carries its type in the term (`lc.md` §2.2), so any representation that holds a construction holds
+  the type too. The derivation fragment's node keeps the carrier's name for two reasons that are the
+  same reason: `renderTerm` is what produces the text a reader — an obligation key, an open-case
+  report, a round-trip probe — sees, and `termEquals` is how the rewrite moves compare obligations.
+  A node that dropped the name would render the bare spelling, which re-parses to whichever type the
+  registry's index holds, and would equate two constructions whose sources named different types.
+  Neither is observable in the fragment's own output today, which is exactly why it has to be
+  stated: a representation whose loss is invisible until a reader appears is a latent wrong answer
+  (overview §12.82).
 - **Duplicate versus shadowing.** Uniqueness is scoped to the owner: two owners may share a name,
   one owner may not declare it twice. Bare use inside a `data T` body resolves lexically — `T`'s own
   binding, else a unique match in `Ω`, else ambiguous-with-candidates — the same rule constructors

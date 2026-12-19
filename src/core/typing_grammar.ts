@@ -386,15 +386,40 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * @ensures Progress: a variant construction with value args is a value;
      * with non-value args, it can step (E-VariantArg). Either way, Progress holds.
      */
+    protected variantCon(name: string, args: Type[]): Type {
+        // T-Variant: Γ ⊢ tⱼ : Fₖ(T)[α:=T] ⟹ Γ ⊢ Cₖ(tⱼ) : T
+        return this.construct(name, undefined, args)
+    }
+
+    /**
+     * A qualified construction — `#Owner Variant(args)` — checked against the
+     * carrier its term names, never the registry's by-name answer.
+     *
+     * The two entry points share ONE judgment: `construct` below is the single
+     * implementation, with the carrier supplied (`undefined` = look it up by
+     * name). `T-Variant` therefore stays one rule with one conclusion, and the
+     * qualified form differs only in WHERE its `T` comes from.
+     */
+    protected override variantConOwner(owner: DataType, name: string, args: Type[]): Type {
+        return this.construct(name, owner, args)
+    }
+
+    /**
+     * T-Variant's conclusion at a carrier.
+     *
+     * `owner` is the carrier the term named, or `undefined` when the
+     * construction was bare and the registry's variant index must answer.
+     * `Any` on a failed premise is the ill-typed sentinel; the productions
+     * enforce the same premises before this action runs, so a well-typed
+     * program never reaches the sentinel.
+     */
     @ensures(
-        (_self: LCTypeCheck, _args: [string, Type[]], _old, result: Type) =>
+        (_self: LCTypeCheck, _args: [string, DataType | undefined, Type[]], _old, result: Type) =>
             isWellFormedType(result),
         { rule: "T-Variant", role: "conclusion", formula: "result : T" },
     )
-    protected variantCon(name: string, args: Type[]): Type {
-        // T-Variant: Γ ⊢ tⱼ : Fₖ(T)[α:=T] ⟹ Γ ⊢ Cₖ(tⱼ) : T
-        // Look up the variant in the registry to find its DataType.
-        const dataType = this.registry.lookupVariant(name)
+    private construct(name: string, owner: DataType | undefined, args: Type[]): Type {
+        const dataType = owner ?? this.registry.lookupVariant(name)
         if (!dataType) return Any // unknown variant → ill-typed (Any won't match)
         const variant = dataType.findVariant(name)
         if (!variant) return Any
@@ -465,6 +490,32 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
     private variantPremisesHold(name: string, args: Type[]): boolean {
         const dataType = this.registry.lookupVariant(name)
         if (!dataType) return false // unknown variant
+        return this.variantPremisesHoldOn(dataType, name, args)
+    }
+
+    /**
+     * Override the qualified production to enforce its premises before the
+     * action runs, exactly as `variantProd` does for the bare form: the
+     * permissive-`Any` sentinel inside the construction action is sound only
+     * where `Any` is not a legal type, and under an `Any` annotation the
+     * sentinel is the declared type.
+     */
+    // #Owner Variant(args) — T-Variant at the named carrier
+    @rule
+    protected override variantQualifiedProd(ctx: unknown): Parser<Type> {
+        return this.variantOwnerCall(ctx).bind(([owner, name, args]) => {
+            const argTypes = (args as Type[]) ?? []
+            if (!this.variantPremisesHoldOn(owner, name, argTypes)) return empty<Type>()
+            return epsilon<Type>(this.variantConOwner(owner, name, argTypes))
+        })
+    }
+
+    /**
+     * T-Variant's premises at a GIVEN carrier: the variant is declared by it,
+     * the arity matches, and every argument is a subtype of its declared field
+     * type (a recursive field against the carrier itself).
+     */
+    private variantPremisesHoldOn(dataType: DataType, name: string, args: Type[]): boolean {
         const variant = dataType.findVariant(name)
         if (!variant) return false
         // Arity must match exactly — extra args are as ill-typed as missing ones.

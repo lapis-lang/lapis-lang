@@ -31,7 +31,7 @@ const expectedTyping = [
     ["T-TApp", ["typeApp"], ["body : ∀α<:σ.τ  ∧  T₂ <: σ"], ["result : τ[α:=T₂]"]],
     ["T-Unfold", ["unfold"], [], ["result : T"]],
     ["T-Var", ["varRef"], ["x : σ ∈ Γ"], ["result : σ"]],
-    ["T-Variant", ["variantCon"], [], ["result : T"]],
+    ["T-Variant", ["construct"], [], ["result : T"]],
 ] as const
 
 const expectedEval = [

@@ -285,19 +285,33 @@ There is no array or list literal: a container value is built with a declared co
 
 ### 2.7 Variant Construction
 
-| Surface                       | Core                         | Notes                                                              |
-| ----------------------------- | ---------------------------- | ------------------------------------------------------------------ |
-| `Color Red`                   | `Red()` (variant of `Color`) | Nullary construction — bare `Red` is a variable, not a constructor |
-| `Point Point2D x: 3 y: 4`     | `Point2D(3, 4)`              | Named-argument construction → positional                           |
-| `Stack Push value: 3 rest: s` | `Push(3, s)`                 | Named-argument → positional (fields in declaration order)          |
+| Surface                       | Core                   | Notes                                                              |
+| ----------------------------- | ---------------------- | ------------------------------------------------------------------ |
+| `Color Red`                   | `#Color Red()`         | Nullary construction — bare `Red` is a variable, not a constructor |
+| `Point Point2D x: 3 y: 4`     | `#Point Point2D(3, 4)` | Named-argument construction → positional                           |
+| `Stack Push value: 3 rest: s` | `#Stack Push(3, s)`    | Named-argument → positional (fields in declaration order)          |
 
-Variant construction is `Cᵢ(t₁, ..., tₙ)` in the core. The surface syntax
-`Type Variant field1: val1 field2: val2` is desugared to positional construction in declaration
-order. **A construction's keyword sequence _is_ its selector**, so the written order is part of the
+Variant construction is `Cᵢ(t₁, ..., tₙ)` in the core, and the **qualified** form
+`#T Cᵢ(t₁, ..., tₙ)` names the carrier. The surface syntax `Type Variant field1: val1 field2: val2`
+desugars to the qualified positional construction in declaration order — the qualifier is carried
+into the term, not dropped, because the core's bare form resolves its carrier by **name** and a name
+two types declare cannot say which of them the author meant (`lc.md` §5.1). Both the emitted
+**carrier** and the emitted **field order** come from the same type: the one the qualifier names, so
+`Point Point2D x: 3
+y: 4` fills `Point`'s slots in `Point`'s order even when another in-scope type
+declares `Point2D` with its fields in the other order (`overview.md` §12.81).
+
+**A construction's keyword sequence _is_ its selector**, so the written order is part of the
 meaning: `P2 x: … y: …` and `P2 y: … x: …` are different constructions, and only the one matching
 the declared field sequence denotes a declared variant — the other is an _undeclared constructor_,
 rejected, not silently reordered. A field that is omitted, duplicated, or undeclared is likewise
 rejected by resolution (`surface-grammar.md` §2.8). See `overview.md` §12.34, §12.38.
+
+A **bare** surface construction has no qualifier to carry, so elaboration emits the carrier only
+when the name has a single declarer; the surface's `ambiguous-constructor` rule already ensures a
+resolved bare name is unique. Emitting a qualified form there would be equally correct — the name is
+unique — but stating an owner the author did not write obscures the correlation between source and
+core text.
 
 ## 3. Declaration Elaboration
 
