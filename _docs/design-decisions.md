@@ -395,6 +395,20 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   declaration — which is what makes it carry a declared type, membership in `Ω`, a law set
   (`properties:`), and a memoized cost summary. Nothing introduces a name by assignment: the core
   has `let` and no store (`lc.md` §3, `E-Let` and no `E-Assign`).
+- **Every binding site introduces a name once.** The sites are a variant's fields, a fold arm's
+  head, a contract clause's head, and a `map` transform's key, and each is a _declaration_: a second
+  introduction of one name in one scope is rejected there (`duplicate-field`, `duplicate-arm`,
+  `duplicate-binding`, `duplicate-transform`). The rule is the same one read at four places, not
+  four rules. A duplicate arm is included even when the two bodies are textually identical — a
+  fold's arms are a dispatch table keyed by variant (`lc.md` §3.1), so the second arm has no scope
+  to override and is simply unreachable, and "the same body, so it does not matter" would reward the
+  copy-paste the rule exists to catch. An _inherited_ arm's override is a different relationship,
+  owned by comb inheritance (`surface-syntax.md` §4.1, "Extension semantics"). `Family` and `Self`
+  are references the language defines, so no binding site may take either name
+  (`reserved-binding-name`) — the same rule `RESERVED_DECLARATION_NAMES` applies to declarations
+  (`overview.md` §12.16), read from the other side. A `map` transform's parameter is author-chosen
+  and may take no machinery name at all; a clause head keeps `self`/`old` because the machinery
+  supplies them (`surface-grammar.md` §4.2).
 - **There is no arm-level binding form.** No `let … in`, no `name ::= expr` header, no
   initialised-slot block, and no default-valued block parameter used as a binder. Each candidate was
   rejected on its own terms:

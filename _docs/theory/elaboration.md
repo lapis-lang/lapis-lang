@@ -770,6 +770,10 @@ map double <in: Int, out: Family>
     Box contents x -> Family Box contents: (contents * x)
 ```
 
+Each transform names the field it rewrites, so a `map` may not name one field twice — the second
+transform would replace the first rather than compose with it (`duplicate-transform`,
+`surface-grammar.md` §4.2).
+
 Elaborates to a fold whose result type is the data type itself (`σ = T`):
 
 ```
