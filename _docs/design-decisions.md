@@ -697,9 +697,19 @@ of "is this well formed" is the defect, not the fix.
   arm _is_ a pattern-matching form, and a pattern that renames its subjects is not a destructuring
   of the declared variant but a fresh set of bindings that happens to have the right arity. A
   construction's selector is the opposite case: it names each slot (`x: … y: …`), so it is compared
-  as a set and a reorder denotes the same value (`surface-grammar.md` §2.8). `_` discards a field at
-  any position without naming it. An **unfold** arm is exempt: it binds the seed, which no variant
-  declares, so its name is the author's choice.
+  as a set and a reorder denotes the same value (`surface-grammar.md` §2.8). An **unfold** arm is
+  exempt: it binds the seed, which no variant declares, so its name is the author's choice.
+- **`_` is a token, and it has one meaning per position.** It is a **discard** as a binding in an
+  arm head: the binding names nothing, so nothing can read it and the emitter spells the slot with
+  the field's declared name. It is the **wildcard arm** as a head by itself (`_ -> …`), which is
+  exhaustiveness over an open variant set and is reported until comb inheritance gives it a
+  semantics. Everywhere else it is **reserved** — it is no identifier, so a field, operation, spec
+  key, or clause binding cannot be named `_`, and no production admits it in term position (writing
+  `x + _` or `Point x: 3 y: _` is a parse failure). A discard can therefore never collide with a
+  declaration, and the arm-head exemption in the checker is the rule's second alternative rather
+  than a hole in it. The meaning `_` is held for in term position is partial application, and
+  whatever spelling that decision picks either adopts this token or leaves it unused; a reservation
+  is not a promise that the token will be spent.
 - **The one non-field binding is `in`.** A fold's extra argument has no declaration to agree with,
   so the language fixes its name: `in`, matching the spec record's key and the name a protocol
   default body uses — the same word in all three positions. The emitter must translate it when

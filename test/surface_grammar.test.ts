@@ -300,6 +300,21 @@ Deno.test("foldDecl: an arm head's wildcard binding is recorded", () => {
     assertEquals(push?.head.bindings, ["_", "rest"])
 })
 
+Deno.test("foldDecl: a discard is one derivation of the binding production", () => {
+    // `_` is its own token, so `bindings` has two DISJOINT alternatives and a
+    // head spelling a field's name and a discard is unambiguous. The forest size
+    // is the proof: an input reachable by both branches would double here even
+    // though the AST agreed.
+    const { forest } = new SurfaceParse().parseToTree(`data Stack
+    Empty
+    Push value: Any rest: Family
+    fold top <out: Any>
+        Empty -> Empty
+        Push _ rest -> rest
+`)
+    assertEquals(forest.size, 1)
+})
+
 Deno.test("foldDecl: a wildcard arm head is recorded without a variant", () => {
     const fold = foldOf(dataOf(`data Stack
     Empty

@@ -86,8 +86,9 @@ Each handler case binds the variant's fields on the left-hand side of `->`, in d
 and **each binding is written with its field's declared name**: `Point3D x y z` is the only spelling
 for a `Point3D x: Int y: Int z: Int`, and `Point3D p q r` is rejected. A case arm is a
 pattern-matching form, so it reads as a destructuring of the declared variant rather than as a fresh
-set of bindings that happens to have the right arity; `_` discards a field without naming it. For
-non-recursive fields the binding is the raw stored value. See `surface-grammar.md` §4.1.
+set of bindings that happens to have the right arity; `_` — a token, not a name — discards a field
+without naming it. For non-recursive fields the binding is the raw stored value. See
+`surface-grammar.md` §4.1.
 
 ---
 

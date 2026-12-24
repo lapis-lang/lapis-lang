@@ -1,10 +1,6 @@
 ---
 name: spec-review
-# No slash command of its own. Review is one workflow with one entry point; a
-# second name for the same skill is two surfaces to remember. Auto-loading by
-# description still applies, so the model reaches for this when the description
-# matches.
-user-invocable: false
+user-invocable: true
 description: "Review pending changes in a programming-language implementation as a PL theorist and a language designer would. USE FOR: reviewing a branch, PR, or working-tree diff before committing; auditing a diff against the *specification* rather than against itself; whether a typing, evaluation, or subtyping rule is sound and complete for its stated form; whether an elaboration is type-preserving and semantics-preserving; whether a grammar production accepts the corpus it claims; whether an AST vs. DerivationTree distinction is respected; whether a test proves a semantic property or merely exercises a code path; whether an inference-rule contract or metatheory claim is real; finding a rule implemented in one place but stated in two; finding a name the docs teach that nothing declares; checking canonicalization consistency on both sides of a comparison. DO NOT USE FOR: fixing the findings, pure style or formatting (lint owns that), or application code in a non-language repository."
 argument-hint: "Optionally name a base branch, an issue/PBI number, or a file or spec section to focus on"
 ---

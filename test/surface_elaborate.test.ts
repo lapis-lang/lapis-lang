@@ -734,11 +734,13 @@ Deno.test("resolve: an arm head binding the fields' names is accepted", () => {
 })
 
 Deno.test("resolve: `_` discards a field at any position", () => {
-    // `_` is the only binding that is not a name: it discards the field instead
-    // of binding it, so it is legal wherever a field's name is.
-    for (const head of ["X a _ -> a", "X _ b -> b", "X _ _ -> a"]) {
+    // `_` is the discard token, not a name: it binds nothing, so it is legal
+    // wherever a field's name is, and the slot it leaves is the emitter's to
+    // spell.
+    for (const head of ["X a _ -> a", "X _ b -> b", "X _ _ -> Y"]) {
         assertEquals(
             reasonsOf(`data A
+    Y
     X a: Any b: Any
     fold f <out: Any>
         ${head}
@@ -747,6 +749,99 @@ Deno.test("resolve: `_` discards a field at any position", () => {
             head,
         )
     }
+})
+
+const DISCARD = `data Nat
+    Z
+    S pred: Family
+data M
+    X a: Nat b: Nat
+    fold fst <out: Nat>
+        X a _ -> a
+    fold snd <out: Nat>
+        X _ b -> b
+    fold none <out: Nat>
+        X _ _ -> Z
+`
+
+Deno.test("elaborate: a discard emits the field's declared name, not `_`", () => {
+    // `_` names nothing, so a handler cannot bind it — and two discards in one
+    // arm would collide on it. Each slot takes its declared name instead, which
+    // keeps the handler canonical and costs nothing because nothing reads it.
+    const { operations } = pipeline(DISCARD)
+    const byName = new Map(operations.map((op) => [op.name, op.definition]))
+    assertEquals(byName.get("fst"), "\\e:M. fold [M] e { X(a b) -> a }")
+    assertEquals(byName.get("snd"), "\\e:M. fold [M] e { X(a b) -> b }")
+    assertEquals(byName.get("none"), "\\e:M. fold [M] e { X(a b) -> Z() }")
+})
+
+Deno.test("elaborate: a discard reads nothing, so the arm computes the other field", () => {
+    // The value-level property behind the rule: the arm that discards the second
+    // field returns the FIRST. `_` cannot be spelled in a body, so this is what
+    // rules out the emission getting the slots wrong — a handler that bound the
+    // discarded slot to the wrong field would make `fst` return `S`.
+    const { registry, opRegistry } = pipeline(DISCARD)
+    const evalOp = (name: string) =>
+        [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(`#${name}(X(Z(), S(Z())))`, new ValueEnv()),
+        ][0]
+    const variantOf = (name: string) => (evalOp(name) as { variantName?: string }).variantName
+    assertEquals(variantOf("fst"), "Z")
+    assertEquals(variantOf("snd"), "S")
+    assertEquals(variantOf("none"), "Z")
+})
+
+Deno.test("grammar: `_` is a token, not an identifier", () => {
+    // One token, one production. Every name position refuses it, which is what
+    // makes the discard sound: a field cannot be declared with the name the
+    // discard token is, so the arm-head exemption cannot hide a mismatch.
+    const refused: [string, string][] = [
+        ["field", "data Nat\n    Z\ndata M\n    X _: Nat\n"],
+        ["operation", "data Nat\n    Z\n    fold _\n        Z -> Z\n"],
+        ["spec key", "data Nat\n    Z\n    fold f <_: Nat, out: Nat>\n        Z -> Z\n"],
+        ["message", "data Nat\n    Z\n    fold f <out: Nat>\n        Z -> Z _\n"],
+        [
+            "field value",
+            "data Nat\n    Z\ndata M\n    X a: Nat\n    fold g <in: Nat, out: M>\n        X a -> X a: _\n",
+        ],
+    ]
+    for (const [where, source] of refused) {
+        assertEquals(reasonsOf(source), ["parse-failure"], where)
+    }
+})
+
+Deno.test("grammar: an identifier may still contain `_` after its first character", () => {
+    // The restriction is on the start character only: `in_` is an ordinary name,
+    // which the emitted `in` binder's hygiene depends on.
+    assertEquals(
+        reasonsOf(`data Nat
+    Z
+    S pred: Family
+data M
+    X a_b: Nat
+    fold f <out: Nat>
+        X a_b -> a_b
+`),
+        [],
+    )
+})
+
+Deno.test("elaborate: an arm's variant is looked up on the fold's carrier only", () => {
+    // Variant names are not unique: `A` declares `Push` with two fields, `B` with
+    // one. The fold's arms are patterns over `B`, so the handler must bind `B`'s
+    // single field. A lookup that scans every published type can answer with `A`'s
+    // two-field declaration and emit a handler that binds a slot the head never
+    // wrote — a wrong arity the core reports as an unhelpful whole-definition
+    // failure, if at all.
+    const { operations } = pipeline(`data A
+    Push left: Any right: Any
+data B
+    Push only: Any
+    fold top <out: Any>
+        Push only -> only
+`)
+    assertEquals(operations[0]?.definition, "\\e:B. fold [B] e { Push(only) -> only }")
 })
 
 Deno.test("resolve: a field-name mismatch names the position, field, and binding", () => {
