@@ -74,8 +74,8 @@
  * pascalIdent    ::= alphaUpper alnum*                  (* excludes Family, Self *)
  * symbolicOp     ::= ( "+" | "-" | "*" | "/" | "<" | ">" | "=" | "!" | "?" | "&"
  *                    | "|" | "," | "." )+
- * comment        ::= opener ( comment | notCloser )* closer   (* nests; metasyntax *)
- *                                                      (* opener "*" "/", closer "/" "*" *)
+ * comment        ::= opener content* closer      (* one level; metasyntax *)
+ * content        ::= [^*] | star-not-before-slash (* first closer ends it *)
  * hws            ::= " "*        hws1 ::= " "+       (* spaces only — never tabs *)
  * ```
  *

@@ -55,27 +55,43 @@ export const hws1: Parser<string> = hwsChar.many().bind(
 )
 
 /**
- * A nestable block comment. Nesting is counted rather than pattern-matched:
- * the delimiters are otherwise indistinguishable from content.
+ * A block comment: `comment ::= opener content* closer` with
+ * `content ::= [^*] | star-not-before-slash` (`surface-grammar.md` §2.6) — any
+ * non-star, or a star that begins no closing delimiter.
+ *
+ * **One level: the first closer ends it.** A comment cannot hold a further
+ * comment, and there are no escapes, so prose may not contain the close
+ * delimiter at all. That is the deliberate trade for a scanner with one
+ * derivation per position: a nested form's content alternation overlaps the
+ * whole opener, so a run of delimiters costs 2^n derivations rather than n.
  */
-export const comment: Parser<string> = literal("/*").bind(() => commentBody(1))
+export const comment: Parser<string> = literal("/*").bind(() => commentBody(false))
 
-/** The body of a block comment, `depth` delimiters deep. */
-function commentBody(depth: number): Parser<string> {
-    const content = pred(
-        (c: string) => c !== "/" && c !== "*",
-        "<comment-char>",
-    )
-    return or(
-        // A nested opener deepens the count.
-        literal("/*").bind(() => commentBody(depth + 1)),
-        // A closer shallows it; at depth 1 the comment ends.
-        literal("*/").bind(() => depth === 1 ? epsilon("") : commentBody(depth - 1)),
-        // Any other character is content.
-        content.bind((c) => commentBody(depth).map((rest) => c + rest)),
-        // A lone `/` or `*` that begins no delimiter is content too.
-        or(literal("/"), literal("*")).bind((c) => commentBody(depth).map((rest) => c + rest)),
-    ).map((body: string) => body)
+/**
+ * A comment's content, up to the first closing delimiter.
+ *
+ * **The closer is exclusive, so over-closing is an error.** Content may not step
+ * over a close delimiter — the only way past one is the closer arm — which is what
+ * makes a body containing a second close delimiter unterminated code rather than a
+ * reading.
+ *
+ * **A star is content unless a slash follows it.** `surface-grammar.md` §2.6's
+ * `content` production admits a star that begins no closer, so a comment whose last
+ * content character is a star — the run before the delimiter — must parse; that is
+ * the shape an author writes when prose ends in Markdown bold.
+ *
+ * Both hold with one derivation per position by threading `afterStar`: immediately
+ * after a star the slash arm is *absent*, so the star-then-slash reading exists
+ * once, as the closer.
+ */
+function commentBody(afterStar: boolean): Parser<string> {
+    const closer = literal("*/").map(() => "")
+    const star = literal("*").bind((c) => commentBody(true).map((rest) => c + rest))
+    const slash = literal("/").bind((c) => commentBody(false).map((rest) => c + rest))
+    const plain = pred((c: string) => c !== "*" && c !== "/", "<comment-char>").bind((
+        c,
+    ) => commentBody(false).map((rest) => c + rest))
+    return afterStar ? or(closer, star, plain) : or(closer, star, slash, plain)
 }
 
 /**
@@ -84,12 +100,16 @@ function commentBody(depth: number): Parser<string> {
  * whitespace and comment interleave, so both `expr /* note *\/` and
  * `expr/* note *\/` are trailing comments. Returns the newline, so a caller can
  * tell a line end from end-of-input.
+ *
+ * The two alternatives are disjoint on whether a comment is present, which is what
+ * keeps a line's derivation unique: one run of trailing spaces must not be
+ * splittable between the space productions on either side of an absent comment,
+ * since that gives `n` spaces `n + 1` derivations and the counts compound per line.
  */
-export const lineEnd: Parser<string> = hws
-    .then(comment.opt())
-    .then(hws)
-    .then(newline)
-    .map((pairs) => pairs[1] as string)
+export const lineEnd: Parser<string> = or(
+    hws.then(comment).then(hws).then(newline).map((pairs) => pairs[1] as string),
+    hws.then(newline).map((pairs) => pairs[1] as string),
+)
 
 /** A blank line: optional horizontal space, then a newline. */
 const blankLine: Parser<string> = hws.then(newline).map(() => "")

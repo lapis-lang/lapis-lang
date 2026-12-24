@@ -77,6 +77,20 @@ Deno.test("Whitespace: a tab is not trailing whitespace on a line", () => {
     assertEquals(parses("data Stack\n    Empty\t\n"), false)
 })
 
+Deno.test("Whitespace: a run of trailing spaces has exactly one derivation", () => {
+    // `lineEnd` is spaces, an optional comment, spaces, newline. Splitting one
+    // run of trailing spaces across both space productions gives `n` spaces
+    // `n + 1` derivations, and the counts multiply per line — 32 spaces on two
+    // lines exceeded the engine's value budget. The two alternatives are
+    // disjoint on whether a comment is present, so each line contributes one.
+    const { forest } = new SurfaceParse().parseToTree(
+        `data Stack\n    Empty${" ".repeat(32)}\n    Push value: Any rest: Family${
+            " ".repeat(32)
+        }\n`,
+    )
+    assertEquals(forest.size, 1)
+})
+
 Deno.test("Whitespace: a tab on an otherwise blank line is rejected", () => {
     assertEquals(parses("data Stack\n\t\n    Empty\n"), false)
 })
@@ -128,8 +142,52 @@ Deno.test("Layout L2: comment-only lines between body items are consumed", () =>
     assertEquals(variantsOf(decl).map((v) => v.name), ["Empty", "Push"])
 })
 
-Deno.test("Comments: nested block comments are balanced by counting", () => {
-    assertEquals(parses("data Stack\n    Empty\n/* a /* b */ c */\n"), true)
+Deno.test("Comments: the first close delimiter ends the comment", () => {
+    // One level: a comment holds no further comment (`surface-grammar.md` §2.6).
+    // The inner close delimiter ends the comment, so the trailing `c` is
+    // unterminated code rather than comment content.
+    assertEquals(parses("data Stack\n    Empty\n/* a /* b */ c */\n"), false)
+})
+
+Deno.test("Comments: an opener inside the body does not double the forest", () => {
+    // The content arms are lexically disjoint from the closer, so an input that
+    // mentions an opener has exactly one derivation. A nesting production would
+    // reach it two ways (one opener, or two lone characters) and keep both.
+    assertEquals(new SurfaceParse().parse(`data Stack\n    Empty\n/* a /* b */ */\n`).size, 0)
+})
+
+Deno.test("Comments: a star immediately before the close delimiter is content", () => {
+    // `notCloser` is "any character that does not begin the closer", so the star
+    // in `a **/` is content and the second one begins the delimiter. Consuming a
+    // star together with its successor would make this input unparseable, and a
+    // comment ending in Markdown bold — `**important**/` — is the shape an author
+    // actually writes.
+    for (
+        const source of [
+            "/* a **/",
+            "/* NOTE: **important**/",
+            "/* a ***/",
+            "/* a ****/",
+        ]
+    ) {
+        assertEquals(parses(`data Stack\n    Empty\n${source}\n`), true, source)
+    }
+})
+
+Deno.test("Comments: prose may mention an opener but never a closer", () => {
+    // Every `/*` inside the body is ordinary text now, so a comment that talks
+    // about comment syntax costs nothing and parses once.
+    const source = `data Stack\n    Empty\n/* ${"see /* here. ".repeat(40)}*/\n`
+    const { forest } = new SurfaceParse().parseToTree(source)
+    assertEquals(forest.size, 1)
+})
+
+Deno.test("Comments: a long run of openers parses in one derivation", () => {
+    // The cost this guards: written as a nesting production, `n` delimiter runs
+    // cost 2^n derivations. The flat production has one derivation per position.
+    const source = `data Stack\n    Empty\n/* ${"a /* ".repeat(1000)}end */\n`
+    const { forest } = new SurfaceParse().parseToTree(source)
+    assertEquals(forest.size, 1)
 })
 
 Deno.test("Comments: an unterminated comment is rejected", () => {
