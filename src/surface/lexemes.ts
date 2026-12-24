@@ -28,7 +28,6 @@ export const SURFACE_KEYWORDS: readonly string[] = [
     "merge",
     "scan",
     "satisfies",
-    "not",
     "self",
     "old",
     "prev",

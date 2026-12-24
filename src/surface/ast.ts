@@ -14,8 +14,13 @@
 /**
  * Three application forms plus the primaries. No application production, no
  * anonymous binder — see `grammar.ts`'s `expr`.
+ *
+ * There is no separate unary node. `surface-syntax.md` §2.1's level-3 `unaryExpr`
+ * and its lower levels all build a `Call`: a postfix send and a keyword send are
+ * the same message chain, differing only in which of `messages`/`parts` carries
+ * the selector.
  */
-export type Expr = Call | BinOp | UnaryOp | Primary
+export type Expr = Call | BinOp | Primary
 
 /** A receiver and its message chain. */
 export interface Call {
@@ -43,13 +48,6 @@ export interface BinOp {
     readonly op: string
     readonly lhs: Expr
     readonly rhs: Expr
-}
-
-/** A unary call: a name applied at level 3. */
-export interface UnaryOp {
-    readonly kind: "unary"
-    readonly op: string
-    readonly operand: Primary
 }
 
 /**

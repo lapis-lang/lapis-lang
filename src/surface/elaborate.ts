@@ -745,8 +745,6 @@ function renderExpr(expr: Expr, ctx: RenderCtx): string {
             // — with the sigil that marks an application.
             return `${renderOperationName(expr.op)}(` +
                 `${renderExpr(expr.lhs, ctx)}, ${renderExpr(expr.rhs, ctx)})`
-        case "unary":
-            return `${renderOperationName(expr.op)}(${renderPrimary(expr.operand, ctx)})`
         case "call":
             return renderCall(expr.receiver, expr.parts, expr.messages, ctx)
         default:

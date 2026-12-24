@@ -635,6 +635,12 @@ core constructs** — they elaborate to fold/unfold combinations.
 
 ### 4.1 Paramorphism (`<para>`)
 
+> **Not implemented (overview §12.87).** Nothing in this section is emitted. `old`, `prev`, and
+> `aux` reach the core text verbatim, and the core has no such form, no product type, and no
+> `fst`/`snd` — so every program below fails as one whole-definition `not-well-formed`. The
+> `<para>`/`<histo>` keys parse into a spec-record flag nothing reads
+> ([#173](https://github.com/lapis-lang/lapis-lang/issues/173)).
+
 A paramorphism gives the handler both the folded result _and_ the raw sub-node (`old field`).
 
 **Surface:**
@@ -665,6 +671,12 @@ More precisely, the paramorphism elaborates to a fold where:
 - The fold machinery threads both components through the recursion.
 
 ### 4.2 Histomorphism (`<histo>`)
+
+> **Not implemented (overview §12.87).** Nothing in this section is emitted. `old`, `prev`, and
+> `aux` reach the core text verbatim, and the core has no such form, no product type, and no
+> `fst`/`snd` — so every program below fails as one whole-definition `not-well-formed`. The
+> `<para>`/`<histo>` keys parse into a spec-record flag nothing reads
+> ([#173](https://github.com/lapis-lang/lapis-lang/issues/173)).
 
 A histomorphism gives the handler access to all prior fold results (`prev field`).
 
@@ -713,6 +725,12 @@ Where:
 - The final result is `fib(e).result` — the first element of the stream.
 
 ### 4.3 Zygomorphism (`<aux: name>`)
+
+> **Not implemented (overview §12.87).** Nothing in this section is emitted. `old`, `prev`, and
+> `aux` reach the core text verbatim, and the core has no such form, no product type, and no
+> `fst`/`snd` — so every program below fails as one whole-definition `not-well-formed`. The
+> `<para>`/`<histo>` keys parse into a spec-record flag nothing reads
+> ([#173](https://github.com/lapis-lang/lapis-lang/issues/173)).
 
 A zygomorphism fuses a primary fold with an auxiliary fold.
 

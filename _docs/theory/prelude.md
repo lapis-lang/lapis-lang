@@ -258,10 +258,12 @@ exercises. Five things about the spelling are load-bearing:
 | -------- | ----- | ----------------------- | ------------------------------------------------------------- |
 | `&`      | `and` | `<in: Self, out: Self>` | `associative`, `commutative`, `idempotent`, `identity: True`  |
 | `\|`     | `or`  | `<in: Self, out: Self>` | `associative`, `commutative`, `idempotent`, `identity: False` |
-| `not`    | —     | `<out: Self>`           | keyword; a suffix send — `b not`                              |
+| `not`    | —     | `<out: Self>`           | a suffix send — `b not`                                       |
 
-`not` is a keyword and a getter (no `in:`), so `x not` is a unary send — the only form. There is no
-prefix `not x`.
+`not` is a getter (no `in:`), so `x not` is a unary send — the only form. There is no prefix
+`not x`: a symbol at the start of a token introduces data, so prefix position belongs to
+constructors (`surface-grammar.md` §2.4). `not` is an ordinary declared fold name, not a keyword,
+precisely so that it can be declared.
 
 ### 3.4 `Int` — numeric helpers
 

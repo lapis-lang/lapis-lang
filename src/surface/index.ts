@@ -55,7 +55,6 @@ export type {
     SpecEntry,
     SpecRecord,
     SurfaceProgram,
-    UnaryOp,
     VariantDecl,
     VariantRef,
 } from "./ast.ts"

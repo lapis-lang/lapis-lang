@@ -248,7 +248,6 @@ spells the quoted forms the surface language recognizes.
 | `merge`     | Merge operation (deforestation)        |
 | `scan`      | A fold's every partial result          |
 | `satisfies` | Protocol conformance clause            |
-| `not`       | Negation on `Bool` (suffix send)       |
 | `self`      | Current instance (always in scope)     |
 | `in`        | A fold's `in:` value (read in an arm)  |
 | `Family`    | Recursive self-reference in data       |
@@ -285,12 +284,12 @@ have the same precedence, evaluated left-to-right).
 
 ### 2.1 Precedence Table
 
-| Level       | Production    | Message type                          | Associativity      | AST Node      |
-| ----------- | ------------- | ------------------------------------- | ------------------ | ------------- |
-| 1 (lowest)  | `keywordExpr` | Keyword calls                         | Left               | `KeywordCall` |
-| 2           | `binaryExpr`  | Binary calls (all symbolic operators) | **Left (uniform)** | `BinaryCall`  |
-| 3 (highest) | `unaryExpr`   | Unary calls                           | Left               | `UnaryCall`   |
-| —           | `primary`     | literals, refs, records, parens       | —                  | various       |
+| Level       | Production    | Message type                          | Associativity      | AST Node |
+| ----------- | ------------- | ------------------------------------- | ------------------ | -------- |
+| 1 (lowest)  | `keywordExpr` | Keyword calls                         | Left               | `Call`   |
+| 2           | `binaryExpr`  | Binary calls (all symbolic operators) | **Left (uniform)** | `BinOp`  |
+| 3 (highest) | `unaryExpr`   | Unary calls                           | Left               | `Call`   |
+| —           | `primary`     | literals, refs, records, parens       | —                  | various  |
 
 **No application level.** There is no `expr expr` production. A surface type is `atomType` — a name,
 never a shape — so the surface has no receiver of function type and application never appears as a

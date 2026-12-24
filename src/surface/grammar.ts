@@ -223,9 +223,6 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     /** Assemble a binary call (§3.1). */
     protected abstract binOp(op: string, lhs: Expr, rhs: Expr): Expr
 
-    /** Assemble a unary call (§3.1). */
-    protected abstract unaryOp(op: string, operand: Primary): Expr
-
     // ── Shared productions ───────────────────────────────────────────────────
 
     /**
@@ -991,8 +988,6 @@ function containsUnparenthesizedConstruction(expr: Expr): boolean {
         case "binop":
             return containsUnparenthesizedConstruction(expr.lhs) ||
                 containsUnparenthesizedConstruction(expr.rhs)
-        case "unary":
-            return containsUnparenthesizedConstruction(expr.operand)
         case "paren":
             return false
         default:
@@ -1082,9 +1077,5 @@ export class SurfaceParse extends AbstractSurface<SurfaceShape> {
 
     protected binOp(op: string, lhs: Expr, rhs: Expr): Expr {
         return { kind: "binop", op, lhs, rhs }
-    }
-
-    protected unaryOp(op: string, operand: Primary): Expr {
-        return { kind: "unary", op, operand }
     }
 }
