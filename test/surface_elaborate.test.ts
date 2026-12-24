@@ -587,6 +587,209 @@ Deno.test("resolve: a duplicate variant within a type is reported", () => {
     assertEquals(reasonsOf("data A\n    X\n    X\n"), ["duplicate-variant"])
 })
 
+// ── Binding hygiene: one name, one introduction per scope ────────────────────
+//
+// Every binding site is a *declaration* site, and each introduces one name. A
+// second introduction of the same name in the same scope is what this group
+// rejects, with one reason per site so the message can name the site's remedy.
+// The `Family`/`Self` half is the same rule read from the other side: those two
+// names are references the language defines, so no binding site may take one.
+
+Deno.test("resolve: a variant cannot declare two fields of one name", () => {
+    // The collision is silent without this check: `Variant` is positional and
+    // keeps both fields, while a constructed value's `fields` is a name-keyed
+    // `Map`, so the second slot is dropped at evaluation.
+    assertEquals(reasonsOf("data P1\n    X x: Any x: Any\n"), ["duplicate-field"])
+})
+
+Deno.test("resolve: a duplicate field is reported once per repeat", () => {
+    // The count matches `duplicate-variant`'s: every repeat past the first
+    // reports, so three declarations yield two errors rather than one.
+    assertEquals(
+        reasonsOf("data P1\n    X x: Any x: Any x: Any\n"),
+        ["duplicate-field", "duplicate-field"],
+    )
+})
+
+Deno.test("resolve: a duplicate field does not also report an arm mismatch", () => {
+    // The declared field list is kept whole, so an arm naming both positions is
+    // the right arity. Deduplicating the fields would make this report
+    // `arity-mismatch` claiming the variant has one field — contradicting the
+    // declaration the author is looking at.
+    assertEquals(
+        reasonsOf(`data P1
+    X x: Any x: Any
+    fold f <out: Any>
+        X x x -> x
+`),
+        ["duplicate-field"],
+    )
+})
+
+Deno.test("resolve: a fold cannot have two arms for one variant", () => {
+    // `E-Fold` selects exactly one handler per constructor (`lc.md` §3.1), and
+    // arm order carries no meaning (`elaboration.md` §10). A second arm makes
+    // the handler list a first-match chain, so it is unreachable dead code —
+    // and `T-Fold` still types it, so nothing else reports it.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <out: Nat>
+        Zero -> Zero
+        Zero -> Succ pred: Zero
+        Succ pred -> pred
+`),
+        ["duplicate-arm"],
+    )
+})
+
+Deno.test("resolve: a duplicate arm is rejected even when both bodies are identical", () => {
+    // Textual identity is not an exemption. A copy-pasted arm is the mistake the
+    // rule exists to report, and "same body, so it does not matter" would be a
+    // rule that rewards it — there is no scope for a second arm to override
+    // anything in, since a fold body is a flat arm list.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <out: Nat>
+        Zero -> Zero
+        Zero -> Zero
+        Succ pred -> pred
+`),
+        ["duplicate-arm"],
+    )
+})
+
+Deno.test("resolve: a clause head cannot bind one name twice", () => {
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        Zero -> Zero
+        demands: p p | Zero
+`),
+        ["duplicate-binding"],
+    )
+})
+
+Deno.test("resolve: a map cannot transform one field twice", () => {
+    // Each transform names the field it rewrites, so a second transform of one
+    // field would replace the first rather than compose with it.
+    assertEquals(
+        reasonsOf(`data M
+    A x: Any
+    map swap <out: M>
+        x a -> a
+        x b -> b
+`),
+        ["duplicate-transform"],
+    )
+})
+
+Deno.test("resolve: a `map` parameter takes no machinery name", () => {
+    // A transform's parameter is author-chosen and read only inside its transform,
+    // so a machinery name there shadows the meaning it carries everywhere else.
+    // `bindingName` admits every keyword, so all five reach resolution.
+    for (const name of ["in", "self", "old", "prev", "aux"]) {
+        assertEquals(
+            reasonsOf(`data M
+    A x: Any
+    map m <out: M>
+        x ${name} -> Zero
+    Zero
+`).filter((r) => r === "reserved-binding-name"),
+            ["reserved-binding-name"],
+            `a map transform may not bind \`${name}\``,
+        )
+    }
+})
+
+Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
+    // Both are references the language defines, so a clause head or a transform
+    // parameter taking one would re-point every read beneath it. An arm head is
+    // not a case: its bindings are the declaration's field names, and no field
+    // can be either name.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        Zero -> Zero
+        demands: Family | Zero
+`),
+        ["reserved-binding-name"],
+    )
+    assertEquals(
+        reasonsOf(`data M
+    A x: Any
+    map m <out: M>
+        x Self -> Self
+`),
+        ["reserved-binding-name"],
+    )
+})
+
+Deno.test("resolve: a clause head may still bind the machinery's own names", () => {
+    // `demands:` legitimately names `self` and `old` — the machinery supplies
+    // them, so the head is *reading* what it was given, not choosing a name.
+    // Pinning the closed per-clause set is a separate question
+    // (`surface-grammar.md` §4.2), not this rule's.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        Zero -> Zero
+        demands: self old | Zero
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: distinct binding sites stay silent", () => {
+    // One negative control per rule, so a check that over-fires fails here.
+    // Two transforms may share a *parameter* name — each is its own scope — and
+    // a clause head may bind several distinct names.
+    assertEquals(
+        reasonsOf(`data M
+    A x: Any y: Any
+    map swap <out: M>
+        x a -> a
+        y a -> a
+`),
+        [],
+    )
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        Zero -> Zero
+        demands: self old | Zero
+`),
+        [],
+    )
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <out: Nat>
+        Zero -> Zero
+        Succ pred -> pred
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a wildcard arm is not a duplicate arm", () => {
+    // `_` names no variant, so it cannot collide — and it is already rejected on
+    // its own terms (`wildcard-arm`). Reporting both would give one mistake two
+    // messages.
+    assertEquals(
+        reasonsOf("data A\n    X\n    fold f <out: Any>\n        _ -> X\n        _ -> X\n"),
+        ["wildcard-arm", "wildcard-arm"],
+    )
+})
+
 Deno.test("resolve: an undeclared type name is rejected, never minted", () => {
     // The surface has no type variables, so a typo has no legitimate reading.
     assertEquals(reasonsOf("data Box\n    Wrap x: Natt\n"), ["unknown-type"])

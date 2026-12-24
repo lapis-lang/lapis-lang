@@ -40,6 +40,7 @@ import type {
     Primary,
     SpecRecord,
     SurfaceProgram,
+    VariantDecl,
 } from "./ast.ts"
 // ── Diagnostics ──────────────────────────────────────────────────────────────
 
@@ -64,6 +65,11 @@ export interface ResolutionError {
         | "arity-mismatch"
         | "field-name-mismatch"
         | "duplicate-spec-key"
+        | "duplicate-field"
+        | "duplicate-binding"
+        | "duplicate-transform"
+        | "duplicate-arm"
+        | "reserved-binding-name"
         | "wildcard-arm"
         | "unknown-operation"
     readonly message: string
@@ -133,6 +139,24 @@ export interface ResolutionResult {
  * the carrier being analyzed and `Self` is the declaring type itself.
  */
 export const RESERVED_DECLARATION_NAMES: readonly string[] = ["Family", "Self"] as const
+
+/**
+ * The names the machinery supplies to a body, which an author may read but
+ * never introduce.
+ *
+ * `in` is the fold's extra argument, `self` the codata value an `unfold`
+ * generator constructs, and `old`/`prev`/`aux` the paramorphism, histomorphism
+ * and zygomorphism references (`elaboration.md` §4). Each is bound by the
+ * surrounding form rather than by the author, so a binding that took one would
+ * shadow it for every read beneath.
+ */
+export const MACHINERY_BINDING_NAMES: readonly string[] = [
+    "in",
+    "self",
+    "old",
+    "prev",
+    "aux",
+] as const
 
 /**
  * The type names that resolve without a declaration (§3.8).
@@ -292,7 +316,7 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
                 seen.add(item.name)
                 variants.push({
                     name: item.name,
-                    fields: item.fields.map((f) => ({ name: f.name, type: f.type })),
+                    fields: reportDuplicateFields(decl, item, errors),
                 })
                 break
             }
@@ -305,6 +329,113 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
     return decl.parent === undefined
         ? { name: decl.name, variants, folds }
         : { name: decl.name, parent: decl.parent, variants, folds }
+}
+
+/**
+ * Report a field name a variant declares twice, keeping every declared field.
+ *
+ * A field's name **is** its construction selector, and the order-insensitivity
+ * argument in `surface-grammar.md` §2.8 rests on the names being unique within
+ * the variant (`surface-syntax.md` §4.1 states it as a premise). A repeated name
+ * breaks that premise in two ways. A **construction** naming the field once
+ * still satisfies the selector check, because the rule compares name *sets* and
+ * a duplicate declaration has no name the construction omitted — so the
+ * construction leaves elaboration free to fill two positions. A **value**
+ * cannot keep both: `VariantVal.fields` is a name-keyed `Map`, so the second slot
+ * is silently dropped (`overview.md` §12.90). This pass is the only place the
+ * declaration can be reported.
+ *
+ * Every field is kept rather than deduplicated, which is what a variant-level
+ * `duplicate-variant` does. The difference is deliberate: dropping a field would
+ * change the arity every later check measures against, so an arm that names both
+ * positions — the natural spelling when the declaration itself writes both —
+ * would report `arity-mismatch` claiming it “binds 2 name(s), but the variant has
+ * 1 field(s)”, contradicting the declaration it is looking at. One mistake keeps
+ * one message.
+ */
+function reportDuplicateFields(
+    decl: DataDecl,
+    variant: VariantDecl,
+    errors: ResolutionError[],
+): readonly { readonly name: string; readonly type: AtomType }[] {
+    const seen = new Set<string>()
+    const fields: { readonly name: string; readonly type: AtomType }[] = []
+    for (const field of variant.fields) {
+        if (seen.has(field.name)) {
+            errors.push({
+                reason: "duplicate-field",
+                message: `the variant "${variant.name}" of "${decl.name}" declares the ` +
+                    `field "${field.name}" more than once — a field's name is its ` +
+                    `construction selector, and a value keeps one slot per name`,
+            })
+        }
+        seen.add(field.name)
+        fields.push({ name: field.name, type: field.type })
+    }
+    return fields
+}
+
+/**
+ * Report a name that a binding site may not take, and otherwise remember it.
+ *
+ * Every binding site is a *declaration* site — a variant field, an arm head, a
+ * clause head, or a `map` transform's key — and "names are declared, never
+ * bound" is the rule they share (`design-decisions.md` §"Program shape and name
+ * introduction"). Introducing one name twice in one scope is what each caller
+ * rejects; which reason it reports is the only thing that differs.
+ */
+function declareBinding(
+    name: string,
+    seen: Set<string>,
+    reason: ResolutionError["reason"],
+    message: string,
+    errors: ResolutionError[],
+): void {
+    if (seen.has(name)) {
+        errors.push({ reason, message })
+        return
+    }
+    seen.add(name)
+}
+
+/**
+ * Reject a name the language defines where an **author chooses** a binding's
+ * name.
+ *
+ * A `map` transform's parameter is chosen by the author and read only inside
+ * that transform, so no machinery name may take it — `bindingName` admits every
+ * keyword (`grammar.ts`), which means `in`, `self`, `old`, `prev` and `aux` all
+ * reach resolution as ordinary parameters and would shadow the meaning each has
+ * everywhere else.
+ *
+ * `Family` and `Self` are rejected at *every* site that admits a name, including
+ * the clause head: `RESERVED_DECLARATION_NAMES` forbids both as declaration
+ * names, and a clause head is the same kind of introduction. The rest of a
+ * clause head's set is a different question — `demands:` legitimately binds
+ * `self` and `old` because the machinery supplies them — and pinning that closed
+ * set is the clause-head rule's job, not this one's
+ * (`surface-grammar.md` §4.2). An arm head needs no check at all: its bindings
+ * are the declaration's own field names, and no field can be any of these names
+ * because `fieldDecls` admits `ident` only (`grammar.ts`), which the keyword
+ * list excludes.
+ */
+function rejectReservedBinding(
+    name: string,
+    context: string,
+    errors: ResolutionError[],
+    machineryNames = false,
+): void {
+    const reserved = machineryNames
+        ? [...RESERVED_DECLARATION_NAMES, ...MACHINERY_BINDING_NAMES]
+        : RESERVED_DECLARATION_NAMES
+    if (!reserved.includes(name)) return
+    errors.push({
+        reason: "reserved-binding-name",
+        message: `${context} binds "${name}", which the language defines — ` +
+            `\`Family\` is the carrier's μ-bound, \`Self\` the declaring type, and ` +
+            `\`in\`/\`self\`/\`old\`/\`prev\`/\`aux\` are supplied by the machinery, ` +
+            `so none may name a binding`,
+    })
 }
 
 /** Phase two: validate every reference in a declaration against the table. */
@@ -343,13 +474,31 @@ function validateBodyItem(
         case "foldDecl":
             validateFold(decl, item, table, errors)
             return
-        case "mapDecl":
+        case "mapDecl": {
             // A `map` is otherwise unvalidated and dropped, but its transforms are
-            // still expressions, and a constructor may appear in one.
+            // still expressions, and a constructor may appear in one. Its keys and
+            // parameters are still binding sites, so they are checked here even
+            // though the elaboration has no consumer for them yet.
             if (item.spec !== undefined) {
                 validateSpec(item.spec, `map "${item.name}"`, table, errors)
             }
+            const transformKeys = new Set<string>()
             for (const transform of item.transforms) {
+                declareBinding(
+                    transform.field,
+                    transformKeys,
+                    "duplicate-transform",
+                    `\`map ${item.name}\` transforms the field "${transform.field}" more ` +
+                        `than once — each transform names one field, so the second ` +
+                        `would replace the first`,
+                    errors,
+                )
+                rejectReservedBinding(
+                    transform.param,
+                    `a transform of \`map ${item.name}\``,
+                    errors,
+                    true,
+                )
                 validateExpression(
                     transform.body,
                     table,
@@ -359,6 +508,7 @@ function validateBodyItem(
                 )
             }
             return
+        }
     }
 }
 
@@ -393,11 +543,50 @@ function validateFold(
         // than written. A clause's `self` is the declaration's receiver, not a
         // fold arm's subterm, so the body kind is `other`.
         const scope = new Set(clause.bindings)
+        const clauseBindings = new Set<string>()
+        for (const binding of clause.bindings) {
+            declareBinding(
+                binding,
+                clauseBindings,
+                "duplicate-binding",
+                `the \`${clause.kind}:\` clause of \`fold ${fold.name}\` binds "${binding}" more ` +
+                    `than once — a clause head binds one name per parameter, so the ` +
+                    `second would shadow the first`,
+                errors,
+            )
+            rejectReservedBinding(
+                binding,
+                `the \`${clause.kind}:\` clause of \`fold ${fold.name}\``,
+                errors,
+            )
+        }
         if (declaresIn) scope.add("in")
         validateExpression(clause.body, table, errors, scope, "other")
     }
 
+    // One arm per variant. The core's handler list is a dispatch table keyed by
+    // constructor (`lc.md` §3.1: `E-Fold` selects exactly one handler), and arm
+    // order carries no meaning (`elaboration.md` §10: arms are "a total function
+    // from variants"). A second arm for one variant turns that into a
+    // first-match chain, so the first arm wins and the rest are unreachable dead
+    // code — silently, since `T-Fold` still types them.
+    const armVariants = new Set<string>()
     for (const arm of fold.arms) {
+        const variant = arm.head.variant
+        // `_` is the wildcard, reported as `wildcard-arm`; it names no variant.
+        // An undeclared name is `unknown-variant` and is not added, so one
+        // mistake yields one diagnostic.
+        if (variant !== undefined && resolved?.variants.some((v) => v.name === variant)) {
+            declareBinding(
+                variant,
+                armVariants,
+                "duplicate-arm",
+                `\`fold ${fold.name}\` has more than one arm for "${variant}" — an arm is a ` +
+                    `dispatch-table entry keyed by its variant, so the second is ` +
+                    `unreachable and would only be visible as dead code`,
+                errors,
+            )
+        }
         validateArm(decl, fold, arm, resolved, declaresIn, table, errors)
     }
 }
