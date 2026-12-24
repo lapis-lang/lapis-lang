@@ -2008,3 +2008,128 @@ Deno.test("resolve: `self` in a contract clause is the declaration's receiver", 
         [],
     )
 })
+
+// ── A field is not a selector ─────────────────────────────────────────────────
+
+/**
+ * `Point` with a projection fold per field, and a `Holder` that reads through it.
+ *
+ * `x` and `y` name both the variant's fields and the folds that project them —
+ * a fold and a field are in different namespaces, so the send reads as it looks.
+ */
+const FIELD_PROJECTION = `data Nat
+    Zero
+    Succ pred: Family
+
+data Point
+    Point2D x: Nat y: Nat
+    fold x <out: Nat>
+        Point2D x y -> x
+    fold y <out: Nat>
+        Point2D x y -> y
+
+data Holder
+    H p: Point
+    fold getX <out: Nat>
+        H p -> p x
+`
+
+Deno.test("elaborate: a field is read through its declared projection fold", () => {
+    // The reading the decision prescribes: `p x` names the declared fold `x` and
+    // computes that slot, not `y`'s. It holds independently of the resolver's
+    // diagnostic — it is the property the rejection points authors *toward*.
+    const { registry, opRegistry } = pipeline(FIELD_PROJECTION)
+    const forest = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith(
+                "#getX(H(Point2D(Succ(Zero()), Succ(Succ(Zero())))))",
+                new ValueEnv(),
+            ),
+    ]
+    assertEquals(forest.length, 1)
+    assertEquals((forest[0] as VariantVal).renderSource(), "Succ(Zero())")
+    const y = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith("#y(Point2D(Succ(Zero()), Succ(Succ(Zero()))))", new ValueEnv()),
+    ]
+    assertEquals(y.length, 1)
+    assertEquals((y[0] as VariantVal).renderSource(), "Succ(Succ(Zero()))")
+})
+
+Deno.test("resolve: a field's name in a send is rejected at the name, with a remedy", () => {
+    // The defect this closes: `p x` reaches the emitter as an operation
+    // reference and fails as one whole-definition type error. Resolution knows
+    // the name is a field, so it says which field and how to read it.
+    const program = new SurfaceParse().parseProgram(`data Nat
+    Zero
+    Succ pred: Family
+
+data Point
+    Point2D x: Nat y: Nat
+
+data Holder
+    H p: Point
+    fold getX <out: Nat>
+        H p -> p x
+`)!
+    const errors = resolveProgram(program).errors
+    const error = errors.find((e) => e.reason === "unknown-operation")
+    assert(error !== undefined)
+    assert(error.message.includes('"x"'), error.message)
+    assert(error.message.includes("names a field"), error.message)
+    assert(error.message.includes("Point2D"), error.message)
+    assert(error.message.includes("fold x"), error.message)
+})
+
+Deno.test("resolve: a name no variant declares keeps the general diagnostic", () => {
+    // The control: the field remedy must not swallow the ordinary case.
+    const program = new SurfaceParse().parseProgram(`data Nat
+    Zero
+    Succ pred: Family
+
+data Point
+    Point2D x: Nat y: Nat
+
+data Holder
+    H p: Point
+    fold getX <out: Nat>
+        H p -> p nonexistent
+`)!
+    const error = resolveProgram(program).errors
+        .find((e) => e.reason === "unknown-operation")
+    assert(error !== undefined)
+    assert(!error.message.includes("names a field"), error.message)
+    assert(error.message.includes("accepts a binding in scope"), error.message)
+})
+
+Deno.test("resolve: a name that is both a field and an operation denotes the operation", () => {
+    // `Box` declares a field `size` and a fold `size`. A send must select the
+    // operation — a field names no selector — so `b size` is the fold, and the
+    // value discriminates: the fold returns `other` (slot 2), a field read
+    // would return slot 1.
+    const { registry, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data Box
+    B size: Nat other: Nat
+    fold size <out: Nat>
+        B size other -> other
+
+data Q
+    Q b: Box
+    fold probe <out: Nat>
+        Q b -> b size
+`)
+    const forest = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith(
+                "#probe(Q(B(Succ(Succ(Succ(Succ(Succ(Succ(Succ(Zero()))))))), " +
+                    "Succ(Succ(Succ(Zero()))))))",
+                new ValueEnv(),
+            ),
+    ]
+    assertEquals(forest.length, 1)
+    // The fold's arm returns slot 2 (3), not the field `size` (7).
+    assertEquals((forest[0] as VariantVal).renderSource(), "Succ(Succ(Succ(Zero())))")
+})

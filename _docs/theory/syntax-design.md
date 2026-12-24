@@ -16,22 +16,22 @@ primary declaration forms.
 
 ## Core Syntax Conventions
 
-| Convention               | Description                                                                                                                            |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Indentation              | Defines block extent; replaces `[...]` for multi-line declaration bodies and case tables                                               |
-| Newline                  | Statement separator                                                                                                                    |
-| `double` / `Int double`  | Function value — an operation reference, optionally type-qualified; there is no block literal                                          |
-| `Variant fields -> body` | Pattern case in fold/unfold: `->` separates the pattern from the body; single-expression bodies inline, multi-line bodies indent below |
-| `(key: val, ...)`        | Inline spec / named-argument record                                                                                                    |
-| Keyword message          | Multi-argument send: `size: 3` or `contains: 2`                                                                                        |
-| Unary message            | Zero or single argument: `instance size`, `Color Red toHex`                                                                            |
-| Uniform access           | No call/getter distinction — `size`, `toHex`, `head` are all unary messages                                                            |
-| `self`                   | Always in scope; the current object instance                                                                                           |
-| `Family`                 | Self-referential type placeholder in `data` blocks                                                                                     |
-| `Self`                   | Coalgebraic self-reference in `behavior` blocks                                                                                        |
-| Last expression          | Implicit result — no explicit `return` keyword                                                                                         |
-| PascalCase               | Variant names (used as case keys in fold/unfold tables)                                                                                |
-| camelCase                | Operations, spec clauses, and field names                                                                                              |
+| Convention               | Description                                                                                                                                                                                                                               |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Indentation              | Defines block extent; replaces `[...]` for multi-line declaration bodies and case tables                                                                                                                                                  |
+| Newline                  | Statement separator                                                                                                                                                                                                                       |
+| `double` / `Int double`  | Function value — an operation reference, optionally type-qualified; there is no block literal                                                                                                                                             |
+| `Variant fields -> body` | Pattern case in fold/unfold: `->` separates the pattern from the body; single-expression bodies inline, multi-line bodies indent below                                                                                                    |
+| `(key: val, ...)`        | Inline spec / named-argument record                                                                                                                                                                                                       |
+| Keyword message          | Multi-argument send: `size: 3` or `contains: 2`                                                                                                                                                                                           |
+| Unary message            | Zero or single argument: `instance size`, `Color Red toHex`                                                                                                                                                                               |
+| Uniform access           | No call/getter distinction — `size` and `toHex` are unary messages (declared folds), and `head` is one when it names a codata observation; a _field_ is read by a declared projection fold, never by its own name (`elaboration.md` §2.5) |
+| `self`                   | Always in scope; the current object instance                                                                                                                                                                                              |
+| `Family`                 | Self-referential type placeholder in `data` blocks                                                                                                                                                                                        |
+| `Self`                   | Coalgebraic self-reference in `behavior` blocks                                                                                                                                                                                           |
+| Last expression          | Implicit result — no explicit `return` keyword                                                                                                                                                                                            |
+| PascalCase               | Variant names (used as case keys in fold/unfold tables)                                                                                                                                                                                   |
+| camelCase                | Operations, spec clauses, and field names                                                                                                                                                                                                 |
 
 ---
 
