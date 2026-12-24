@@ -415,6 +415,36 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   metaprogramming question, not a surface-syntax one. Any such proposal must first answer name
   interning and equality, and the `#name` reference-vs-value spelling collision — exactly the clause
   `overview.md` §12.23 leaves open for `Symbol`.
+- **Every name position is resolved, and each has exactly one rule.** Four positions name things,
+  and each is checked in the pass that can see what the name needs: a **type name** must be built in
+  or declared; a **constructor** must be a declared variant, with a qualifier naming a type that
+  declares it; an **arm head's bindings** must be the carrier variant's field names, positionally;
+  and an **operation occurrence** — a lowercase name in reference, operator, or postfix-message
+  position — must denote a binding in the enclosing body, or (in a send position) a declared
+  operation. An unknown name in any of them is an error at the name, never a silent pass-through
+  that surfaces later as "the definition does not type-check" (`overview.md` §12.70).
+- **A reference position admits a binding only; a send position admits a declared operation.** An
+  operation is reachable only through an instance of its carrier, and the receiver of a send is that
+  instance — so in `x size` and `a + b` the name has an owner to resolve, now or at `T-Op`. A bare
+  `opRef` supplies no receiver, so it has no owner to select and no core spelling: the core reads a
+  bare name as a variable (`surface-syntax.md` §3.1 — a function value cannot be passed). Admitting
+  a declared operation there would only move an unavoidable failure downstream, which is the defect
+  this rule exists to remove.
+- **A body's scope is per body, and the operation set is whole-program.** An arm binds its own
+  head's fields and, when the fold declares one, `in`; a sibling arm's bindings are not in scope,
+  because each arm is its own clause. Declared operation names, by contrast, are collected across
+  the whole program, because the surface has no declaration ordering rule — a fold may name an
+  operation declared below it. The core still applies its own ordering when it installs `Ω`; that is
+  the core's rule, not the surface's.
+- **`self` is an unfold name, not a fold name.** It denotes the codata value an unfold generator
+  constructs, and the core binds it only there (`typing_grammar.ts`'s `typedUnfoldGenerator`). A
+  fold handler's context is built from the variant's field bindings and nothing else, so a fold arm
+  reading `self` names nothing. Resolution rejects it in a fold arm rather than letting the emitted
+  term fail as one opaque type error (`overview.md` §12.86); which fold-arm value `self` _should_
+  denote is a separate question ([#172](https://github.com/lapis-lang/lapis-lang/issues/172)).
+- **`not` is a declared operation, not a keyword.** `prelude.md` §3.3 declares it on `Bool`, and a
+  keyword cannot be declared — the same token cannot be both. The suffix send `b not` is an ordinary
+  message send to that fold (`overview.md` §12.75).
 
 ## Function values: no literal, no wrapper type
 

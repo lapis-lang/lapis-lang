@@ -65,6 +65,7 @@ export interface ResolutionError {
         | "field-name-mismatch"
         | "duplicate-spec-key"
         | "wildcard-arm"
+        | "unknown-operation"
     readonly message: string
 }
 
@@ -106,6 +107,15 @@ export interface DeclarationTable {
      * ancestry relation collide.
      */
     readonly ambiguousVariants: ReadonlySet<string>
+    /**
+     * Every operation name the program declares, across all types.
+     *
+     * A reference is resolved against this set as well as against the arm's
+     * bindings. It is collected whole-table rather than walked in order because
+     * the surface has no declaration ordering rule: a fold may name one declared
+     * below it.
+     */
+    readonly operations: ReadonlySet<string>
 }
 
 /** A resolution outcome: the table, the errors, or both. */
@@ -205,7 +215,22 @@ function collectTable(
         if (!allOneLineage(candidates, types)) ambiguous.add(name)
     }
 
-    return { types, variants, ambiguousVariants: ambiguous }
+    // Operation names, likewise whole-table. A fold is declared inside the type
+    // it folds, so its name is the referring program's to read from anywhere in
+    // the program — there is no ordering rule for the surface to enforce
+    // (`resolveProgram`'s two phases exist for the same reason). What this set
+    // does *not* decide is which type's operation a bare name means; that is
+    // `Ω`'s keying, not resolution's.
+    //
+    // A `map` contributes no entry: a map declaration parses and is dropped
+    // (`surface-grammar.md` §5's declarations row, overview §12.40), so it names
+    // no operation yet. Once maps elaborate, this set gains them.
+    const operations = new Set<string>()
+    for (const data of types.values()) {
+        for (const fold of data.folds) operations.add(fold.name)
+    }
+
+    return { types, variants, ambiguousVariants: ambiguous, operations }
 }
 
 /**
@@ -325,7 +350,13 @@ function validateBodyItem(
                 validateSpec(item.spec, `map "${item.name}"`, table, errors)
             }
             for (const transform of item.transforms) {
-                validateExpression(transform.body, table, errors)
+                validateExpression(
+                    transform.body,
+                    table,
+                    errors,
+                    new Set([transform.param]),
+                    "map",
+                )
             }
             return
     }
@@ -335,10 +366,12 @@ function validateBodyItem(
  * Validate a fold: its spec's types, its contract clauses, and its arms.
  *
  * An arm head binds exactly the variant's fields. The fold's `in:` parameter is
- * not one of them: it is machinery-supplied and read from the body as `in`, in
- * the same way `self` is (`surface-grammar.md` §4.1). That is why the core's
- * handler list and the arm head agree on the field count — `E-Fold` walks
- * `variant.fields` (`lc.md` §3.1) and the head names no more than that.
+ * not one of them: it is machinery-supplied and read from the body as `in`
+ * (`surface-grammar.md` §4.1). That is why the core's handler list and the arm
+ * head agree on the field count — `E-Fold` walks `variant.fields` (`lc.md` §3.1)
+ * and the head names no more than that. `self` is *not* in the same position: the
+ * core binds it only for an unfold generator, so a fold arm reading it names
+ * nothing.
  */
 function validateFold(
     decl: DataDecl,
@@ -350,16 +383,34 @@ function validateFold(
         validateSpec(fold.spec, `fold "${fold.name}"`, table, errors)
     }
     const resolved = table.types.get(decl.name)
+    const declaresIn = declaresInParameter(fold)
 
     for (const clause of fold.contractClauses) {
         // A clause body is an expression like any other, so a constructor may
-        // appear in it and must be resolved there.
-        validateExpression(clause.body, table, errors)
+        // appear in it and must be resolved there. Its scope is the head it
+        // wrote — `demands: self old p | …` binds `self`, `old` and `p` — plus
+        // `in` when the fold declares one, which is machinery-supplied rather
+        // than written. A clause's `self` is the declaration's receiver, not a
+        // fold arm's subterm, so the body kind is `other`.
+        const scope = new Set(clause.bindings)
+        if (declaresIn) scope.add("in")
+        validateExpression(clause.body, table, errors, scope, "other")
     }
 
     for (const arm of fold.arms) {
-        validateArm(decl, fold, arm, resolved, table, errors)
+        validateArm(decl, fold, arm, resolved, declaresIn, table, errors)
     }
+}
+
+/**
+ * Whether a fold declares an `in:` parameter, which is what puts `in` in scope
+ * in its bodies.
+ *
+ * A fold without one has no `in` to read, so naming it there is an error rather
+ * than a reference to nothing.
+ */
+function declaresInParameter(fold: FoldDecl): boolean {
+    return fold.spec?.entries.some((entry) => entry.key === "in") ?? false
 }
 
 /**
@@ -371,9 +422,17 @@ function validateArm(
     fold: FoldDecl,
     arm: CaseArm,
     resolved: ResolvedData | undefined,
+    declaresIn: boolean,
     table: DeclarationTable,
     errors: ResolutionError[],
 ): void {
+    // An arm's scope is its own head, plus `in` when the fold declares the
+    // parameter. `self` is deliberately absent: a fold arm has no codata value to
+    // name (`requireConditionalReference`), unlike an unfold generator. Another
+    // arm's bindings are NOT in scope — each arm is a separate clause.
+    const scope = new Set(arm.head.bindings)
+    if (declaresIn) scope.add("in")
+
     if (arm.head.variant === undefined) {
         // `_` is exhaustiveness over an *open* variant set, which is comb
         // inheritance's business. The core's fold form has no open-wildcard
@@ -385,7 +444,7 @@ function validateArm(
                 `counterpart yet — name each variant, or wait for comb inheritance ` +
                 `to give \`_\` a semantics`,
         })
-        validateExpression(arm.body, table, errors)
+        validateExpression(arm.body, table, errors, scope, "fold")
         return
     }
 
@@ -401,7 +460,7 @@ function validateArm(
         validateArmBindings(fold, variant, arm, errors)
     }
 
-    validateExpression(arm.body, table, errors)
+    validateExpression(arm.body, table, errors, scope, "fold")
 }
 
 /**
@@ -499,7 +558,9 @@ function validateSpec(
         }
         // `expr` values (a `properties` record) name operations rather than
         // types; validating those belongs to the law machinery, not to name
-        // resolution.
+        // resolution. The same holds for `aux`'s fold reference: it is a name in
+        // a spec record, not a name in a body, and its operand spelling is
+        // `surface-grammar.md` §3.5's open question (`aux d` vs `aux #d`).
     }
 }
 
@@ -516,40 +577,129 @@ function validateType(
 // ── Expressions ──────────────────────────────────────────────────────────────
 
 /**
- * Validate an expression's constructor references.
+ * Which kind of declaration body an expression belongs to.
+ *
+ * Only one rule depends on it: `self` names the codata value an unfold generator
+ * constructs, so it denotes nothing inside a fold arm. Every other scope question
+ * is answered by the bindings the body introduces, which the `scope` set carries.
+ */
+type BodyOwner = "fold" | "map" | "other"
+
+/**
+ * Validate an expression's names: its constructor references and its operation
+ * references.
  *
  * Constructor position is the one naming position `unknown-type` cannot reach,
- * so it needs its own walk. A *constructor* is a `pascalIdent` in
- * expression position — a `variantRef` or a `construction` — and nothing else:
- * `camelCase` names are bindings or operation references, and a literal is
- * whatever text a declared pattern matched. So the walk needs no scope: an arm
- * binding is a `nameOrKeyword` (`ident` and keywords, never `pascalIdent`), and
+ * so it needs its own walk. A *constructor* is a `pascalIdent` in expression
+ * position — a `variantRef` or a `construction` — and nothing else, so
+ * constructor validation itself needs no scope: an arm binding is lowercase, and
  * cannot shadow a constructor.
  *
- * Every expression form is covered, because a constructor can appear anywhere:
- * a construction's field values, a call's receiver and parts, a `binop`'s
+ * An **operation reference** is the lowercase name in one of three positions — a
+ * bare `opRef`, a `binop`'s `op`, and a postfix send's message — and it does need
+ * the scope, because the same spelling may be an arm binding instead. A name in
+ * one of those positions resolves iff it is a binding the enclosing body
+ * introduces, or an operation the program declares anywhere.
+ *
+ * Every expression form is covered, because any of these can appear anywhere: a
+ * construction's field values, a call's receiver and parts, a `binop`'s
  * operands, and a `unary`'s operand, through any depth of parentheses.
+ *
+ * @param scope The names the enclosing body binds. Defaults to empty, so a site
+ * that introduces no names of its own (a variant declaration's field type, a spec
+ * record's value) reads naturally.
  */
 function validateExpression(
     expr: Expr,
     table: DeclarationTable,
     errors: ResolutionError[],
+    scope: ReadonlySet<string> = new Set(),
+    owner: BodyOwner = "other",
 ): void {
     switch (expr.kind) {
         case "binop":
-            validateExpression(expr.lhs, table, errors)
-            validateExpression(expr.rhs, table, errors)
-            return
-        case "unary":
-            validatePrimary(expr.operand, table, errors)
+            // `a add b` and `a + b` are the same shape: the operator is an
+            // operation name, so it is checked like any other reference.
+            requireOperationName(expr.op, "operator", table, errors, scope)
+            validateExpression(expr.lhs, table, errors, scope, owner)
+            validateExpression(expr.rhs, table, errors, scope, owner)
             return
         case "call":
-            validatePrimary(expr.receiver, table, errors)
-            for (const part of expr.parts) validateExpression(part.value, table, errors)
+            validatePrimary(expr.receiver, table, errors, scope, owner)
+            // A postfix message IS an operation name. A keyword part's key is a
+            // selector, not a reference — an undeclared one is `selector-mismatch`,
+            // which `validateConstruction` reports, so it is not re-reported here.
+            for (const message of expr.messages) {
+                requireOperationName(message, "message", table, errors, scope)
+            }
+            for (const part of expr.parts) {
+                validateExpression(part.value, table, errors, scope, owner)
+            }
             return
         default:
-            validatePrimary(expr, table, errors)
+            validatePrimary(expr, table, errors, scope, owner)
     }
+}
+
+/**
+ * Where an operation name may occur, which decides what it has to denote.
+ *
+ * - **reference** — a bare `opRef`, a value position. There is no receiver, and an
+ *   operation is reachable only through an instance of its carrier
+ *   (`design-decisions.md` §"Operation identity is the carrier and the name"), so
+ *   this position admits a **binding only**. A declared operation is not
+ *   reachable here, and the core agrees: a bare name emits as a variable
+ *   reference, which is why `Zero -> size` cannot elaborate even when `size` is
+ *   declared (`surface-syntax.md` §3.1 — a function value cannot be passed).
+ * - **message** / **operator** — send positions. The receiver is the value the
+ *   operation applies to, and that receiver selects the owner, so any declared
+ *   operation name is a candidate.
+ */
+type OperationPosition = "reference" | "message" | "operator"
+
+/** How each position reads in a diagnostic, including its article. */
+const POSITION_DESCRIPTION: Readonly<Record<OperationPosition, string>> = {
+    reference: "a reference position",
+    message: "a message position",
+    operator: "an operator position",
+}
+
+/**
+ * Require a lowercase name in operation position to denote something usable.
+ *
+ * A **binding in scope** is usable in every position — an arm that binds `pred`
+ * and writes `pred` means its own `pred`, whether or not some type declares a
+ * `pred` too.
+ *
+ * A **declared operation** is usable only in a send position. The send supplies
+ * the receiver, and the receiver's type is the owner, so resolution has enough to
+ * accept the name and enough for `T-Op` to select the owner later. A bare
+ * reference supplies no receiver, so it has no owner to select and no core
+ * spelling — accepting it there would only move the failure downstream.
+ *
+ * Forward references are legal in either case: `table.operations` is collected
+ * whole-program, so a fold may name one declared below it. The core still applies
+ * its own ordering when it installs `Ω`; that is the core's rule, not the
+ * surface's, and it is the one whose message names a "forward reference".
+ */
+function requireOperationName(
+    name: string,
+    position: OperationPosition,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+    scope: ReadonlySet<string>,
+): void {
+    if (scope.has(name)) return
+    if (position !== "reference" && table.operations.has(name)) return
+    errors.push({
+        reason: "unknown-operation",
+        message: position === "reference"
+            ? `"${name}" denotes no binding in scope — a reference position is a value, and ` +
+                `an operation is reachable only through a receiver that is an instance of its ` +
+                `carrier, as in \`x ${name}\``
+            : `"${name}" denotes no operation — ${POSITION_DESCRIPTION[position]} accepts a ` +
+                `binding in scope or an operation declared by some type`,
+    })
 }
 
 /** Validate one primary's constructor reference. */
@@ -557,13 +707,15 @@ function validatePrimary(
     primary: Primary,
     table: DeclarationTable,
     errors: ResolutionError[],
+    scope: ReadonlySet<string> = new Set(),
+    owner: BodyOwner = "other",
 ): void {
     switch (primary.kind) {
         case "paren":
-            validateExpression(primary.inner, table, errors)
+            validateExpression(primary.inner, table, errors, scope, owner)
             return
         case "construction":
-            validateConstruction(primary, table, errors)
+            validateConstruction(primary, table, errors, scope, owner)
             return
         case "variantRef":
             validateConstruction(
@@ -575,15 +727,72 @@ function validatePrimary(
                 },
                 table,
                 errors,
+                scope,
+                owner,
             )
             return
-        // A literal is matched text, a `ref` is a binding or an operation
-        // reference, and an `opRef` is a function value — none introduces a
-        // constructor, so none is this pass's to resolve.
-        case "lit":
-        case "ref":
+        // A bare lowercase name is an operation reference: a function value named
+        // by an operation, or a binding read as one. Leaving it unchecked sends
+        // the name into the emitted core text, where it surfaces as one
+        // whole-definition type error with no span and no name.
         case "opRef":
+            requireOperationName(primary.name, "reference", table, errors, scope)
             return
+        // A literal is matched text and names nothing.
+        case "lit":
+            return
+        // A `ref` is one of the forms the machinery supplies: `self`, `in`,
+        // `Family`, `Self`, and the `old`/`prev`/`aux` prefixes. `in` and `self`
+        // are conditional on the enclosing declaration; see
+        // `requireConditionalReference`.
+        case "ref":
+            requireConditionalReference(primary.name, owner, errors, scope)
+            return
+    }
+}
+
+/**
+ * Reject a machinery-supplied name whose introducer the enclosing body lacks.
+ *
+ * Two names are conditional, and each is conditional on something the enclosing
+ * declaration decides:
+ *
+ * - `in` names the fold's `in:` parameter, so a fold that declares none has
+ *   nothing for it to mean.
+ * - `self` names the codata value an **unfold** generator constructs. A fold arm
+ *   has no such value: the core builds a fold handler's context from the
+ *   variant's field bindings and nothing else (`typing_grammar.ts`'s
+ *   `spanFoldHandler`; the one `self` binding is `typedUnfoldGenerator`). Writing
+ *   it in a fold arm therefore names nothing the emitter can spell, and the
+ *   emitted term fails as one whole-definition type error.
+ *
+ * `Family` and `Self` are unconditional — they are the recursive references — and
+ * so are the `old`/`prev`/`aux` prefixes, which name a fold or field that the
+ * enclosing declaration declares.
+ */
+function requireConditionalReference(
+    name: string,
+    owner: BodyOwner,
+    errors: ResolutionError[],
+    scope: ReadonlySet<string>,
+): void {
+    if (name === "in" && !scope.has("in")) {
+        // `in` is a keyword, so it names no fold and no field: a declared `in`
+        // could never rescue the read, and the only thing that puts it in scope
+        // is the enclosing fold's own `in:` entry.
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`in\` denotes the fold's \`in:\` parameter, and the enclosing declaration ` +
+                `declares none — add \`in: <type>\` to the fold's spec record`,
+        })
+        return
+    }
+    if (name === "self" && owner === "fold") {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`self\` denotes the codata value an \`unfold\` generator constructs, so a ` +
+                `fold arm has nothing to read it as — a fold's arm binds the variant's fields`,
+        })
     }
 }
 
@@ -610,10 +819,12 @@ function validateConstruction(
     construction: Construction,
     table: DeclarationTable,
     errors: ResolutionError[],
+    scope: ReadonlySet<string> = new Set(),
+    owner: BodyOwner = "other",
 ): void {
     const { qualifier, variant: name, fields } = construction
 
-    for (const field of fields) validateExpression(field.value, table, errors)
+    for (const field of fields) validateExpression(field.value, table, errors, scope, owner)
 
     const declarers = qualifier === undefined
         ? resolveBareConstructor(name, table, errors)

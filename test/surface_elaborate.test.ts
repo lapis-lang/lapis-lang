@@ -664,7 +664,7 @@ Deno.test("resolve: a fold arm naming a non-existent variant is reported", () =>
         reasonsOf(`data A
     X
     fold f <out: Any>
-        Y -> nil
+        Y -> X
 `),
         ["unknown-variant"],
     )
@@ -866,8 +866,8 @@ Deno.test("resolve: a wildcard arm is reported until comb inheritance lands", ()
         reasonsOf(`data A
     X
     fold f <out: Any>
-        X -> nil
-        _ -> nil
+        X -> X
+        _ -> X
 `),
         ["wildcard-arm"],
     )
@@ -885,12 +885,21 @@ Deno.test("resolve: a well-formed program reports nothing", () => {
 // cases that used to elaborate with `errors: []`.
 
 /** A fold over a two-field type, so a construction can be spelled in the body. */
+// `add` and `negate` are declared so the only unresolved name in each body is the
+// constructor the test is about: an operation reference is checked too, and a
+// placeholder operator would hide the constructor behind a second diagnostic.
 const withBody = (body: string) =>
     `data P
     P1
     P2 x: Any y: Any
     fold f <out: Any>
         P1 -> ${body}
+    fold add <in: Any, out: Any>
+        P1 -> in
+        P2 x y -> x
+    fold negate <out: Any>
+        P1 -> P1
+        P2 x y -> x
 `
 
 Deno.test("resolve: a bare construction naming no declared variant is rejected", () => {
@@ -1564,4 +1573,235 @@ data Box
     assertEquals(forest.length, 1)
     assert(forest[0] instanceof VariantVal)
     assertEquals(forest[0].dataType.name, "A")
+})
+
+// ── An operation reference is a name a body can get wrong ────────────────────
+
+/**
+ * `Nat` plus two declared operations, so a body can legitimately apply one.
+ *
+ * `f` deliberately declares no `in:`, which is what makes `in` an error in its
+ * arms while it is fine in `g`'s.
+ */
+const OPERATION_NAMES = `data Nat
+    Zero
+    Succ pred: Family
+
+    fold size <out: Nat>
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+
+    fold f <out: Nat>
+        Zero -> Zero
+        Succ pred -> pred
+
+    fold g <in: Nat, out: Nat>
+        Zero -> in
+        Succ pred -> pred
+`
+
+Deno.test("resolve: an operation reference names nothing and is reported", () => {
+    // The bare form — a lowercase name in primary position. Without the check
+    // the name reaches the emitter, and the failure surfaces as one
+    // whole-definition type error with no span and no name.
+    assertEquals(reasonsOf(withBody("bogus")), ["unknown-operation"])
+})
+
+Deno.test("resolve: every operation position is checked", () => {
+    // A bare reference, a postfix send, a word infix, and a symbolic infix all
+    // put a lowercase name where an operation is required.
+    for (
+        const body of [
+            "bogus",
+            "Zero bogus",
+            "Zero bogus Zero",
+            "Zero + Zero",
+        ]
+    ) {
+        assertEquals(
+            reasonsOf(
+                OPERATION_NAMES.replace(
+                    "Zero -> Zero\n        Succ pred -> pred",
+                    `Zero -> ${body}\n        Succ pred -> pred`,
+                ),
+            ),
+            ["unknown-operation"],
+            body,
+        )
+    }
+})
+
+Deno.test("resolve: a declared operation is reachable only through a receiver", () => {
+    // A send position supplies the receiver, whose type is the operation's owner,
+    // so any declared name is admitted. A bare reference supplies no receiver, so
+    // it has no owner to select and no core spelling — `surface-syntax.md` §3.1:
+    // a function value cannot be passed.
+    for (const body of ["Zero size", "Zero size Zero"]) {
+        assertEquals(
+            reasonsOf(
+                OPERATION_NAMES.replace(
+                    "Zero -> Zero\n        Succ pred -> pred",
+                    `Zero -> ${body}\n        Succ pred -> pred`,
+                ),
+            ),
+            [],
+            body,
+        )
+    }
+    assertEquals(
+        reasonsOf(
+            OPERATION_NAMES.replace(
+                "Zero -> Zero\n        Succ pred -> pred",
+                "Zero -> size\n        Succ pred -> pred",
+            ),
+        ),
+        ["unknown-operation"],
+        "bare reference",
+    )
+})
+
+Deno.test("resolve: an operation declared later in the program is in scope", () => {
+    // The surface has no declaration ordering rule, so the operation set is
+    // collected whole-program. `helper` is declared after the fold that calls it.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <out: Nat>
+        Zero -> Zero helper
+        Succ pred -> Zero
+
+    fold helper <out: Nat>
+        Zero -> Zero
+        Succ pred -> Zero
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: an arm's binding is in scope, and another arm's is not", () => {
+    // Per-arm scope. `pred` is bound by the `Succ` arm; reading it from the
+    // `Zero` arm names nothing, even though a sibling arm binds it.
+    assertEquals(
+        reasonsOf(OPERATION_NAMES.replace(
+            "Zero -> Zero\n        Succ pred -> pred",
+            "Zero -> pred\n        Succ pred -> pred",
+        )),
+        ["unknown-operation"],
+    )
+    assertEquals(reasonsOf(OPERATION_NAMES), [])
+})
+
+Deno.test("resolve: `in` is an error only where the fold declares no `in:`", () => {
+    // `f` declares none, so its arms have no `in` to read. `g` declares one, so
+    // the same spelling is a reference to it.
+    const program = reasonsOf(OPERATION_NAMES.replace(
+        "Zero -> Zero\n        Succ pred -> pred",
+        "Zero -> in\n        Succ pred -> pred",
+    ))
+    assertEquals(program, ["unknown-operation"])
+    assertEquals(reasonsOf(OPERATION_NAMES), [])
+})
+
+Deno.test("resolve: a `map` transform's parameter is in scope", () => {
+    assertEquals(
+        reasonsOf(`data P
+    P2 x: Any y: Any
+    map m
+        x x -> x
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: an undeclared operation in a `map` transform is reported", () => {
+    assertEquals(
+        reasonsOf(`data P
+    P2 x: Any y: Any
+    map m
+        x x -> bogus
+`),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: an unknown operation's message names the name and the position", () => {
+    const program = new SurfaceParse().parseProgram(withBody("bogus"))!
+    const errors = resolveProgram(program).errors
+    const error = errors.find((e) => e.reason === "unknown-operation")
+    assert(error !== undefined)
+    assert(error.message.includes('"bogus"'), error.message)
+    assert(error.message.includes("binding in scope"), error.message)
+})
+
+// ── The prelude's `not`, and `self` outside an unfold ────────────────────────
+
+Deno.test("resolve: `not` is a declaration, not a keyword", () => {
+    // `prelude.md` §3.3 declares `not` on `Bool`. A keyword cannot be declared,
+    // so the two roles have one token and a keyword cannot have it.
+    assertEquals(
+        reasonsOf(`data Bool
+    True
+    False
+    fold not <out: Bool>
+        True -> False
+        False -> True
+`),
+        [],
+    )
+})
+
+Deno.test("elaborate: `b not` sends the declared fold and computes", () => {
+    // The end-to-end property: the prelude's own spelling parses, installs, and
+    // negates a value.
+    const { registry, opRegistry } = pipeline(`data Bool
+    True
+    False
+    fold not <out: Bool>
+        True -> False
+        False -> True
+
+data Q
+    Q b: Bool
+    fold run <out: Bool>
+        Q b -> b not
+`)
+    const value = (term: string) => {
+        const forest = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ]
+        assertEquals(forest.length, 1, term)
+        return forest[0] as VariantVal
+    }
+    assertEquals(value("#run(Q(True()))").variantName, "False")
+    assertEquals(value("#run(Q(False()))").variantName, "True")
+})
+
+Deno.test("resolve: `self` denotes nothing in a fold arm", () => {
+    // `self` names the codata value an unfold generator constructs; the core
+    // builds a fold handler's context from field bindings alone. Admitting it
+    // would defer the failure to elaboration with no span.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        Zero -> self
+`),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: `self` in a contract clause is the declaration's receiver", () => {
+    // The control for the fold arm above: a clause's `self` is bound (a default
+    // body's receiver), so the same spelling is legal there.
+    assertEquals(
+        reasonsOf(`data P
+    P1 x: Any
+    fold f <out: Any>
+        demands: self | self
+        P1 x -> x
+`),
+        [],
+    )
 })
