@@ -354,11 +354,14 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
 
 ## Comments and result annotations
 
-- **Comments are `/* ... */` — nested block form.** Delimiters balance by counting (a comment may
-  contain further `/* ... */` pairs); no escapes inside comments; the one writer rule: prose cannot
-  contain an unbalanced `*/`. Consumed at statement boundaries before any token phase (the
-  precedence whitespace already has); present in no term of any semantic grammar — comments cost
-  nothing.
+- **Comments are `/* ... */` — flat block form, one level.** The first close delimiter ends the
+  comment, so an inner opener is ordinary text and prose may not contain the close delimiter; there
+  are no escapes. A star that begins no close delimiter is content, so prose may end in one. Nesting
+  was rejected: written as a production its content alternation overlaps the opener, so `n`
+  delimiter runs cost `2^n` derivations, and no mainstream language nests (`overview.md` §12.80).
+  Consumed at statement boundaries before any token phase; the production sits only in the line-end
+  and between-items positions, so no expression and no declaration body item can contain a comment
+  node.
 - **Value spellings reserved:** strings `"foo"` (`String = μ α. "<Char>*"` — `\"` inside, the
   `match("p")` convention), char values `'a'` (exactly one character; `\'` inside).
 - **A comment's position is its grade.** Trailing after an expression = a _result annotation_ (a

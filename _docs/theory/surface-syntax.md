@@ -198,14 +198,18 @@ business.
 
 ### 1.4 Comments
 
-Comments are `/* ... */` — a C-family block form with **nesting**: the delimiters balance by
-counting, so a comment may contain further `/* ... */` pairs (the nested `*/` closes the inner
-comment). There are no escape sequences inside comments; the one rule a comment writer must know is
-that prose cannot contain an unbalanced `*/`.
+Comments are `/* ... */` — a C-family block form, **one level deep**: the first `*/` ends the
+comment, so an inner `/*` is ordinary text and prose may not contain the close delimiter at all.
+There are no escape sequences inside comments. Dropping nesting is what buys the scanner a single
+derivation per position; the alternative is a grammar whose content alternation overlaps its opener,
+which is exponential in the number of delimiter runs (`surface-grammar.md` §2.6, `overview.md`
+§12.80).
 
 Comments are **metasyntax**: they are consumed at statement boundaries before any token phase (the
 precedence whitespace already has — §6.4), and they are present in no term of any semantic grammar.
-They cost nothing: no token, no budget, no rule participation.
+They cost nothing: no token, no budget, and no node in any AST — the production is reachable only
+from the line-end and between-items positions, so a program's AST is identical with and without a
+comment.
 
 A comment's **position is its grade**:
 
