@@ -220,8 +220,9 @@ exercises. Five things about the spelling are load-bearing:
 - **An arm head is a pattern, so it spells the fields' names.** The arm head's first bindings are
   the variant's fields, in declaration order, and each is written with that field's own name — that
   is what makes `Succ pred in` read as a destructuring of `Succ pred: Family`. `Succ p i` is not an
-  alternative spelling, it is an error, and `_` is the only way to discard a field
-  (`Cons _ rest -> rest`). A head binds nothing else; the `in:` value is read from the body.
+  alternative spelling, it is an error, and `_` — the discard token, not a name — is the only way to
+  drop a field (`Cons _ rest -> rest`). A head binds nothing else; the `in:` value is read from the
+  body.
 - **The extra argument is read as `in`.** It is machinery-supplied, so it appears in no arm head —
   the body reads it the way it reads `self`. The word matches the spec record's key and a protocol
   default body's scope (`elaboration.md` §3.3), and being a keyword it can also name no variant

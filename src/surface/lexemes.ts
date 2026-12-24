@@ -38,14 +38,33 @@ export const SURFACE_KEYWORDS: readonly string[] = [
     "Self",
 ] as const
 
-/** `alnum ::= alpha | digit` (§2.1). */
+/** `alnum ::= alpha | digit` (`surface-grammar.md` §2.1). */
 export const isAlnum = (c: string): boolean => /[A-Za-z0-9_]/.test(c)
 
-/** `alphaLower ::= "a" … "z" | "_"` (§2.1). */
-export const isLowerStart = (c: string): boolean => /[a-z_]/.test(c)
+/**
+ * `alphaLower ::= "a" … "z"` (`surface-grammar.md` §2.1).
+ *
+ * `_` is deliberately absent: it is the discard token (`surface-grammar.md`
+ * §2.2), not a letter an identifier may start with. `alnum` keeps it, so a name
+ * may still _continue_ with one (`in_`, `rest_raw`) — only the first character is
+ * restricted.
+ */
+export const isLowerStart = (c: string): boolean => /[a-z]/.test(c)
 
-/** `alphaUpper ::= "A" … "Z"` (§2.1). */
+/** `alphaUpper ::= "A" … "Z"` (`surface-grammar.md` §2.1). */
 export const isUpperStart = (c: string): boolean => /[A-Z]/.test(c)
+
+/**
+ * The discard token (`surface-grammar.md` §2.2): a lone `_`, which is not an
+ * identifier and not a keyword.
+ *
+ * One token, two meanings, decided by position. In an **arm head** it discards
+ * the field at that slot — the author names nothing, so nothing can be read and
+ * no field's name can collide with it. In **term position** it is reserved and
+ * has no production at all: the meaning it is held for is partial application,
+ * which no spelling has yet.
+ */
+export const underscore: Parser<string> = literal("_")
 
 /**
  * The characters a symbolic operation name may be built from

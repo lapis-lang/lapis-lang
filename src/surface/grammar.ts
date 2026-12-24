@@ -26,7 +26,7 @@
  * clauseKind     ::= "demands" | "ensures" | "invariant" | "rescue"
  * caseArm        ::= armHead "->" armBody
  * armHead        ::= pascalIdent ( ␣ binding )* | "_" ( ␣ binding )*
- * binding        ::= ident | "_"
+ * binding        ::= armBindingName | "_"                (* `_` is a token, not an ident *)
  * armBody        ::= expr | ⏎ ␣(12) expr
  *
  * mapDecl        ::= "map" ident specRecord? ⏎ mapBody
@@ -148,6 +148,7 @@ import {
     stringLiteral,
     SURFACE_KEYWORDS,
     symbolicOp,
+    underscore,
 } from "./lexemes.ts"
 
 import {
@@ -567,17 +568,24 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                 variant: variant as string,
                 bindings: bindings as string[],
             })),
-            seq(char("_"), this.bindings()).map(([, bindings]) => ({
+            seq(underscore, this.bindings()).map(([, bindings]) => ({
                 bindings: bindings as string[],
             })),
         )
     }
 
-    /** The bindings an arm head carries, each preceded by horizontal space. */
+    /**
+     * The bindings an arm head carries, each preceded by horizontal space.
+     *
+     * `_` is its own token, so the two alternatives are disjoint: `_` is no
+     * identifier start, and a keyword cannot be one either. A head's bindings
+     * are therefore exactly the fields' names plus any discards, with no input
+     * reachable by both branches.
+     */
     private bindings(): Parser<string[]> {
         return or(
             seq(hws1, this.armBindingName()).map(([, name]) => name as string),
-            seq(hws1, char("_")).map(() => "_"),
+            seq(hws1, underscore).map(() => "_"),
         ).many().map((names: string[]) => names)
     }
 

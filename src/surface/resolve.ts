@@ -420,9 +420,11 @@ function validateArm(
  * names each slot, but an arm head is a positional pattern with no `field:`
  * tokens, so only the declared name at that position denotes the field.
  *
- * `_` is exempt from the name comparison at any position. Whether that is a
- * discard or an ordinary identifier is undecided (`overview.md` §12.77): the
- * exemption only says the checker does not report it for being a field name.
+ * `_` is exempt from the name comparison at any position. It is the discard
+ * token, not a name (`surface-grammar.md` §2.2): it binds nothing, so it can be
+ * read nowhere and — because it is no identifier — no field can be declared with
+ * it either. The exemption is therefore not a hole in the rule but the rule's
+ * second alternative, and the slot is left for the emitter to spell.
  */
 function validateArmBindings(
     fold: FoldDecl,
@@ -460,8 +462,8 @@ function validateArmBindings(
     errors.push({
         reason: "field-name-mismatch",
         message: `the arm for "${variant.name}" binds ${problems.join("; ")} — an arm head ` +
-            `is a pattern over the declaration, so each binding is its field's own name ` +
-            `(\`_\` is exempt)`,
+            `is a pattern over the declaration, so each binding is its field's own name, ` +
+            `or \`_\` to discard it`,
     })
 }
 

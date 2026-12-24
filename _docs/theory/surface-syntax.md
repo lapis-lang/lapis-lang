@@ -14,23 +14,34 @@
 
 ### 1.1 Character Classes
 
-| Class   | Definition      | Used for         |
-| ------- | --------------- | ---------------- |
-| `digit` | `0-9`           | Numeric patterns |
-| `alpha` | `a-z A-Z _`     | Identifier heads |
-| `alnum` | `a-z A-Z 0-9 _` | Identifier tails |
+| Class   | Definition      | Used for                 |
+| ------- | --------------- | ------------------------ |
+| `digit` | `0-9`           | Numeric patterns         |
+| `alpha` | `a-z A-Z _`     | Identifier tails         |
+| `alnum` | `a-z A-Z 0-9 _` | Identifier continuations |
+
+`_` is an `alpha` but never an identifier's **first** character, so a name may contain one and may
+not begin with one. A lone `_` is its own token — the discard — described in §1.2.
 
 ### 1.2 Identifiers
 
-Two classes, enforced by convention:
-
-| Class                      | Pattern                                     | Used for                                            |
-| -------------------------- | ------------------------------------------- | --------------------------------------------------- |
-| `ident` (camelCase)        | `alpha` `alnum*` (head is lowercase or `_`) | Field names, operation names, spec keys, variables  |
-| `pascalIdent` (PascalCase) | `A-Z` `alnum*` (head is uppercase)          | Variant names, type names, unfold constructor names |
+| Class                      | Pattern                            | Used for                                           |
+| -------------------------- | ---------------------------------- | -------------------------------------------------- |
+| `ident` (camelCase)        | `a-z` `alnum*` (head is lowercase) | Field names, operation names, spec keys, variables |
+| `pascalIdent` (PascalCase) | `A-Z` `alnum*` (head is uppercase) | Variant names, type names, unfold constructors     |
+| `discard`                  | `_`                                | An arm head's discarded field (see below)          |
 
 Keywords are reserved and cannot be used as identifiers. The grammar checks word boundaries (next
 char after keyword must not be `alnum` or `_`) to prevent `dataFoo` from matching `data`.
+
+`_` is a token, not a name. It has three positions and one meaning in each: as a binding in an arm
+head it **discards** the field at that slot (`Cons _ rest -> rest`); as an arm head by itself
+(`_ -> …`) it is the **wildcard arm** over an open variant set, which parses and is reported pending
+comb inheritance; and in **term position** it is reserved and unspellable, so `x + _` and
+`Point x: 3 y: _` fail to parse. The form it is held for there is partial application via sections
+(`(op arg …)`); that decision either adopts this token or leaves it unused.
+
+Because `_` is no identifier, no field, operation, spec key, or clause binding can be named `_`.
 
 ### 1.3 Pattern-Matched Data Types
 
@@ -719,8 +730,8 @@ fold opName <spec>
 Contract clauses (`invariant:`, `demands:`, `ensures:`, `rescue:`) appear before case arms, one per
 line, each with an indented body one column deeper than the clause (like a multi-line case arm — the
 clause's expression is always forced by the fold machinery, so it needs no literal). Each case arm
-is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase) or `_`
-(wildcard). The body is either inline (same line after `->`) or indented on the next line.
+is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase) or `_` (the
+discard, §1.2). The body is either inline (same line after `->`) or indented on the next line.
 
 ```mermaid
 flowchart TD

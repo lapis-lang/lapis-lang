@@ -369,7 +369,7 @@ Stack = μ α. (Empty | Push(Any, α))
 
 size = λe:Stack. fold_Stack e {
     Empty() → 0,
-    Push(_, rest) → 1 + rest
+    Push(value, rest) → 1 + rest
 }
 ```
 

@@ -375,7 +375,12 @@ function elaborateFold(
     const paramTypes: Type[] = [self]
     if (hasParameter) paramTypes.push(specType(fold, "in", self, decl.name, published))
 
-    const ctx: RenderCtx = { decl, published, inBinding: emittedInBinding(fold) }
+    const ctx: RenderCtx = {
+        decl,
+        published,
+        carrier: self,
+        inBinding: emittedInBinding(fold),
+    }
     const handlers = fold.arms.map((arm) => renderArm(arm, ctx))
     const parameters = hasParameter ? [ctx.inBinding] : []
     const definition = lambdaChain(decl.name, parameters, paramTypes.slice(1)) +
@@ -507,11 +512,7 @@ function armBodyType(arm: CaseArm, context: FoldContext): Type | undefined {
     const fieldTypes = variant.fields.map((field) =>
         field.type instanceof FamilyType ? context.carrier as Type : field.type
     )
-    // The binder names are the arm's own — the body references what the author
-    // wrote, and resolution has already checked the count against the variant.
-    const binders = fieldTypes.map((type, i) =>
-        `\\${arm.head.bindings[i] ?? variant.fields[i]?.name ?? "_"}:${type}. `
-    )
+    const binders = fieldTypes.map((type, i) => `\\${armBinderName(arm, variant, i)}:${type}. `)
     const parameters = context.parameterTypes.map((type) =>
         `\\${context.render.inBinding}:${type}. `
     )
@@ -640,6 +641,14 @@ interface RenderCtx {
     readonly decl: DataDecl
     /** The program's published types, for a construction's declared field order. */
     readonly published: ReadonlyMap<string, Type>
+    /**
+     * The type the fold declares its arms against — the carrier, `fold`'s first
+     * parameter. An arm's variant is looked up here and nowhere else: variant
+     * names are not unique across carriers, so a scan of every published type
+     * can answer with a different type's declaration of the same name and bind
+     * the wrong fields.
+     */
+    readonly carrier: DataType
     /** The core spelling of the fold's extra argument — see `emittedInBinding`. */
     readonly inBinding: string
 }
@@ -665,24 +674,54 @@ function renderArm(arm: CaseArm, ctx: RenderCtx): string {
     const body = renderExpr(arm.body, ctx)
     // The resolver guarantees a named variant; `_` is rejected there because the
     // core's fold form cannot express an open wildcard.
-    const bindings = arm.head.bindings.slice(0, fieldCount(arm, ctx))
-    return `${arm.head.variant}(${bindings.join(" ")}) -> ${body}`
+    const variant = declaringVariant(arm, ctx)
+    const binders = variant.fields.map((_, i) => armBinderName(arm, variant, i))
+    return `${arm.head.variant}(${binders.join(" ")}) -> ${body}`
 }
 
 /**
- * How many fields the arm's variant declares — the number of head bindings that
- * belong to the handler rather than naming the fold's parameter.
+ * The core binder for one positional slot of an arm head.
  *
- * A miss falls back to the written count, so a caller bug yields the pre-existing
- * behaviour instead of dropping a binding that had a slot.
+ * A binding that spells the field's name is used as written. A discard (`_`)
+ * binds nothing, so it has no name to carry into the handler: the slot takes the
+ * field's **declared** name instead. The handler stays canonical, and a slot the
+ * body never reads cannot observe the name it was given. Reusing `_` verbatim
+ * would not do — the core lexes `_` as an ordinary identifier, so two discards in
+ * one head would both bind it and a read would silently see the second.
  */
-function fieldCount(arm: CaseArm, ctx: RenderCtx): number {
-    for (const type of ctx.published.values()) {
-        if (!(type instanceof DataType)) continue
-        const variant = type.findVariant(arm.head.variant ?? "")
-        if (variant !== undefined) return variant.fields.length
+function armBinderName(
+    arm: CaseArm,
+    variant: Variant,
+    position: number,
+): string {
+    const written = arm.head.bindings[position]
+    if (written !== undefined && written !== "_") return written
+    const declared = variant.fields[position]
+    if (declared === undefined) {
+        throw new Error(
+            `arm for "${variant.name}" has no field at position ${position + 1}`,
+        )
     }
-    return arm.head.bindings.length
+    return declared.name
+}
+
+/**
+ * The variant an arm's head names, on the fold's own carrier.
+ *
+ * The lookup is scoped to `ctx.carrier`, which is what `armBodyType` reads too,
+ * so the slots the handler binds and the slots the body's typing saw cannot be
+ * answered by two different declarations. Resolution has already reported an
+ * unknown variant against this same carrier, so a miss here is a caller bug on
+ * an unresolved program; it throws rather than falling back to the written
+ * bindings, because a fallback would silently emit a handler with the wrong
+ * arity.
+ */
+function declaringVariant(arm: CaseArm, ctx: RenderCtx): Variant {
+    const variant = ctx.carrier.findVariant(arm.head.variant ?? "")
+    if (variant !== undefined) return variant
+    throw new Error(
+        `arm for "${arm.head.variant}" names a variant "${ctx.carrier.name}" does not declare`,
+    )
 }
 
 // ── Expressions ──────────────────────────────────────────────────────────────
