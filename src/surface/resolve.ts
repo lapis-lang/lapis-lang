@@ -122,6 +122,15 @@ export interface DeclarationTable {
      * below it.
      */
     readonly operations: ReadonlySet<string>
+    /**
+     * A field name → the variants that declare it, in declaration order.
+     *
+     * A field is **not** a selector (`elaboration.md` §2.5: a unary send names a
+     * parameterless fold). This index exists only so that a send naming a field
+     * is rejected with a diagnostic that says which field it is and how to read
+     * it, rather than as an unknown name. It resolves nothing.
+     */
+    readonly fields: ReadonlyMap<string, readonly string[]>
 }
 
 /** A resolution outcome: the table, the errors, or both. */
@@ -254,7 +263,22 @@ function collectTable(
         for (const fold of data.folds) operations.add(fold.name)
     }
 
-    return { types, variants, ambiguousVariants: ambiguous, operations }
+    // Field names, for the diagnostic that tells a field apart from a selector.
+    // A name reaches here whether it belongs to the receiver or not: the message
+    // names the declaring variant, so it does not claim the receiver has that
+    // field.
+    const fields = new Map<string, string[]>()
+    for (const data of types.values()) {
+        for (const variant of data.variants) {
+            for (const field of variant.fields) {
+                const declarers = fields.get(field.name)
+                if (declarers === undefined) fields.set(field.name, [variant.name])
+                else if (!declarers.includes(variant.name)) declarers.push(variant.name)
+            }
+        }
+    }
+
+    return { types, variants, ambiguousVariants: ambiguous, operations, fields }
 }
 
 /**
@@ -886,9 +910,42 @@ function requireOperationName(
             ? `"${name}" denotes no binding in scope — a reference position is a value, and ` +
                 `an operation is reachable only through a receiver that is an instance of its ` +
                 `carrier, as in \`x ${name}\``
-            : `"${name}" denotes no operation — ${POSITION_DESCRIPTION[position]} accepts a ` +
-                `binding in scope or an operation declared by some type`,
+            : fieldRemedy(name, position, table) ??
+                `"${name}" denotes no operation — ${POSITION_DESCRIPTION[position]} accepts a ` +
+                    `binding in scope or an operation declared by some type`,
     })
+}
+
+/**
+ * The diagnostic for a send that names a field instead of an operation, or
+ * `undefined` when the name declares no field.
+ *
+ * A field has no accessor of its own: the elimination form is a *declared*
+ * parameterless fold, so a field is read by sending the fold that projects it
+ * (`elaboration.md` §2.5 — uniform access is stated in terms of operations, and
+ * a unary send names one). `somePoint x` therefore names no selector, and the
+ * useful thing to say is which field it is and what the readable form looks like.
+ *
+ * The message does not claim the **receiver** has this field. Resolution knows
+ * the receiver's spelling, not its type, and a field name is not unique across
+ * variants, so "`x` is a field of `Point2D`" is the accurate claim.
+ */
+function fieldRemedy(
+    name: string,
+    position: OperationPosition,
+    table: DeclarationTable,
+): string | undefined {
+    const declarers = table.fields.get(name)
+    if (declarers === undefined) return undefined
+    const where = declarers.length === 1
+        ? `the variant \`${declarers[0]}\``
+        : `the variants ${declarers.map((d) => `\`${d}\``).join(", ")}`
+    return `"${name}" names a field of ${where}, not an operation — a field is read by ` +
+        `sending a declared parameterless fold that projects it` +
+        (position === "message"
+            ? `, and no per-field accessor is derived — declare one ` +
+                `(\`fold ${name} <out: T>\`) and it may keep this name`
+            : "")
 }
 
 /** Validate one primary's constructor reference. */

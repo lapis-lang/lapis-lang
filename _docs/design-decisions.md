@@ -462,6 +462,28 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
 - **`not` is a declared operation, not a keyword.** `prelude.md` §3.3 declares it on `Bool`, and a
   keyword cannot be declared — the same token cannot be both. The suffix send `b not` is an ordinary
   message send to that fold (`overview.md` §12.75).
+- **A field is not a selector.** A field is a slot a variant declares, so it has no declaration of
+  its own and cannot be the name of a send: `somePoint x` sends `x`, which names no operation.
+  Uniform access is stated in terms of _parameterless folds_ (`elaboration.md` §2.5), so a field is
+  read by a **declared** fold that projects it, and the prelude's own accessors (`size`, `first`,
+  `tail`, `isEmpty`) are folds for exactly this reason. The fold may carry the field's own name —
+  `fold x` and `fold y` beside `Point2D x: y:` read as `p x`, because a fold's key and a variant's
+  slot are different namespaces — so the call site is the one a reader expects; what is new is the
+  declaration. No per-field accessor is derived — deriving one would give every field a name in `Ω`,
+  collision-prone across variants and outside the author's control. A send naming a field is
+  rejected at the name with a diagnostic that says so (`overview.md` §12.76).
+- **The reason is a type whose variants present one value differently.** `data Plane` with a
+  `Cartesian x: Float y: Float` variant and a `Polar r: Float theta: Float` variant is the
+  representative case: `x` is a stored slot on one and `r · cos θ` on the other, so no field read
+  can denote it — `x` is not a field of `Polar`, and a resolver would have to reject `p x` or
+  dispatch on the variant a value is at runtime, which a static `Ω` cannot do. The operation
+  spelling is the only one that covers both representations, and it is what gives a _partial_
+  relation (`head` on a `List` whose `Nil` has no head) somewhere to state its `demands:` condition.
+  So the field read is not rejected for want of machinery; it is the special case where every
+  variant happens to store the value. `elaboration.md` §2.5 carries the worked example. A fold may
+  be named after the field it exposes — `fold x` over `Plane` is legal, because `Ω`'s key and a
+  variant's slot are different namespaces — so `p x` still reads as it did; what a field read cannot
+  do is mean the computed arm.
 
 ## Function values: no literal, no wrapper type
 

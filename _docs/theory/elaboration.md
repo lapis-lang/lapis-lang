@@ -244,6 +244,55 @@ a value). A keyword call `recv key: arg` is a method call (the fold takes an arg
 distinction is made by the fold's spec: if it has no `in` parameter, it's a getter; if it has `in`,
 it's a method.
 
+**A field is not a selector.** The rule above is stated in terms of _operations_, and a field has no
+declaration of its own — it is a slot a variant declares, so `recv field` names no selector and
+elaborates to an operation reference for a name nothing declares. Reading a field requires a
+**declared parameterless fold** that destructures the variant and returns the slot (`overview.md`
+§2.2); the selector is that fold's name, and it may be the field's own, since the two are different
+namespaces — `fold x` beside `Point2D x: Int` makes `p x` the send a reader expects. Resolution
+reports the mistake at the name, distinguishing a field of some variant ("`x` names a field of
+`Point2D`, not an operation") from an unknown name. What a field names is shared vocabulary with
+patterns — a construction's `key:` part, an arm head's binding — and neither of those positions is a
+selector either.
+
+**The representative case: one type, two representations.** The decisive example is a `Plane` whose
+variants do not store the same coordinates:
+
+```lapis
+data Plane
+    Cartesian x: Float y: Float
+    Polar r: Float theta: Float
+
+    fold x <out: Float>
+        Cartesian x y -> x
+        Polar r theta -> r * theta cos
+```
+
+On `Cartesian` the arm is a projection; on `Polar` it is `r · cos θ`, a computation. So `x` is a
+relation over the variant set rather than a slot any one variant owns — and a field read could not
+have expressed the `Polar` arm at all. The fence is a shape illustration: `Float` and `cos` are the
+prelude's deferred numeric story (`prelude.md` §5.3), and the point is the arm's _form_, a declared
+operation applied to the variant's own fields, not the arithmetic's availability.
+
+Three things follow, and they are why the rule is a rule rather than a convenience:
+
+- **`x` is a relation, not a slot.** A field is only the degenerate case where every variant happens
+  to store the value.
+- **No field read can name it.** `p x` on a `Plane` has no meaning under the field reading, because
+  `x` is not a field of `Polar` — a resolver would have to reject the send, or dispatch on the
+  variant a value happens to be at runtime, which a static `Ω` cannot express. The operation is the
+  only spelling that works for both representations.
+- **The accessor may still be called `x`.** A fold's name and a field's name are in different
+  namespaces (`Ω` keyed per carrier, `lc.md` §2.5), so `fold x` is legal and `p x` reads as it would
+  have. The declaration is the price, not the call site. The arm head is unaffected: it is a pattern
+  over the variant, so it binds `Polar`'s own field names (`Polar r theta`, never `Polar x ...`),
+  and inside `Cartesian x y -> x` the binding shadows the fold.
+
+A variant that carries no coordinate at all (say an `Origin` with no fields) has no such expression
+to write — its arm can only choose a stand-in value, and saying "undefined here" needs `demands:`,
+which is contract elaboration (`overview.md` §12.52). The operation spelling is what gives that
+condition a place to be written; a field read has none.
+
 **The elimination form is fixed by the receiver's kind.** `fold_T` is data's elimination; the codata
 dual is **observation** (`E-Obs`); a function type's elimination is **application**. The surface has
 **no** selector for application: there is no `value:` form (`overview.md` §12.27c,

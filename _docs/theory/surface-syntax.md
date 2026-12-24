@@ -356,10 +356,12 @@ Lapis uses three operation-application forms with three precedence levels:
 ```lapis
 Color Red toHex
 instance size
-nats head
+nats first
 ```
 
-Parses as: `((Color Red) toHex)` — left-to-right chain of unary sends.
+Parses as: `((Color Red) toHex)` — left-to-right chain of unary sends. Each name is a declared
+operation: `toHex` and `size` as `prelude.md` declares them, and `first` rather than the field's own
+name `head`, because a field is not a selector (`elaboration.md` §2.5).
 
 **Binary messages** (uniform precedence, left-to-right):
 
