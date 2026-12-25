@@ -10,6 +10,7 @@ import { assertEquals } from "@std/assert"
 import {
     type CaseArm,
     type DataDecl,
+    type Expr,
     type FoldDecl,
     type MapDecl,
     SurfaceParse,
@@ -391,6 +392,174 @@ Deno.test("foldDecl: an indented (column-12) arm body parses", () => {
             nil
 `))
     assertEquals(fold.arms.length, 1)
+})
+
+// ── A construction's field pairs continue onto following lines ───────────────
+
+/** A fold whose single arm body is `arm`, inside a two-field-variant carrier. */
+function armBodyOf(arm: string): Expr | undefined {
+    const decls = parse(`data Nat
+    Zero
+    Succ pred: Family
+
+data Roots
+    Roots plus: Nat minus: Nat
+
+data Coeffs
+    Coeffs a: Nat b: Nat
+
+    fold roots <out: Roots>
+${arm}
+`).declarations
+    const carrier = decls.find((d) => d.kind === "data" && d.name === "Coeffs")
+    if (carrier === undefined) throw new Error("no Coeffs declaration")
+    return foldOf(carrier as DataDecl).arms[0]?.body
+}
+
+Deno.test("continuation: pairs at the arm body's column parse", () => {
+    const body = armBodyOf(`        Coeffs a b -> Roots
+            plus: a
+            minus: b`)
+    assertEquals(body?.kind, "construction")
+    const fields = (body as unknown as { fields: { key: string }[] }).fields
+    assertEquals(fields.map((f) => f.key), ["plus", "minus"])
+})
+
+Deno.test("continuation: a pair may be the first thing on the body's line", () => {
+    // The continuation is a property of the pair list, not of the construction
+    // as a whole, so no pair is privileged — the first may sit on the body's
+    // line just as the later ones do.
+    const body = armBodyOf(`        Coeffs a b -> Roots
+            plus: a
+            minus: b`)
+    assertEquals(body?.kind, "construction")
+    const onItsOwnLine = armBodyOf(`        Coeffs a b ->
+            Roots
+            plus: a`)
+    assertEquals(onItsOwnLine?.kind, "construction")
+})
+
+Deno.test("continuation: the form has one derivation", () => {
+    // The continuation alternative sits beside `hws1` inside a repetition, and
+    // the run of spaces before the newline is the other place a count can split,
+    // so a trailing space or a trailing comment on the arm's line must not
+    // multiply the forest either.
+    const at = (trailing: string) =>
+        new SurfaceParse().parseToTree(`data Nat
+    Zero
+    Succ pred: Family
+
+data Roots
+    Roots plus: Nat minus: Nat
+
+data Coeffs
+    Coeffs a: Nat b: Nat
+
+    fold roots <out: Roots>
+        Coeffs a b -> Roots${trailing}
+            plus: a
+            minus: b
+`).forest.size
+    assertEquals(at(""), 1)
+    assertEquals(at(" "), 1)
+    assertEquals(at("   "), 1)
+    assertEquals(at(" /* note */"), 1)
+})
+
+Deno.test("continuation: the column is exact, not merely deeper", () => {
+    const at = (column: number) =>
+        parses(`data Nat
+    Zero
+    Succ pred: Family
+
+data Roots
+    Roots plus: Nat minus: Nat
+
+data Coeffs
+    Coeffs a: Nat b: Nat
+
+    fold roots <out: Roots>
+        Coeffs a b -> Roots
+${" ".repeat(column)}plus: a
+${" ".repeat(column)}minus: b
+`)
+    assertEquals(at(12), true)
+    assertEquals(at(8), false)
+    assertEquals(at(16), false)
+})
+
+Deno.test("continuation: the column is the body's, so 8 and 16 reject", () => {
+    // The continuation column is exact — the body's own — so a pair deeper than
+    // it is not a continuation either.
+    assertEquals(
+        parses(`data Nat
+    Zero
+    Succ pred: Family
+
+data Roots
+    Roots plus: Nat minus: Nat
+
+data Coeffs
+    Coeffs a: Nat b: Nat
+
+    fold roots <out: Roots>
+        Coeffs a b ->
+            Roots
+                plus: a
+                minus: b
+`),
+        false,
+    )
+})
+
+Deno.test("continuation: a keyword part's value stays inline", () => {
+    // A keyword part is a send, not a construction: `x a: B b: C` is one call,
+    // and its value may not continue onto the next line.
+    assertEquals(
+        parses(`data Stack
+    Empty
+    fold f <out: Any>
+        Empty -> x a: Empty
+            b: Empty
+`),
+        false,
+    )
+})
+
+Deno.test("continuation: a map transform body may continue", () => {
+    const map = dataOf(`data Box
+    Wrap x: Any y: Any
+    map m
+        x v -> Wrap
+            x: v
+            y: v
+`).items.find((i) => i.kind === "mapDecl")
+    assertEquals(map?.kind, "mapDecl")
+})
+
+Deno.test("continuation: the quadratic formula's two-root construction parses", () => {
+    // The corpus's flagship case, reduced to declarations it can resolve past:
+    // the real file's `Number`/`sqrt` are undeclared, so the shapes are carried
+    // here and the emitted body is asserted structurally.
+    const decls = parse(`data QuadraticRoots
+    Roots plus: Any minus: Any
+
+data Coeffs
+    Coeffs a: Any b: Any c: Any
+
+    fold roots <aux: #discriminant, out: QuadraticRoots>
+        Coeffs a b c -> Roots
+            plus: (b negate)
+            minus: (c negate)
+`).declarations
+    const carrier = decls.find((d) => d.kind === "data" && d.name === "Coeffs")
+    if (carrier === undefined) throw new Error("no Coeffs declaration")
+    const body = foldOf(carrier as DataDecl).arms[0]?.body as unknown as {
+        kind: string
+        fields: { key: string }[]
+    }
+    assertEquals(body.kind, "construction")
+    assertEquals(body.fields.map((f) => f.key), ["plus", "minus"])
 })
 
 Deno.test("foldDecl: a contract clause parses with its bindings and body", () => {

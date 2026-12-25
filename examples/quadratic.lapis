@@ -15,11 +15,10 @@
  * See `_docs/theory/surface-grammar.md` §4.1 and `_docs/design-decisions.md`
  * §"Program shape and name introduction".
  *
- * Status: parses as of the `data` production, but does not yet run. `Number`,
- * `sqrt` and the arithmetic operators have no declarations yet (#93, #119), and
- * the operation pipeline cannot install a fold whose body calls another fold
- * (overview §12.48–§12.49). This file is the spelling the implementation is
- * aimed at.
+ * Status: the declarations parse, but the file does not yet run. `Number`,
+ * `sqrt` and the arithmetic operators have no declarations yet (#93, #119), so
+ * resolution reports them as unknown. This file is the spelling the
+ * implementation is aimed at.
  */
 
 /* Both roots together, so one traversal of the coefficients yields both. */
@@ -69,11 +68,13 @@ data Quadratic
 /*
  * Usage — documentation fragments, not source. A program's top level is
  * declarations only; there is no definition form (#91 / overview §12.6), so the
- * values below are named at the call site rather than bound.
+ * values below are named at the call site rather than bound. They are kept
+ * inside this comment because a top-level expression cannot be written, and an
+ * expression outside it would make the file unparseable rather than show a use.
+ *
+ *     Quadratic Coeffs a: 1 b: -3 c: 2
+ *         then: discriminant 1, hasRealRoots true, roots (plus: 2, minus: 1)
+ *
+ *     Quadratic Coeffs a: 1 b: 0 c: 1
+ *         then: discriminant -4, hasRealRoots false, roots <contract violation>
  */
-
-Quadratic Coeffs a: 1 b: -3 c: 2
-        /* then: discriminant 1, hasRealRoots true, roots (plus: 2, minus: 1) */
-
-Quadratic Coeffs a: 1 b: 0 c: 1
-        /* then: discriminant -4, hasRealRoots false, roots <contract violation> */

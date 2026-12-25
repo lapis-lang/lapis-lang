@@ -264,6 +264,11 @@ The core's construction is positional, `Cᵢ(t₁, …, tₙ)`, so **elaboration
 declaration order**, resolving each name to its slot (`elaboration.md` §2.7). That mapping is what
 elaboration is for: the surface is order-insensitive, the core is positional.
 
+A construction's pairs are the one form that may continue onto further lines (§4): a pair may sit on
+the line that writes the variant name, and any later pair may start on the next line at the arm
+body's column (12). No pair is privileged — the continuation is a property of the _pair list_, not
+of one leading pair.
+
 An undeclared field, a duplicated field, and an omitted field are all rejected — each leaves a slot
 unbound or a value with no slot.
 
@@ -388,6 +393,11 @@ The declaration/body/case-arm/body nesting is:
 | Body of a declaration           | 4      | `Red Green Blue`   |
 | Case arms / contracts in a fold | 8      | `Red -> "#FF0000"` |
 | Multi-line case arm body        | 12     | `expr`             |
+| A construction's later pairs    | 12     | `key: expr`        |
+
+The last row is not a fourth tier: a construction continuing onto further lines uses the column of
+the body it sits in. It appears in the table because it is the one place a line may continue, so it
+is the one place a reader needs to know the column.
 
 The implementation uses **P4P-style column-parameterised productions** (see
 `src/surface/layout.ts`): no pre-pass, no token rewriting. Every block-introducing production takes
@@ -405,7 +415,27 @@ A newline separates body lines. Blank lines and comments are consumed between th
 ### Inline vs. indented bodies
 
 A case arm's body may be inline (same line, after `->`) or indented (next line, deeper). The parser
-tries the indented form first (longer match), then falls back to inline.
+tries the indented form first (longer match), then falls back to inline. A `<aux: …>` clause body
+and a `map` transform's body take the same two forms.
+
+**A construction's field pairs are the one form that may span lines.** Each pair may start on the
+line that writes the variant name or on a following line, indented to the column of the body the
+construction sits in — 12 for an arm body, a `map` transform body, or a clause body alike. The
+column is exact, not merely deeper, so a pair at any other depth does not parse:
+
+```lapis
+fold roots <aux: #discriminant, out: QuadraticRoots>
+    Coeffs a b c -> Roots
+        plus: (((b negate) + ((aux discriminant) sqrt)) / (2 * a))
+        minus: (((b negate) - ((aux discriminant) sqrt)) / (2 * a))
+```
+
+That column is what L1 already means by "continuation lines are indented further": the pairs sit
+where the body does. The rule is one sentence — every pair may begin a line at the body's column, so
+the variant name and the first pair need not share a line. One restriction does follow, and it is
+about a different production: a _keyword part_'s value does not continue. `x a: Empty` is a send,
+not a construction, so `b: Empty` on the next line is a parse error — only a construction's pairs
+continue.
 
 > **Decided (overview §12.6).** An arm body is a single expression. There is no arm-level binding
 > form — no `let … in`, no `name ::= expr` header, no initialised-slot block. An intermediate needed

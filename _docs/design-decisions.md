@@ -382,6 +382,26 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   keyword (freezes descriptions into source — wrong channel for the Language-System roadmap;
   image-time association is the metaprogramming lane's mechanism, `language-design.md` §5 Stage 7).
 
+## Layout
+
+- **A construction's field pairs are the one form that may span lines, and they continue at the arm
+  body's column (12).** L1 already says a block's contents sit one unit past the line that
+  introduces them and that "continuation lines are indented further"; the missing piece was _which_
+  production continues. It is the pair list: every pair may begin a line at column 12, so the
+  variant name and the first pair need not share a line. That is not a fourth column tier — it is
+  the column of the body the construction sits in, which is why a `map` transform's body
+  (`fieldTransformProd`) and a `<aux: …>` clause body get the same continuation for free. Two
+  consequences are load-bearing. A keyword part's value does not continue — `x a: Empty` is a send,
+  not a construction, so `b: Empty` below it is a parse error. And the column is exact rather than
+  "any deeper", so a pair sits where the body does and nowhere else. Rejected alternatives: a
+  _distinct_ fixed column (the body's column already exists as `ARM_BODY_COLUMN`, so a second
+  constant would be one number meaning one thing at two sites), and parentheses-only (the
+  parenthesized form takes a single `expr`, so it would need widening too, and it buys no clarity
+  over the column rule). The separator carries no space production of its own: `lineEnd` already
+  consumes the run before the newline, and two adjacent space productions let one run split between
+  them — the multiplication `overview.md` §12.88 fixed for line ends. `surface-grammar.md` §4,
+  `overview.md` §12.89.
+
 ## Program shape and name introduction
 
 - **A program's top level is declarations only.** `program ::= declaration*` — no expression
