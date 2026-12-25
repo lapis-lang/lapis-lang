@@ -753,11 +753,18 @@ never has negative size" holds of the type, not of one operation — so it is de
 declaration's own level and checked around every operation, rather than being restated on each
 (`elaboration.md` §5.4). A clause belongs to an operation; an invariant belongs to the type.
 
-A clause's head is a list of names the machinery supplies, and it **may be empty**: a predicate that
-needs none of them writes `demands -> expr`. The body is an expression, inline after the arrow or
-indented on the next line one column deeper than the clause (like a multi-line case arm). Clauses
-are declarative rather than a case of the fold, so they may not be interleaved with the arms and
-they apply to the operation as a whole — the blank line is what makes that visible.
+A clause's head is the **argument list its body is applied to**, so it binds one name per argument
+the machinery passes, in order — `self` for a `demands`, `self old result` for an `ensures`,
+`self err retry` for a `rescue`, with the operation's `in:` argument last where it declares one.
+Nothing is ambient: the head is the body's whole scope, so `self` is readable because the head wrote
+it, and an empty head makes no name readable. `_` discards a slot the body does not use. Writing a
+different name, or the wrong number, is reported rather than reinterpreted (`surface-grammar.md`
+§4.5).
+
+The body is an expression, inline after the arrow or indented on the next line one column deeper
+than the clause (like a multi-line case arm). Clauses are declarative rather than a case of the
+fold, so they may not be interleaved with the arms and they apply to the operation as a whole — the
+blank line is what makes that visible.
 
 Their order is fixed: `demands`, `rescue`, `ensures`, which is the order the machinery runs them in
 (`elaboration.md` §5.5). A kind may repeat, and repeats of one kind sit together: a second `demands`
@@ -835,7 +842,7 @@ line. A clause describes the map, not one transform, so it may not sit between t
 
 ```lapis
 map bump <out: Nat, in: Nat>
-    demands self -> in notZero
+    demands self in -> in notZero
 
     pred p -> p add: in
 ```

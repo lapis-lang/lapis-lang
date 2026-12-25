@@ -563,10 +563,10 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             // The head is optional as a whole and sits INSIDE the whitespace
             // that precedes it: a `hws` outside the `or` would sit beside the
             // arrow's own leading `hws`, so one run of spaces would split
-            // between them n+1 ways. `identRun`'s separator is `hws1`, so the
+            // between them n+1 ways. `clauseSlots`'s separator is `hws1`, so the
             // repetition itself segments one way only.
             or(
-                seq(hws1, this.identRun()).map(([, names]) => names as string[]),
+                seq(hws1, this.clauseSlots()).map(([, names]) => names as string[]),
                 epsilon<string[]>([]),
             ),
             hws,
@@ -585,17 +585,24 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * A clause's parameter list. Keywords are admitted — the machinery supplies
-     * `self`, `old`, `result`, `err`, `args`, `retry`, all of which are keywords.
+     * A clause's parameter list. Keywords are admitted because a clause head
+     * names the machinery's own arguments — `self`, `old`, `result`, `err`,
+     * `retry` — which are keywords everywhere else.
+     *
+     * `_` is a slot like any other: it discards the argument in that position,
+     * exactly as an arm head's `_` discards a field. A clause head is a pattern
+     * over the argument list it is checked against (`surface-grammar.md` §4.5),
+     * so it admits the same discard token `bindings()` does.
      *
      * The separator is `hws1`, not `hws`: an empty-matching separator inside a
      * repetition makes the segmentation ambiguous (n names, hundreds of
      * derivations, one list).
      */
-    private identRun(): Parser<string[]> {
+    private clauseSlots(): Parser<string[]> {
+        const slot = or(this.bindingName(), underscore)
         return seq(
-            this.bindingName(),
-            seq(hws1, this.bindingName()).map(([, n]) => n as string).many(),
+            slot,
+            seq(hws1, slot).map(([, n]) => n as string).many(),
         )
             .map(([first, rest]) => [first as string, ...(rest as string[])])
     }

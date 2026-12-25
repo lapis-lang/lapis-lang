@@ -1053,22 +1053,21 @@ array has n+1 elements (the last is the fold of the base case).
 ## 5. Contract Elaboration
 
 A clause belongs to the **operation**, not to one case of it, so everything in this section applies
-to a `fold` and a `map` alike: both are operations, both declare the same four clause kinds, and
+to a `fold` and a `map` alike: both are operations, both declare the same three clause kinds, and
 both write them as one block ahead of their arms or transforms.
+
+**Two names, one argument.** The operation's `in:` argument is spelled `in` in a surface clause head
+and `val` in the elaborated form below, so that the core-level term does not reuse a keyword. It is
+the same argument in both places, and it is the last one the machinery passes (`surface-grammar.md`
+§4.5).
 
 **A clause body's scope.** A clause is not inside an arm: it is checked where the declaration is, so
 the names visible to its body are
 
-- the names the head wrote, which are in scope as declared bindings — `demands: guard | …` may read
-  `guard`, and a head that writes none adds none. What the machinery _supplies_ is decided by the
-  clause kind, not by the head: `self` is bound in every clause body (§5.1's `demands_check(self)`
-  applies the body to the current instance), while `old`/`result`/`err`/`args`/`retry` are supplied
-  only by the kinds §5.2–§5.3 say supply them. So a head naming nothing with a body reading `self`
-  is legal, and a name the head lists is the author's own binding rather than a read of a machinery
-  slot. Which subset each kind may name, and whether the head's arity is checked, is a separate
-  question; the closed set per kind belongs to `surface-grammar.md` §5.1;
-- `in`, when the declaring operation has an `in:` parameter — reading it from a declaration with no
-  `in:` is an error, not a reference to nothing;
+- the head's names, which bind the arguments the machinery passes — the head **is** the argument
+  list, so it writes every argument the body may read and nothing is ambient (`surface-grammar.md`
+  §4.5). `self` is the receiver, so a clause that reads it names it in position 1; a head that omits
+  `in` cannot read the operation's extra argument even when the declaration has one;
 - the declaring type's variants, so a construction in a clause body resolves like any other
   construction;
 - every operation reachable **through a receiver** — `self size` — and no bare operation reference,
@@ -1085,7 +1084,7 @@ conjunction, not a choice among them.
 
 **`rescue` is one handler, not a repeatable claim.** `demands` and `ensures` state a claim, and
 conjoining composes several clauses of one. A rescue is a _handler_: §5.3 elaborates it as the
-`Error` branch of one `case`, a single term `rescue_handler(self, err, args, retry_fn)` applied to
+`Error` branch of one `case`, a single term `rescue_handler(self, err, val, retry_fn)` applied to
 the failure. That elaboration has no place for a second handler — two would be two terms for one
 branch with no rule selecting between them, so a conjunction has nothing to mean and one would be
 discarded silently. Recovery alternatives are expressed _inside_ one handler: §5.3's `retry_fn`
@@ -1157,15 +1156,16 @@ append = fold_Stack e {
 ```
 
 `snapshot(self)` captures the pre-call state. `ensures_check` is the elaborated clause body applied
-to `(old, result)` with `self` bound. EnsuresError _is_ caught by rescue.
+to `(old, result, val)` with `self` bound, where `val` is the operation's `in:` argument when it
+declares one. EnsuresError _is_ caught by rescue.
 
 ### 5.3 Rescue (Structured Recovery)
 
 **Surface:**
 
 ```lapis
-fold pop <out: List>
-    rescue self err args retry -> retry value: 0
+fold pop <in: Any, out: List>
+    rescue self err in retry -> retry value: 0
 
     ...
 ```
@@ -1178,13 +1178,15 @@ pop = fold_Stack e {
         let attempt = try handler_body in
         case attempt of
             Ok(result) → result
-            Error(err) → rescue_handler(self, err, args, retry_fn)
+            Error(err) → rescue_handler(self, err, val, retry_fn)
 }
 ```
 
 Where `retry_fn` is a closure that re-invokes the body with new arguments:
 `retry(newArgs) = pop_with_new_args(self, newArgs)`. A retry counter (max 100) prevents infinite
-retry loops.
+retry loops. A rescue's head keeps `retry` last because it is not an argument the machinery passes
+but the closure the handler returns, so the operation's `in:` argument takes the slot before it
+(`surface-grammar.md` §4.5).
 
 The `try`/`catch` elaborates to `Result`-typed core terms: the body returns `Ok(result)` on success
 or `Error(err)` on failure. The core remains effect-free.
@@ -1227,16 +1229,16 @@ The full elaborated form of a contracted operation, in evaluation order:
 
 ```
 1. invariant_pre = invariant_check(self)        — if false: InvariantError
-2. demands_check = demands(self, args)           — if false: DemandsError (caller's fault)
+2. demands_check = demands(self, val)              — if false: DemandsError (caller's fault)
 3. old = snapshot(self)
-4. body_result = try handler_body(self, args)
+4. body_result = try handler_body(self, val)
 5. case body_result of
      Ok(result):
-       6a. ensures_check = ensures(self, old, result, args)  — if false: EnsuresError
+       6a. ensures_check = ensures(self, old, result, val)  — if false: EnsuresError
        6b. invariant_post = invariant_check(result)          — if false: InvariantError
        7. return result
      Error(err):
-       6'. rescue_result = rescue(self, err, args, retry)
+       6'. rescue_result = rescue(self, err, val, retry)
        case rescue_result of
          Ok(recovered):
            6'b. invariant_post = invariant_check(recovered)  — if false: InvariantError

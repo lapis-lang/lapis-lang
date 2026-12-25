@@ -427,8 +427,22 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   are references the language defines, so no binding site may take either name
   (`reserved-binding-name`) — the same rule `RESERVED_DECLARATION_NAMES` applies to declarations
   (`overview.md` §12.16), read from the other side. A `map` transform's parameter is author-chosen
-  and may take no machinery name at all; a clause head keeps `self`/`old` because the machinery
-  supplies them (`surface-grammar.md` §4.2).
+  and may take no machinery name at all; a clause head names those same words for a different reason
+  — it is a positional parameter list, so `self` in slot 1 names the argument the machinery passes
+  there rather than borrowing a name from somewhere else (`surface-grammar.md` §4.5).
+- **A clause head is a parameter list, and nothing in a clause is ambient.** A clause's body is
+  applied to the arguments its kind is declared with (`elaboration.md` §5.1–§5.3), so the head is
+  that argument list: one name per argument, in order, with the operation's `in:` last where it
+  declares one and `rescue`'s `retry` after it because a retry is the closure the handler returns
+  rather than an argument it is passed. Three consequences follow, and each exists because the
+  alternative made a head decorative. **The count is exact** — a head one short leaves a slot
+  unnamed and one over names an argument nothing passes. **Each name is checked against its own
+  position** — a name in the wrong slot reads a different argument than the author meant, which is
+  the same defect #143 closed for an arm head, so a transposition is two errors rather than a
+  rename. **Nothing is supplied invisibly** — `self` is readable because the head wrote it, and
+  declaring `in:` does not put `in` in a clause body, which is what makes the head the single place
+  a reader sees what the body may use. `_` discards a slot exactly as an arm head's `_` discards a
+  field.
 - **There is no arm-level binding form.** No `let … in`, no `name ::= expr` header, no
   initialised-slot block, and no default-valued block parameter used as a binder. Each candidate was
   rejected on its own terms:

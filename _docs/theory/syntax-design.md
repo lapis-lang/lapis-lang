@@ -443,14 +443,14 @@ data Stack
     fold pop <out: List>
         demands self -> self size > 0
         ensures self old result -> result size = 2
-        rescue self err args retry -> retry value: 0
+        rescue self err retry -> retry value: 0
 
         Empty -> (Error signal: "Cannot pop empty stack")
         Push value rest -> value , old rest
 
     fold append <in: Any, out: Family>
-        demands self -> in notNil
-        ensures self old result -> result size = old size + 1
+        demands self in -> in notNil
+        ensures self old result in -> result size = old size + 1
 
         Empty in -> Family Push value: in rest: Family Empty
         Push value rest in -> Family Push value: value rest: (rest append: in)

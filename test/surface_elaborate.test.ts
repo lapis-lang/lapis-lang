@@ -703,15 +703,17 @@ Deno.test("resolve: a duplicate arm is rejected even when both bodies are identi
 })
 
 Deno.test("resolve: a clause head cannot bind one name twice", () => {
+    // A clause head is a parameter list, so a repeated name is also a name the
+    // wrong slot holds: the two rules describe one mistake from two directions.
     assertEquals(
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands p p -> Zero
+        demands self self -> Zero
 
         Zero -> Zero
 `),
-        ["duplicate-binding"],
+        ["clause-arity", "duplicate-binding"],
     )
 })
 
@@ -1268,7 +1270,7 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
 
         Zero -> Zero
 `),
-        ["reserved-binding-name"],
+        ["clause-name", "reserved-binding-name"],
     )
     assertEquals(
         reasonsOf(`data M
@@ -1280,21 +1282,226 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
     )
 })
 
-Deno.test("resolve: a clause head may still bind the machinery's own names", () => {
-    // `demands` legitimately names `self` and `old` — the machinery supplies
-    // them, so the head is *reading* what it was given, not choosing a name.
-    // Pinning the closed per-clause set is a separate question
-    // (`surface-grammar.md` §4.2), not this rule's.
+Deno.test("resolve: clause heads are positional parameter lists", () => {
+    // A clause head writes exactly the arguments its kind is applied to, in the
+    // order the machinery passes them (`elaboration.md` §5.1–§5.3). The head
+    // IS the body's scope, so nothing is ambient: `self` is readable here
+    // because the head names it, not because the machinery supplies it.
+    for (
+        const clause of [
+            "demands self -> self",
+            "ensures self old result -> result",
+            "rescue self err retry -> retry",
+        ]
+    ) {
+        assertEquals(
+            reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ${clause}
+
+        Zero -> Zero
+`),
+            [],
+            `expected no error for: ${clause}`,
+        )
+    }
+})
+
+Deno.test("resolve: a clause head binds its kind's argument count exactly", () => {
+    // Too few leaves a slot unnamed; too many names an argument the machinery
+    // does not pass. Both are the same mistake — the head is the argument list,
+    // so it has one length — and the message says which one it should be.
+    //
+    // Every fixture here keeps its NAMES correct, so the count is the only thing
+    // wrong with it. A wrong length suppresses the position check — there is no
+    // reliable position to compare — so a fixture that also misplaced a name
+    // would still report the count, and asserting only the count would pass on a
+    // check that never counted.
+    const cases: readonly [string, string][] = [
+        ["demands", "demands -> Zero"],
+        ["demands", "demands self extra -> Zero"],
+        ["ensures", "ensures self old -> Zero"],
+        ["ensures", "ensures self old result extra -> Zero"],
+        ["rescue", "rescue self err -> Zero"],
+        ["rescue", "rescue self err retry extra -> Zero"],
+    ]
+    for (const [kind, clause] of cases) {
+        assertEquals(
+            reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ${clause}
+
+        Zero -> Zero
+`),
+            ["clause-arity"],
+            `expected clause-arity for the \`${kind}\` head: ${clause}`,
+        )
+    }
+})
+
+Deno.test("resolve: a clause head binds each argument by the name it is given", () => {
+    // A name in the wrong position reads a different argument than the author
+    // meant — `ensures self result old` would report the result where the
+    // pre-call snapshot belongs. Nothing is renaming, so the written name must
+    // be the slot's own.
+    const cases: readonly [string, string[]][] = [
+        // Swapping a pair misplaces both names, so both positions are reported.
+        ["ensures self result old -> Zero", ["clause-name", "clause-name"]],
+        ["demands err -> Zero", ["clause-name"]],
+        ["ensures self old retry -> Zero", ["clause-name"]],
+        ["rescue self err result -> Zero", ["clause-name"]],
+    ]
+    for (const [clause, expected] of cases) {
+        assertEquals(
+            reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ${clause}
+
+        Zero -> Zero
+`),
+            expected,
+            `unexpected reasons for: ${clause}`,
+        )
+    }
+    // The retired `args` is a count error, not a name error: dropping it leaves
+    // a head one short, and adding it leaves one over.
     assertEquals(
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands self old -> Zero
+        rescue self err args retry -> Zero
+
+        Zero -> Zero
+`),
+        ["clause-arity"],
+    )
+})
+
+Deno.test("resolve: `in` is the last slot, and only when the fold declares one", () => {
+    // The extra argument is the operation's own, so it comes after the names
+    // the machinery always passes (`elaboration.md` §5.2 applies an `ensures`
+    // body to `(self, old, result, val)`). A fold that declares no `in:` has no
+    // slot for it, which is the difference between the two halves here.
+    const source = (spec: string, clause: string) =>
+        `data Nat
+    Zero
+    fold f <${spec}>
+        ${clause}
+
+        Zero -> Zero
+`
+    assertEquals(reasonsOf(source("in: Nat, out: Nat", "ensures self old result in -> in")), [])
+    assertEquals(reasonsOf(source("out: Nat", "ensures self old result in -> in")), [
+        "clause-arity",
+    ])
+    // Declaring `in:` does not supply it: the head must still write it, so a
+    // body reading it is reported twice — the head is a slot short and the read
+    // names nothing.
+    assertEquals(
+        reasonsOf(source("in: Nat, out: Nat", "ensures self old result -> in")),
+        ["clause-arity", "unknown-operation"],
+    )
+    // `retry` stays last in a rescue, so the extra argument sits before it.
+    assertEquals(reasonsOf(source("in: Nat, out: Nat", "rescue self err in retry -> retry")), [])
+    assertEquals(
+        reasonsOf(source("in: Nat, out: Nat", "rescue self err retry in -> in")),
+        ["clause-name", "clause-name"],
+    )
+})
+
+Deno.test("resolve: a clause head's `_` discards a slot", () => {
+    // The same discard an arm head has: a slot the body does not read is
+    // written `_` rather than named, and it introduces no binding.
+    for (
+        const clause of [
+            "demands _ -> Zero",
+            "ensures _ _ _ -> Zero",
+            "ensures self _ result -> Zero",
+            "rescue _ err _ -> Zero",
+        ]
+    ) {
+        assertEquals(
+            reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ${clause}
+
+        Zero -> Zero
+`),
+            [],
+            `expected no error for: ${clause}`,
+        )
+    }
+    // A discard is not a name, so a body cannot read it. `_` is a token, not an
+    // identifier, so `-> _` is not even a body: the discard spells a slot, never
+    // a value.
+    for (
+        const body of [
+            "demands _ -> _",
+            "demands self -> _",
+        ]
+    ) {
+        assertEquals(
+            new SurfaceParse().parseToTree(`data Nat
+    Zero
+    fold f <out: Nat>
+        ${body}
+
+        Zero -> Zero
+`).forest.size,
+            0,
+            `expected no derivation for: ${body}`,
+        )
+    }
+})
+
+Deno.test("resolve: nothing is ambient in a clause body", () => {
+    // The head is the scope. `self` and `in` are readable only where a head
+    // writes them, so an empty head cannot read either — the EIBTI rule that
+    // replaced their being supplied invisibly.
+    for (const body of ["self", "in"]) {
+        assertEquals(
+            reasonsOf(`data Nat
+    Zero
+    fold f <in: Nat, out: Nat>
+        demands -> ${body}
+
+        Zero -> Zero
+`),
+            ["clause-arity", "unknown-operation"],
+            `expected \`${body}\` to name nothing with an empty head`,
+        )
+    }
+    // The control: naming it in the head makes it readable.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ensures self old result -> self
 
         Zero -> Zero
 `),
         [],
     )
+})
+
+Deno.test("resolve: a clause-name error names the position, the slot, and the written name", () => {
+    const program = new SurfaceParse().parseProgram(`data Nat
+    Zero
+    fold f <out: Nat>
+        ensures self result old -> Zero
+
+        Zero -> Zero
+`)!
+    const errors = resolveProgram(program).errors.filter((e) => e.reason === "clause-name")
+    assertEquals(errors.length, 2)
+    const message = errors[0]?.message ?? ""
+    assert(message.includes("position 2"), message)
+    assert(message.includes(`"result"`), message)
+    assert(message.includes(`"old"`), message)
 })
 
 Deno.test("resolve: distinct binding sites stay silent", () => {
@@ -1314,7 +1521,7 @@ Deno.test("resolve: distinct binding sites stay silent", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands self old -> Zero
+        demands self -> Zero
 
         Zero -> Zero
 `),
@@ -1799,7 +2006,7 @@ Deno.test("resolve: a contract clause's body is walked", () => {
         reasonsOf(`data P
     P1
     fold f
-        demands guard -> Ghost
+        demands self -> Ghost
 
         P1 -> P1
 `),
@@ -2035,7 +2242,7 @@ Deno.test("elaborate: the clause's body is not type-checked as a predicate", () 
 const CLAUSED_MAP = `data Bump
     Bump value: Any
     map bump <out: Bump, in: Any>
-        demands self -> self
+        demands self in -> self
 
         value v -> v
 `
@@ -2981,8 +3188,8 @@ Deno.test("resolve: `rescue` is one handler, so a second is unreachable", () => 
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        rescue self err args retry -> retry
-        rescue self err args retry -> retry
+        rescue self err retry -> retry
+        rescue self err retry -> retry
 
         Zero -> Zero
 `),
@@ -2997,7 +3204,7 @@ Deno.test("resolve: a single `rescue` is unaffected", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        rescue self err args retry -> retry
+        rescue self err retry -> retry
 
         Zero -> Zero
 `),
@@ -3010,8 +3217,8 @@ Deno.test("resolve: a map's `rescue` is one handler too", () => {
         reasonsOf(`data P
     P1 x: Any
     map m <out: P>
-        rescue self err args retry -> retry
-        rescue self err args retry -> retry
+        rescue self err retry -> retry
+        rescue self err retry -> retry
 
         x v -> v
 `),
@@ -3076,7 +3283,7 @@ Deno.test("resolve: the firing order is accepted", () => {
     Zero
     fold f <out: Nat>
         demands self -> Zero
-        rescue self err args retry -> retry
+        rescue self err retry -> retry
         ensures self old result -> result
 
         Zero -> Zero
@@ -3113,14 +3320,15 @@ ${clauses}
 })
 
 Deno.test("grammar: the three operation clauses still parse", () => {
-    // The control: removing `invariant` leaves exactly `demands`, `rescue`,
-    // `ensures`, and a clause head may bind a name that spells the fourth.
+    // The control: removing `invariant` leaves exactly `demands`, `rescue` and
+    // `ensures`, all three written in the run order and each head spelling its
+    // own slots.
     assertEquals(
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands invariant -> Zero
-        rescue self err args retry -> retry
+        demands self -> Zero
+        rescue self err retry -> retry
         ensures self old result -> result
 
         Zero -> Zero
