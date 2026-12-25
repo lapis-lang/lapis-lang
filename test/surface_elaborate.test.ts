@@ -138,7 +138,7 @@ Deno.test("elaborate: the fold's definition is core concrete syntax", () => {
     // commas; a zero-field variant is a nullary construction.
     assertEquals(
         operations[0]?.definition,
-        "\\e:Stack. fold [Stack] e { Empty() -> Empty(), Push(value rest) -> rest }",
+        "\\e:Stack. fold [Stack] e { Empty() -> #Stack Empty(), Push(value rest) -> rest }",
     )
 })
 
@@ -787,7 +787,7 @@ data List
     assertEquals(op.resultType.toString(), "List")
     assertEquals(
         op.definition,
-        "\\e:List. fold [List] e { Nil() -> #List Nil(), Cons(head rest) -> #List Cons(Succ(head), rest) }",
+        "\\e:List. fold [List] e { Nil() -> #List Nil(), Cons(head rest) -> #List Cons(#Nat Succ(head), rest) }",
     )
 })
 
@@ -841,7 +841,7 @@ data IntList
     assertEquals(operations[0]?.resultType.toString(), "StrList")
     assertEquals(
         operations[0]?.definition,
-        "\\e:IntList. fold [IntList] e { Nil() -> #StrList Nil(), Cons(head rest) -> #StrList Cons(Succ(head), rest) }",
+        "\\e:IntList. fold [IntList] e { Nil() -> #StrList Nil(), Cons(head rest) -> #StrList Cons(#Nat Succ(head), rest) }",
     )
     const forest = [
         ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry).parseWith(
@@ -871,7 +871,7 @@ data Shape
     assertEquals(operations.length, 1)
     assertEquals(
         operations[0]?.definition,
-        "\\e:Shape. fold [Shape] e { Dot() -> #Shape Dot(), Line(x) -> #Shape Line(Succ(x)), Label(y) -> #Shape Label(y) }",
+        "\\e:Shape. fold [Shape] e { Dot() -> #Shape Dot(), Line(x) -> #Shape Line(#Nat Succ(x)), Label(y) -> #Shape Label(y) }",
     )
 })
 
@@ -900,6 +900,159 @@ data Tree
     assert(
         (result.errors[0]?.message ?? "").includes("List"),
         `expected the declared result named: ${result.errors[0]?.message}`,
+    )
+})
+
+// ── A map's `out:` is a data type, and the result variant orders the rebuild ─
+//
+// A map copies structure onto its `out:` type, so that type has to answer each of
+// the declaring type's variants with the same fields. Three premises follow, and
+// each decides a failure the definition's own type check cannot see.
+
+/** Elaborate a program and return its single operation's error, if any. */
+function mapVerdict(source: string): { readonly ok: boolean; readonly message: string } {
+    const program = new SurfaceParse().parseProgram(source)
+    if (program === undefined) throw new Error(`did not parse:\n${source}`)
+    const result = elaborateProgram(program)
+    return { ok: result.ok, message: result.errors.map((e) => e.message).join(" | ") }
+}
+
+Deno.test("elaborate: a map whose out: is not a data type is rejected", () => {
+    // `Any`/`Nothing`/`Family` have no variants to rebuild. Substituting the
+    // declaring type for one of them would emit a term of a type the declaration
+    // never named — and `List <: Any` lets `Ω` accept it, so nothing downstream
+    // would notice.
+    for (const out of ["Any", "Nothing", "Family"]) {
+        const verdict = mapVerdict(`data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat rest: Family
+    map bump <out: ${out}>
+        head h -> Succ pred: h
+`)
+        assertEquals(verdict.ok, false, `out: ${out} must be rejected`)
+        assert(
+            verdict.message.includes("is not a data type"),
+            `out: ${out} names the premise: ${verdict.message}`,
+        )
+    }
+})
+
+Deno.test("elaborate: a map's result variant orders its arguments, not the source's", () => {
+    // The two types declare the same fields in opposite orders. Naming the result
+    // carrier while taking the order from the source variant would fill the
+    // result's slots with the source's ordering — a transposition, silent whenever
+    // the swapped fields share a type.
+    const { operations } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data Bool
+    True
+    False
+
+data Src
+    Pair a: Nat b: Bool
+    map swap <out: Dst>
+        a v -> v
+
+data Dst
+    Pair b: Bool a: Nat
+`)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:Src. fold [Src] e { Pair(a b) -> #Dst Pair(b, a) }",
+    )
+})
+
+Deno.test("elaborate: a map's rebuild keeps the value in the result variant's slots", () => {
+    // The value-level half: `a = Zero`, `b = True` must stay with their names
+    // after the rebuild, whichever order `Dst` declares them in.
+    const { registry, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data Bool
+    True
+    False
+
+data Src
+    Pair a: Nat b: Bool
+    map swap <out: Dst>
+        a v -> v
+
+data Dst
+    Pair b: Bool a: Nat
+`)
+    const forest = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith("#swap(#Src Pair(Zero(), True()))", new ValueEnv()),
+    ]
+    assertEquals(forest.length, 1)
+    const value = forest[0]
+    assert(value instanceof VariantVal, "not a variant")
+    assertEquals(value.dataType.name, "Dst")
+    assertEquals(natMagnitude(value.fields.get("a")), 0, "a")
+    assertEquals(value.fields.get("b")?.renderSource(), "True()", "b")
+})
+
+Deno.test("elaborate: a map whose result variant has other fields is rejected", () => {
+    // Same variant count, different field set — a shape change no field transform
+    // can state, so it belongs to a `fold`.
+    const verdict = mapVerdict(`data Nat
+    Zero
+    Succ pred: Family
+
+data Src
+    Pair a: Nat b: Nat
+    map mk <out: Dst>
+        a v -> v
+
+data Dst
+    Pair x: Nat y: Nat
+`)
+    assertEquals(verdict.ok, false)
+    assert(
+        verdict.message.includes("differ"),
+        `expected the field mismatch named: ${verdict.message}`,
+    )
+})
+
+Deno.test("elaborate: a construction in a transform body belongs to the field's type", () => {
+    // A transform produces the value that fills one field, so a construction in
+    // its body belongs to that field's **declared** type — not the declaring type
+    // (whose body the transform is written in) and not the result type (which the
+    // rebuild produces).
+    //
+    // `A` and `B` are one lineage and both declare `Wrap`, so a bare name is not
+    // ambiguous and the carrier is the emitter's to decide. The field's type is
+    // `B`, so the transform's `Wrap` must be `#B` — reading it as the declaring
+    // `A` produces a value the field cannot hold, and the definition then fails
+    // to type.
+    const result = elaborateProgram(
+        new SurfaceParse().parseProgram(`data Nat
+    Zero
+    Succ pred: Family
+
+data A
+    Wrap x: Nat
+    Pair b: B
+    map mk <out: A>
+        b v -> Wrap x: Zero
+
+data B <: A
+    Wrap y: Nat
+`)!,
+    )
+    // The mismatch is caught rather than emitted, and the emitted text names the
+    // field's type on the transform's construction.
+    assert(
+        result.errors.some((e) => e.message.includes("#B Wrap()")),
+        `the transform's construction must be the field's type: ` +
+            `${result.errors.map((e) => e.message).join(" | ")}`,
     )
 })
 
@@ -1370,7 +1523,7 @@ Deno.test("elaborate: a discard emits the field's declared name, not `_`", () =>
     const byName = new Map(operations.map((op) => [op.name, op.definition]))
     assertEquals(byName.get("fst"), "\\e:M. fold [M] e { X(a b) -> a }")
     assertEquals(byName.get("snd"), "\\e:M. fold [M] e { X(a b) -> b }")
-    assertEquals(byName.get("none"), "\\e:M. fold [M] e { X(a b) -> Z() }")
+    assertEquals(byName.get("none"), "\\e:M. fold [M] e { X(a b) -> #Nat Z() }")
 })
 
 Deno.test("elaborate: a discard reads nothing, so the arm computes the other field", () => {
@@ -1588,7 +1741,7 @@ data P
 `)
     assertEquals(
         operations[0]?.definition,
-        "\\e:P. fold [P] e { P2(x y) -> (P2(A1(), B1())) }",
+        "\\e:P. fold [P] e { P2(x y) -> (#P P2(#A A1(), #B B1())) }",
     )
 })
 
@@ -1847,7 +2000,7 @@ Deno.test("elaborate: a fold whose result is not its carrier installs", () => {
     assertEquals(result.opRegistry.unique("size")?.resultType.toString(), "Nat")
     assertEquals(
         result.operations[0]?.definition,
-        "\\e:List. fold [List] e { Nil() -> Zero(), Cons(head rest) -> Succ(rest) }",
+        "\\e:List. fold [List] e { Nil() -> #Nat Zero(), Cons(head rest) -> #Nat Succ(rest) }",
     )
 })
 
@@ -1961,7 +2114,7 @@ Deno.test("elaborate: structural recursion installs without a self-call", () => 
     assertEquals(result.operations.map((op) => op.name), ["add"])
     assertEquals(
         result.operations[0]?.definition,
-        "\\e:Nat. \\in_:Nat. fold [Nat] e { Zero() -> in_, Succ(pred) -> Succ(pred) }",
+        "\\e:Nat. \\in_:Nat. fold [Nat] e { Zero() -> in_, Succ(pred) -> #Nat Succ(pred) }",
     )
     assert(result.opRegistry.unique("add") !== undefined)
 })
@@ -2121,7 +2274,9 @@ Deno.test("elaborate: a qualified construction's field order is the NAMED type's
     for (const first of ["A", "B"] as const) {
         const { operations } = pipeline(TWO_WRAPS(first))
         assert(
-            operations[0]?.definition.includes("#A Wrap(Zero(), (Succ(Zero())))") === true,
+            operations[0]?.definition.includes(
+                "#A Wrap(#Nat Zero(), (#Nat Succ(#Nat Zero())))",
+            ) === true,
             `${first} published first: ${operations[0]?.definition}`,
         )
     }
@@ -2142,6 +2297,245 @@ Deno.test("elaborate: a qualified construction produces the NAMED carrier's valu
         assertEquals(value.dataType.name, "A", `${first} published first: carrier`)
         assertEquals(natMagnitude(value.fields.get("x")), 0, `${first}: x`)
         assertEquals(natMagnitude(value.fields.get("y")), 1, `${first}: y`)
+    }
+})
+
+// ── A bare construction takes its carrier from the emitting declaration ─────
+//
+// A parent and a child that both declare one variant name are ONE constructor to
+// resolution (`allOneLineage`), so a bare construction of that name is legal and
+// has two declarers. The carrier is not a free choice: the construction is
+// written inside some type's body, and that type is the one the value belongs
+// to. Leaving the choice to the core's name-keyed index made the value's
+// identity — and, with `out:` omitted, the operation's inferred result type —
+// follow declaration order.
+
+/**
+ * `List` declares `Pair b a`; child `IntList <: List` declares `Pair a b`; the
+ * fold sits in the child. The two field orders are the discriminator: a
+ * transposition is visible in the value, not in the type.
+ */
+const SWAPPED_PAIR = (first: "List" | "IntList") => {
+    const list = `data List
+    Nil
+    Pair b: Nat a: Nat
+`
+    const intList = `data IntList <: List
+    Nil
+    Pair a: Nat b: Nat
+    fold mk <out: IntList>
+        Nil -> Nil
+        Pair a b -> Pair a: a b: b
+`
+    return `data Nat
+    Zero
+    Succ pred: Family
+${first === "List" ? list + intList : intList + list}`
+}
+
+Deno.test("elaborate: a bare construction in an arm takes the emitting carrier, not the first declarer", () => {
+    // `Pair` is declared by both types, so the core's index would answer with
+    // whichever registered last. The emitted text must name the fold's carrier
+    // instead, and both declaration orders must produce the same term.
+    for (const first of ["List", "IntList"] as const) {
+        const { operations } = pipeline(SWAPPED_PAIR(first))
+        assertEquals(
+            operations[0]?.definition,
+            "\\e:IntList. fold [IntList] e { Nil() -> #IntList Nil(), " +
+                "Pair(a b) -> #IntList Pair(a, b) }",
+            `${first} declared first`,
+        )
+    }
+})
+
+Deno.test("elaborate: a bare construction keeps its declaring type's field order in both declaration orders", () => {
+    // The value-level proof: `a` and `b` have different field positions in the
+    // two types, so reading the order from the wrong declaration transposes
+    // them. Both orders must give a = Zero, b = Succ(Zero).
+    for (const first of ["List", "IntList"] as const) {
+        const { registry, opRegistry } = pipeline(SWAPPED_PAIR(first))
+        const forest = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith("#mk(#IntList Pair(Zero(), Succ(Zero())))", new ValueEnv()),
+        ]
+        assertEquals(forest.length, 1, `${first} declared first`)
+        const value = forest[0]
+        assert(value instanceof VariantVal, `${first} declared first: not a variant`)
+        assertEquals(value.dataType.name, "IntList", `${first} declared first: carrier`)
+        assertEquals(natMagnitude(value.fields.get("a")), 0, `${first}: a`)
+        assertEquals(natMagnitude(value.fields.get("b")), 1, `${first}: b`)
+    }
+})
+
+/** The fold is in `List`; `IntList` declares the same variants and registers later. */
+const SHARED_WITH_FOLD_IN_PARENT = (first: "List" | "IntList") => {
+    const list = `data List
+    Nil
+    Pair a: Nat b: Nat
+    fold mk <out: List>
+        Nil -> Nil
+        Pair a b -> Pair a: a b: b
+`
+    const intList = `data IntList <: List
+    Nil
+    Pair a: Nat b: Nat
+`
+    return `data Nat
+    Zero
+    Succ pred: Family
+${first === "List" ? list + intList : intList + list}`
+}
+
+Deno.test("elaborate: a fold on the first-declared carrier evaluates to that carrier", () => {
+    // The same construction viewed from the other side: the fold is declared in
+    // `List` while `IntList` declares the same names and registers later, so the
+    // emitted carrier must be `List` in both declaration orders.
+    for (const first of ["List", "IntList"] as const) {
+        const { registry, opRegistry } = pipeline(SHARED_WITH_FOLD_IN_PARENT(first))
+        const forest = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith("#mk(#List Pair(Zero(), Succ(Zero())))", new ValueEnv()),
+        ]
+        assertEquals(forest.length, 1, `${first} declared first`)
+        const value = forest[0]
+        assert(value instanceof VariantVal, `${first} declared first: not a variant`)
+        assertEquals(value.dataType.name, "List", `${first} declared first: carrier`)
+        assertEquals(natMagnitude(value.fields.get("a")), 0, `${first}: a`)
+        assertEquals(natMagnitude(value.fields.get("b")), 1, `${first}: b`)
+    }
+})
+
+Deno.test("elaborate: an omitted out: infers the same result in both declaration orders", () => {
+    // `inferResultType` reads the result off the emitted term, so an
+    // order-dependent emission made the INFERRED result type order-dependent
+    // too — both variants accepted, with different signatures.
+    const source = (first: "List" | "IntList") => {
+        const list = `data List
+    Nil
+    Cons head: Nat rest: Family
+    fold pick
+        Nil -> Nil
+        Cons head rest -> rest
+`
+        const intList = `data IntList <: List
+    Nil
+`
+        return `data Nat
+    Zero
+    Succ pred: Family
+${first === "List" ? list + intList : intList + list}`
+    }
+    for (const first of ["List", "IntList"] as const) {
+        const result = pipeline(source(first))
+        assertEquals(
+            result.operations[0]?.resultType.toString(),
+            "List",
+            `${first} declared first`,
+        )
+    }
+})
+
+Deno.test("elaborate: a construction no reachable type declares a carrier for is rejected", () => {
+    // The case with no derivable answer: `Box` declares neither name, and two
+    // types unrelated to `Box` each declare it. The emitter could pick the first,
+    // the last, or the declared `out:` — each guesses which type the author
+    // meant, and picking by declaration order is the defect itself.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+
+data IntList <: List
+    Nil
+
+data Box
+    B
+    fold pick <out: List>
+        B -> Nil
+`
+    const program = new SurfaceParse().parseProgram(source)
+    assert(program !== undefined, "the program should parse")
+    const resolved = resolveProgram(program)
+    assert(resolved.ok, formatResolutionErrors(resolved.errors))
+    const elaborated = elaborateProgram(program)
+    assertEquals(elaborated.ok, false)
+    assertEquals(elaborated.operations.length, 0)
+    const message = elaborated.errors[0]?.message ?? ""
+    assert(
+        message.includes("List and IntList") && message.includes("List Nil"),
+        `the diagnostic must name both declarers and the remedy: ${message}`,
+    )
+})
+
+Deno.test("elaborate: an unresolvable construction in a transform body gets the map's own diagnostic", () => {
+    // The same ambiguity in a `map`'s transform body. The fold arm's remedy — write
+    // the qualifier — does not apply here: a transform's construction produces the
+    // field's value, and no qualifier changes the type that field declares. Telling
+    // a map author to qualify it would send them after a spelling that cannot fix
+    // the map.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data A
+    Only
+
+data B
+    Only
+
+data Src
+    Pair a: Nat b: Nat
+    map mk <out: Dst>
+        a v -> Only
+
+data Dst
+    Pair a: Nat b: Nat
+`
+    const program = new SurfaceParse().parseProgram(source)
+    assert(program !== undefined, "the program should parse")
+    const elaborated = elaborateProgram(program)
+    assertEquals(elaborated.ok, false)
+    const message = elaborated.errors[0]?.message ?? ""
+    assert(
+        message.includes("A and B") && message.includes("transform produces a field's value"),
+        `expected the map's diagnostic, not the fold arm's: ${message}`,
+    )
+})
+
+Deno.test("elaborate: naming the carrier resolves the ambiguity", () => {
+    // The remedy the diagnostic suggests has to work, or the rejection is a dead
+    // end. `List Nil` is the qualified form; both declaration orders accept it.
+    const source = (first: "List" | "IntList") => {
+        const list = `data List
+    Nil
+`
+        const intList = `data IntList <: List
+    Nil
+    fold pick <out: List>
+        Nil -> List Nil
+`
+        return `data Nat
+    Zero
+    Succ pred: Family
+${first === "List" ? list + intList : intList + list}`
+    }
+    for (const first of ["List", "IntList"] as const) {
+        const { operations, registry, opRegistry } = pipeline(source(first))
+        assertEquals(operations.length, 1, `${first} declared first`)
+        assert(
+            operations[0]?.definition.includes("#List Nil()") === true,
+            `${first} declared first: ${operations[0]?.definition}`,
+        )
+        const forest = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith("#pick(#IntList Nil())", new ValueEnv()),
+        ]
+        assertEquals(forest.length, 1, `${first} declared first`)
+        const value = forest[0]
+        assert(value instanceof VariantVal, `${first} declared first: not a variant`)
+        assertEquals(value.dataType.name, "List", `${first} declared first: carrier`)
     }
 })
 

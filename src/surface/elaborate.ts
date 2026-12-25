@@ -39,7 +39,6 @@ import { TypeRegistry } from "../core/grammar.ts"
 import type {
     AtomType,
     CaseArm,
-    Construction,
     DataDecl,
     Expr,
     FieldTransform,
@@ -393,6 +392,7 @@ function elaborateFold(
         published,
         carrier: self,
         inBinding: emittedInBinding(fold),
+        unresolvedConstructions: new Set(),
     }
     const handlers = fold.arms.map((arm) => renderArm(arm, ctx))
     const parameters = hasParameter ? [ctx.inBinding] : []
@@ -400,6 +400,11 @@ function elaborateFold(
         `fold [${decl.name}] e { ${handlers.join(", ")} }`
     const declared = declaredSpecType(fold, "out", decl.name, published)
     const shape = { name: fold.name, paramTypes, definition, source: fold }
+    // A construction the emitter could not name a carrier for is reported before
+    // anything else: the emitted term already means whatever the core's index
+    // answers, so no other check's verdict about it would be about this program.
+    const unresolved = firstUnresolved(ctx)
+    if (unresolved !== undefined) return { ...shape, resultType: Any, error: unresolved }
     // What typing one arm needs: its variant's fields at their declared types
     // (a recursive field bound to σ), the fold's extra parameters, and the
     // registry the body's own names resolve against. σ seeds at the carrier for
@@ -488,9 +493,24 @@ function renderTransformBody(
     body: Expr,
     parameter: string,
     fieldName: string,
+    fieldType: Type | undefined,
     ctx: RenderCtx,
 ): string {
-    return renderExpr(body, { ...ctx, alias: { name: parameter, as: fieldName } })
+    // A transform produces a value of the field's **declared** type, so a
+    // construction in its body belongs to that type — not to the declaring type
+    // (whose body it is written in) and not to the result type (which the rebuild
+    // produces). `head h -> Succ pred: h` over `Cons head: Nat` builds a `Nat`.
+    //
+    // A field whose declared type is not a data type (`Any`) gives no answer, so
+    // the body falls back to the type it is written in rather than to the map's
+    // result: attributing it to the result would claim a value the transform does
+    // not produce.
+    const owner = fieldType instanceof DataType ? fieldType : ctx.carrier
+    return renderExpr(body, {
+        ...ctx,
+        alias: { name: parameter, as: fieldName },
+        constructionCarrier: owner,
+    })
 }
 
 /**
@@ -500,7 +520,7 @@ function renderTransformBody(
  * `map inc <out: List>` over `List = μ α. Nil | Cons(head: Nat, rest: α)` emits
  *
  * ```
- * \e:List. fold [List] e { Nil() -> Nil(), Cons(head rest) -> Cons((Succ(head)), rest) }
+ * \e:List. fold [List] e { Nil() -> #List Nil(), Cons(head rest) -> #List Cons(#Nat Succ(head), rest) }
  * ```
  *
  * Every field the map does not name is passed through unchanged, and a `Family`
@@ -509,9 +529,17 @@ function renderTransformBody(
  *
  * The result carrier is the `out:`, which may differ from the declaring type:
  * that is a **self-map** when it is the carrier itself and a map to another type
- * (`toString`) otherwise. A carrier whose variant set does not answer one-for-one
- * is not a map at all — flattening a `Tree` into a `List` changes the shapes, and
- * the arm that states the collapse belongs to a `fold`.
+ * (`toString`) otherwise. A map copies structure, so the result must be a **data
+ * type** and each of the declaring type's variants must be one of its variants
+ * with the same fields — flattening a `Tree` into a `List` changes the shapes,
+ * and the arm that states that collapse belongs to a `fold`.
+ *
+ * **The result type is the authority for both halves of a rebuild**, exactly as
+ * it is for a construction the author wrote: the emitted term names the result
+ * carrier, and the arguments are placed in the *result variant's* declaration
+ * order. Reading the order from the declaring variant while naming the result
+ * carrier would put each argument in the other type's slot whenever the two
+ * declare their fields in different orders.
  */
 function elaborateMap(
     map: MapDecl,
@@ -537,12 +565,37 @@ function elaborateMap(
     const inBinding = freeInBinding(
         new Set(carrier.variants.flatMap((v) => v.fields.map((f) => f.name))),
     )
-    const ctx: RenderCtx = { decl, published, carrier, inBinding }
-    // A map whose `out:` is a different carrier must **name** it: the core's bare
-    // construction resolves its carrier by variant name, so every rebuilt value
-    // would otherwise belong to the declaring type. A self-map says the name
-    // anyway, so both cases read the same in the emitted text.
-    const constructed = `${OP_NAME_SIGIL}${resultType.toString()} `
+    const signature = {
+        name: map.name,
+        // The carrier is the first parameter — an operation's receiver — and
+        // `in:` adds one, exactly as for a fold (`elaboration.md` §3.1).
+        paramTypes:
+            (parameterType === undefined ? [carrier] : [carrier, parameterType]) as readonly Type[],
+        resultType,
+        source: map,
+    }
+    // A map rebuilds each variant of the type it produces, so `out:` has to name
+    // a type that has variants. Anything else — `Any`, `Nothing`, the recursive
+    // position — cannot be rebuilt, and substituting the declaring type for it
+    // would emit a term of a type the declaration never named.
+    if (!(resultType instanceof DataType)) {
+        return {
+            ...signature,
+            definition: "",
+            error:
+                `\`map ${map.name}\` declares \`out: ${resultType}\`, which is not a data type — ` +
+                `a map rebuilds each variant of the type it produces, so \`out:\` must name one ` +
+                `(omit it to rebuild "${decl.name}")`,
+        }
+    }
+    const ctx: RenderCtx = {
+        decl,
+        published,
+        carrier,
+        constructionCarrier: resultType,
+        inBinding,
+        unresolvedConstructions: new Set(),
+    }
 
     // A field whose declaration disagrees with itself cannot be typed. Decided
     // here, with the declarations in hand.
@@ -561,24 +614,49 @@ function elaborateMap(
         }
     }
 
-    const handlers = carrier.variants.map((variant) => {
-        const args = variant.fields.map((field) => {
+    const handlers: string[] = []
+    for (const variant of carrier.variants) {
+        // The variant this one rebuilds. A map copies structure, so the shapes
+        // must agree; a missing variant or a differing field set is a shape
+        // change, and the arm that states a collapse belongs to a `fold`.
+        const rebuilt = resultType.findVariant(variant.name)
+        if (rebuilt === undefined) {
+            fieldProblems.push(
+                `rebuilds "${variant.name}", which "${resultType.name}" does not declare — ` +
+                    `a map's \`out:\` must have the same variants as the type it maps`,
+            )
+            continue
+        }
+        const sourceFields = new Set(variant.fields.map((f) => f.name))
+        const rebuiltFields = new Set(rebuilt.fields.map((f) => f.name))
+        const differs = variant.fields.length !== rebuilt.fields.length ||
+            [...sourceFields].some((name) => !rebuiltFields.has(name))
+        if (differs) {
+            fieldProblems.push(
+                `rebuilds "${variant.name}" as "${resultType.name} ${variant.name}", whose ` +
+                    `fields (${[...rebuiltFields].join(", ") || "none"}) differ from ` +
+                    `"${decl.name} ${variant.name}"'s (${[...sourceFields].join(", ")}) — ` +
+                    `a map copies structure, so the two must declare the same fields`,
+            )
+            continue
+        }
+        const args = rebuilt.fields.map((field) => {
             const transform = transforms.get(field.name)
-            return transform === undefined
-                ? field.name
-                : renderTransformBody(transform.body, transform.param, field.name, ctx)
+            return transform === undefined ? field.name : renderTransformBody(
+                transform.body,
+                transform.param,
+                field.name,
+                field.type,
+                ctx,
+            )
         })
         const binders = variant.fields.map((f) => f.name).join(" ")
-        return `${variant.name}(${binders}) -> ${constructed}${variant.name}(${args.join(", ")})`
-    })
+        const rebuiltVariant = renderConstruction(resultType, variant.name, args)
+        handlers.push(`${variant.name}(${binders}) -> ${rebuiltVariant}`)
+    }
 
     const shape = {
-        name: map.name,
-        // The carrier is the first parameter — an operation's receiver — and
-        // `in:` adds one, exactly as for a fold (`elaboration.md` §3.1).
-        paramTypes:
-            (parameterType === undefined ? [carrier] : [carrier, parameterType]) as readonly Type[],
-        resultType,
+        ...signature,
         definition: `${
             lambdaChain(
                 decl.name,
@@ -586,9 +664,23 @@ function elaborateMap(
                 parameterType === undefined ? [] : [parameterType],
             )
         }fold [${decl.name}] e { ${handlers.join(", ")} }`,
-        source: map,
     }
-    return fieldProblems.length === 0 ? shape : { ...shape, error: fieldProblems.join("; ") }
+    // A construction in a transform body the emitter could not name a carrier
+    // for is reported rather than installed with whatever carrier the core's
+    // index chose.
+    const failure = firstUnresolved(ctx) ??
+        (fieldProblems.length === 0 ? undefined : fieldProblems.join("; "))
+    return failure === undefined ? shape : { ...shape, error: failure }
+}
+
+/**
+ * The first construction-rendering problem an emission recorded, if any.
+ *
+ * One at a time: an operation is installed or reported once, and the first
+ * finding already names the ambiguity.
+ */
+function firstUnresolved(ctx: RenderCtx): string | undefined {
+    return ctx.unresolvedConstructions.values().next().value
 }
 
 /** The result of reading a fold's result type off its definition. */
@@ -841,15 +933,44 @@ interface RenderCtx {
     /** The program's published types, for a construction's declared field order. */
     readonly published: ReadonlyMap<string, Type>
     /**
-     * The type the fold declares its arms against — the carrier, `fold`'s first
-     * parameter. An arm's variant is looked up here and nowhere else: variant
-     * names are not unique across carriers, so a scan of every published type
-     * can answer with a different type's declaration of the same name and bind
-     * the wrong fields.
+     * The type whose body is being emitted — a fold's carrier, or a map's
+     * declaring type.
+     *
+     * Two lookups are scoped to it, and both are about *reading the source*: an
+     * arm's variant is looked up here (`declaringVariant`), and a construction
+     * whose variant this type declares belongs to it. A scan of every published
+     * type answers with a different type's declaration of the same name, which
+     * is how a handler came to bind the wrong carrier's fields.
      */
     readonly carrier: DataType
+    /**
+     * The type a *rebuilt* construction belongs to, when it is not `carrier`.
+     *
+     * A `map` rebuilds its `out:` type rather than the type it is declared in, so
+     * its handler bodies emit the result carrier's variants while the handler
+     * keys still name the declaring type's. Keeping the two apart is what stops
+     * one field from answering both questions: a construction in a transform
+     * body belongs to the field it produces (the declaring type), while the
+     * variant the handler rebuilds belongs to the result type.
+     *
+     * Absent for a fold, whose constructions belong to its own carrier.
+     */
+    readonly constructionCarrier?: DataType
     /** The core spelling of the fold's extra argument — see `emittedInBinding`. */
     readonly inBinding: string
+    /**
+     * Constructions this emission could not name a carrier for.
+     *
+     * A construction whose variant no reachable type declares has no answer the
+     * emitter can derive: several types declare the name and none is the
+     * emitting declaration's carrier. Emitting it bare hands the choice to the
+     * core's name-keyed index, which is precisely the declaration-order
+     * dependence this pass exists to remove (`overview.md` §12.78), so the
+     * construction is recorded here and the operation is reported rather than
+     * installed with a carrier nobody chose. Deduplicated because one body is
+     * rendered more than once (once to emit, once to type the arm).
+     */
+    readonly unresolvedConstructions: Set<string>
     /**
      * A name the enclosing emission renames — a `map` transform's own binding
      * for the field it rewrites.
@@ -1012,20 +1133,16 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // author chose.
             if (ctx.alias !== undefined && primary.name === ctx.alias.name) return ctx.alias.as
             return primary.name
-        case "variantRef":
+        case "variantRef": {
             // A zero-field variant is a *construction* in the core, not a bare
             // name: `Empty` in the core's syntax is a variable reference, and
             // `Empty()` is the nullary constructor (`lc.md` §2.2's
             // `variantProd`). The surface spells the constructor by name alone
-            // (`grammar.ts`'s `construction`), so elaboration supplies the parens.
-            //
-            // The qualifier is carried through, not dropped: the core's bare
-            // form resolves its carrier by NAME, so two types declaring one
-            // variant would make the emitted term mean whichever registered
-            // last, not the one the author named.
-            return primary.qualifier === undefined
-                ? `${primary.name}()`
-                : `${OP_NAME_SIGIL}${primary.qualifier} ${primary.name}()`
+            // (`grammar.ts`'s `construction`), so elaboration supplies the
+            // parens.
+            const owner = constructionOwner(primary, ctx)
+            return renderConstruction(owner, primary.name, [])
+        }
         case "construction": {
             // The core's construction is positional, so the named arguments are
             // emitted in the variant's **declaration** order. The caller wrote
@@ -1033,23 +1150,19 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // meaning; resolution has already ensured the names are exactly the
             // declared set, so every field finds its slot.
             //
-            // Both the order and the carrier come from the SAME type: the one
-            // the author named when the construction is qualified, otherwise
-            // the unique declarer. A qualified construction must say which type
-            // it constructs (`lc.md` §5.1's `T-Variant` is applied at a `T`), or
-            // a colliding name would place the arguments in the other type's
-            // slots.
+            // Both the order and the carrier come from the SAME type: the
+            // author's qualifier when written, otherwise the carrier of the
+            // declaration being emitted. Reading either from a scan of every
+            // published type makes the value's identity and its slots follow
+            // declaration order (`surface-grammar.md` §2.8).
             const owner = constructionOwner(primary, ctx)
-            const declared = declaredFieldOrder(primary, owner, ctx)
+            const declared = declaredFieldOrder(primary.variant, owner, primary)
             const values = new Map(primary.fields.map((f) => [f.key, f.value]))
             const args = declared.map((name) => {
                 const value = values.get(name)
                 return value === undefined ? "" : renderExpr(value, ctx)
             })
-            const spelling = `${primary.variant}(${args.join(", ")})`
-            return primary.qualifier === undefined
-                ? spelling
-                : `${OP_NAME_SIGIL}${primary.qualifier} ${spelling}`
+            return renderConstruction(owner, primary.variant, args)
         }
         case "paren":
             return `(${renderExpr(primary.inner, ctx)})`
@@ -1078,56 +1191,139 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
 }
 
 /**
- * The type a construction names — the qualifier when written, otherwise the
- * unique declarer of the variant in this program.
+ * A construction's core spelling, naming its carrier.
  *
- * Resolution has already rejected a qualifier that names no declared type, so a
- * miss here is an unreachable case; `undefined` lets the field-order helper fall
- * back to the written order rather than dropping arguments.
+ * The core's **bare** form leaves the carrier to a by-name lookup that answers
+ * with whichever type registered last, so a term that does not name its type
+ * means the declaration order of the program it came from. (Inside a `fold` the
+ * carrier is pinned by the annotation, so the lookup only decides which variant
+ * is meant; a term outside one has nothing but the name.) A construction the
+ * surface emits never carries that meaning: every one names the type it belongs
+ * to — `#T Cₖ(t₁, …, tₙ)`, the form `T-Variant` is applied at (`lc.md` §2.2,
+ * §5.1).
+ *
+ * A term with **no** owner is emitted bare rather than rejected here: naming one
+ * would be inventing a carrier, and the caller has already reported the reason
+ * (`constructionOwner` below). Keeping the text intact also lets the failure
+ * read as a type error rather than a parse error.
+ */
+function renderConstruction(
+    owner: DataType | undefined,
+    variant: string,
+    args: readonly string[],
+): string {
+    const spelled = `${variant}(${args.join(", ")})`
+    return owner === undefined ? spelled : `${OP_NAME_SIGIL}${owner.name} ${spelled}`
+}
+
+/**
+ * The type a construction names — and therefore both its carrier and the
+ * authority for its field order.
+ *
+ * A construction inside a declaration body always has an answer available, so
+ * the emitter decides rather than deferring to the core's name-keyed index:
+ *
+ * 1. **The written qualifier**, when the author supplied one. It names the type
+ *    directly; resolution has already rejected an unknown one (`bad-qualifier`).
+ * 2. **The emitting declaration's own type** — a fold's carrier, a map's
+ *    declaring type — when it declares the variant. The construction is written
+ *    inside that type's body, so it belongs to that type; and once comb
+ *    inheritance supplies inherited variants (`<:` is parsed and discarded
+ *    today), "declares" includes the parent chain.
+ * 3. **The single declarer**, when exactly one type declares the variant. No
+ *    type's body has a claim, so the name alone is unambiguous and the core
+ *    would resolve it identically.
+ *
+ * Anything else is **ambiguous at elaboration** and `undefined`: several types
+ * declare the name, and none is the emitting declaration's carrier. Choosing the
+ * first (or the last) would make the value's identity — and, for an omitted
+ * `out:`, its inferred type — follow declaration order, which is the defect
+ * named by `overview.md` §12.78. The author can say which they meant with the
+ * qualified form (`List Nil`), whose core spelling the term grammar already has
+ * (`lc.md` §2.2), so the caller can name that remedy instead of guessing.
+ *
+ * `constructionCarrier` overrides step 2 for the constructions an emission
+ * *builds* rather than reads: a `map` rebuilds its result type, so its handler
+ * bodies belong to that type even though the arms it destructures are the
+ * declaring type's.
  */
 function constructionOwner(
-    construction: Construction,
+    construction: {
+        readonly qualifier?: string
+        readonly variant?: string
+        readonly name?: string
+    },
     ctx: RenderCtx,
+    constructionCarrier: DataType | undefined = ctx.constructionCarrier,
 ): DataType | undefined {
-    const named = construction.qualifier ?? construction.variant
+    const named = construction.variant ?? construction.name ?? ""
     if (construction.qualifier !== undefined) {
         const type = ctx.published.get(construction.qualifier)
         return type instanceof DataType ? type : undefined
     }
-    // Bare: the unique declarer. Resolution reports `ambiguous-constructor` for a
-    // collision, so a resolved program has at most one carrier for a bare name.
-    for (const type of ctx.published.values()) {
-        if (type instanceof DataType && type.findVariant(named) !== undefined) return type
+    // The emitting declaration's own type: a fold's carrier, a map's declaring one.
+    const emitting = constructionCarrier ?? ctx.carrier
+    if (emitting.findVariant(named) !== undefined) return emitting
+    const declarers = [...ctx.published.values()].filter(
+        (type): type is DataType =>
+            type instanceof DataType && type.findVariant(named) !== undefined,
+    )
+    if (declarers.length === 1) return declarers[0]
+    if (declarers.length > 1) {
+        ctx.unresolvedConstructions.add(
+            ambiguityMessage(named, declarers, emitting, constructionCarrier !== undefined),
+        )
     }
     return undefined
+}
+
+/**
+ * Why a construction has no derivable carrier, and what settles it.
+ *
+ * A **fold arm** names a variant of the type it folds, so the author can qualify
+ * the construction (`List Nil`) and the ambiguity is theirs to resolve. A **map
+ * transform** body constructs a value of a field's declared type, and no
+ * qualifier can name it: the transform's own parameter stands for that field, so
+ * the value it produces is the declaring type's, and the type that declares the
+ * variant is not the one being rebuilt. Repeating the fold arm's remedy there
+ * would send a map author after a spelling that does not exist in that position.
+ */
+function ambiguityMessage(
+    named: string,
+    declarers: readonly DataType[],
+    emitting: DataType,
+    rebuilt: boolean,
+): string {
+    const declared = `"${named}" is declared by ${declarers.map((t) => t.name).join(" and ")}, ` +
+        `and none of them is "${emitting.name}"`
+    return rebuilt
+        ? `${declared} — a \`map\` transform produces a field's value, which belongs to ` +
+            `"${emitting.name}", so the variant it constructs must be one that type declares`
+        : `${declared} — a construction in this body must name the type it constructs, ` +
+            `as in "${declarers[0]!.name} ${named}"`
 }
 
 /**
  * A construction's declared field order, as the core will emit it.
  *
  * The order is the **constructing type's** declaration order, so the owner
- * decided in `constructionOwner` is the only authority. Resolution has already
- * rejected an undeclared variant and a field set that is not the declared one,
- * so a miss here is a caller bug — elaboration invoked on an unresolved program.
- * The field list falls back to the written order in that case rather than
- * dropping arguments.
+ * decided in `constructionOwner` is the only authority — one type answers both
+ * which carrier the value belongs to and which slot each argument fills. A
+ * second search for "any declarer" would reintroduce the transposition that
+ * reading the two from different types allowed
+ * (`overview.md` §12.81, `surface-grammar.md` §2.8).
+ *
+ * Resolution has already rejected an undeclared variant and a field set that is
+ * not the declared one, so a miss here is a caller bug: elaboration invoked on
+ * an unresolved program. The written order is the fallback rather than dropping
+ * arguments.
  */
 function declaredFieldOrder(
-    construction: Construction,
+    variant: string,
     owner: DataType | undefined,
-    ctx: RenderCtx,
+    construction: { readonly fields: readonly { readonly key: string }[] },
 ): readonly string[] {
-    if (owner !== undefined) {
-        const variant = owner.findVariant(construction.variant)
-        if (variant !== undefined) return variant.fields.map((f) => f.name)
-    }
-    // No owner to read: fall through to any published declarer, then the written
-    // order. Both are unreachable on a resolved program.
-    for (const type of ctx.published.values()) {
-        const variant = type instanceof DataType
-            ? type.findVariant(construction.variant)
-            : undefined
-        if (variant !== undefined) return variant.fields.map((f) => f.name)
-    }
+    const declared = owner?.findVariant(variant)
+    if (declared !== undefined) return declared.fields.map((f) => f.name)
     return construction.fields.map((f) => f.key)
 }

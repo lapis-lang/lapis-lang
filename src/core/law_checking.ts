@@ -54,7 +54,7 @@ import {
     type SubSpaceSpec,
 } from "./laws.ts"
 
-import { type CheckedOpSig, type OpRegistry, renderOperationName } from "./ops.ts"
+import { type CheckedOpSig, OP_NAME_SIGIL, type OpRegistry, renderOperationName } from "./ops.ts"
 
 import { TypeRegistry } from "./grammar.ts"
 
@@ -102,7 +102,7 @@ export function samplesFor(type: DataType, depth: number, eval_: EvalTerm): Vari
         return all
             .filter((variant) => !variant.isRecursive())
             .flatMap((variant) => {
-                const sample = construct(variant, [], eval_, depth)
+                const sample = construct(type, variant, [], eval_, depth)
                 return sample ? [sample] : []
             })
     }
@@ -116,7 +116,7 @@ export function samplesFor(type: DataType, depth: number, eval_: EvalTerm): Vari
         // takes the advancing sample) — enough to reach the fold's recursion
         // without the full product. Variants with unsampleable fields drop.
         for (const sample of shallower) {
-            const built = construct(variant, shallower, eval_, depth, sample)
+            const built = construct(type, variant, shallower, eval_, depth, sample)
             if (built) result.push(built)
         }
     }
@@ -143,6 +143,7 @@ export function samplesFor(type: DataType, depth: number, eval_: EvalTerm): Vari
  * field construction) also yields `undefined` — the sampler drops it.
  */
 function construct(
+    carrier: DataType,
     variant: Variant,
     shallow: readonly VariantVal[],
     eval_: EvalTerm,
@@ -182,7 +183,13 @@ function construct(
             bindings.set(argNames[i]!, value)
         }
     }
-    const source = `${variant.name}(${argNames.join(", ")})`
+    // The sample names the carrier it is sampling. The bare form resolves its
+    // constructor through a variant-name index that answers with whichever
+    // carrier registered last, so two types declaring one variant name would
+    // make this sampler hand back the OTHER type's value — and the exhaustion
+    // sweep, which validates the sample's carrier, would report a hole in a
+    // legitimate law rather than the mismatch it actually is.
+    const source = `${OP_NAME_SIGIL}${carrier.name} ${variant.name}(${argNames.join(", ")})`
     const results = eval_(source, new ValueEnv(bindings))
     const value = results[0]
     // Unknown variant / failed construction: no usable sample.
@@ -1193,7 +1200,13 @@ function spaceUpToSize(
                 const argNames = variant.fields.map((_, i) => `f${i}`)
                 const bindings = new Map<string, Value>()
                 combo.forEach((value, i) => bindings.set(argNames[i]!, value))
-                const source = `${variant.name}(${argNames.join(", ")})`
+                // The carrier is named, so the evaluator cannot resolve the
+                // variant through a name-keyed index that answers with whichever
+                // carrier registered last — the check below would then be
+                // rejecting a value this sweep itself asked for.
+                const source = `${OP_NAME_SIGIL}${type.name} ${variant.name}(${
+                    argNames.join(", ")
+                })`
                 // The construction's result is validated EXPLICITLY — not
                 // indexed blindly and not trusted because it is *a* value:
                 //
@@ -2131,7 +2144,9 @@ function* inhabitantsOf(
             const argNames = variant.fields.map((_, i) => `f${i}`)
             const bindings = new Map<string, Value>()
             combo.forEach((value, i) => bindings.set(argNames[i]!, value))
-            const source = `${variant.name}(${argNames.join(", ")})`
+            // Named, so the value is this carrier's even when another
+            // registered type declares the same variant name.
+            const source = `${OP_NAME_SIGIL}${type.name} ${variant.name}(${argNames.join(", ")})`
             const value = eval_(source, new ValueEnv(bindings))[0]
             // Construction goes through the evaluator (as in the screen's
             // `construct`) so the value's `dataType` resolves by the same

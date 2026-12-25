@@ -356,11 +356,18 @@ the declared field sequence denotes a declared variant — the other is an _unde
 rejected, not silently reordered. A field that is omitted, duplicated, or undeclared is likewise
 rejected by resolution (`surface-grammar.md` §2.8). See `overview.md` §12.34, §12.38.
 
-A **bare** surface construction has no qualifier to carry, so elaboration emits the carrier only
-when the name has a single declarer; the surface's `ambiguous-constructor` rule already ensures a
-resolved bare name is unique. Emitting a qualified form there would be equally correct — the name is
-unique — but stating an owner the author did not write obscures the correlation between source and
-core text.
+A **bare** surface construction has no qualifier to carry, so the carrier comes from the declaration
+whose body it is in — a fold's carrier, a map's result carrier — which is the type its variants are
+destructured against and therefore the type the value belongs to. Where that type does not declare
+the variant, the single declarer answers; where several types declare it and none of them is the
+emitting declaration's carrier, elaboration **rejects** the construction and names the qualifier
+that settles it. Emitting the bare spelling and letting the core's index decide is what made a
+value's identity — and, with `out:` omitted, the operation's inferred result type — follow
+declaration order (`overview.md` §12.78, §12.94).
+
+Naming the carrier unconditionally keeps one spelling in the emitted text: a reader never has to
+work out whether a given construction is the qualified or the bare case, and no construction the
+surface emits depends on the core's name-keyed index (`surface-grammar.md` §2.8).
 
 ## 3. Declaration Elaboration
 
@@ -871,23 +878,39 @@ fold flatten <out: List>
     Node left right -> left
 ```
 
-So `out:` naming a differently-shaped carrier is not a map. The shape is checked by consequence
-rather than by a separate rule: the emitted handlers key on the **declaring** type's variants, so a
-carrier that cannot answer them one-for-one fails the definition's own type check.
+So `out:` naming a differently-shaped carrier is not a map, and that is checked **at elaboration**
+rather than by consequence: a missing variant, or one whose fields differ in name, count, or order,
+is reported against the transform that produced the mismatch. Two further premises come with the
+shape:
+
+- **A map's `out:` must name a data type.** `Any`, `Nothing`, and `Family` have no variants to
+  rebuild, so there is nothing to copy the source structure onto.
+- **The result variant is the authority for the argument order.** A rebuild names the result carrier
+  _and_ places its arguments in the **result variant's** declaration order — the same single
+  authority a construction the author wrote has (`surface-grammar.md` §2.8). Reading the order from
+  the declaring variant while naming the result carrier would put each argument in the other type's
+  slot whenever the two declare their fields differently.
 
 The emitted definition names its result in every construction — `#StrList Cons(…)` rather than a
-bare `Cons(…)` — because a bare construction resolves its carrier by variant name and would
-otherwise produce the declaring type. A self-map names it too, so both cases read the same.
+bare `Cons(…)` — because a bare construction leaves its carrier to a by-name lookup and would
+otherwise produce a different type. A self-map names it too, so both cases read the same.
 
 A transform's own parameter is rewritten to the **field's** name: the core handler binds the
-variant's fields, so `head h -> Succ pred: h` emits `Cons(head rest) -> Cons(Succ(head), rest)`.
-That rename is what lets one transform serve every variant declaring the field.
+variant's fields, so `head h -> Succ pred: h` emits
+`Cons(head rest) -> #List Cons(#Nat Succ(head), rest)`. That rename is what lets one transform serve
+every variant declaring the field.
+
+**A construction written in a transform's body belongs to the field's declared type.** A transform
+produces the value that fills one field, so `head h -> Succ pred: h` over `Cons head: Nat` builds a
+`Nat` — not the declaring type (whose body the transform is written in) and not the result type
+(which the surrounding rebuild produces). Naming a different carrier there would make the transform
+produce a value its field cannot hold, which the definition's own type check rejects.
 
 `Family` is never a result type. It is the μ-bound type variable — the recursive position inside a
-field — and no value of a type is `<: Family`, so `out: Family` is `not-well-formed`. A self-map
-names its carrier (`out: IntList`) or spells `Self`, which resolves to the declaring type: both
-work, and `out:` may be omitted to infer the arms' LUB. The corpus's `out: Family` is
-[#180](https://github.com/lapis-lang/lapis-lang/issues/180).
+field — and no value of a type is `<: Family`, so `out: Family` is rejected as naming no data type
+at all. A self-map names its carrier (`out: IntList`) or spells `Self`, which resolves to the
+declaring type: both work, and a fold may omit `out:` to infer the arms' LUB. The corpus's
+`out: Family` is [#180](https://github.com/lapis-lang/lapis-lang/issues/180).
 
 **`in:` is the map's extra argument, and a transform reads it.** `scale` needs its factor, so a map
 takes one exactly as a fold does: one more lambda around the whole fold, so
