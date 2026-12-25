@@ -1165,7 +1165,7 @@ declares one. EnsuresError _is_ caught by rescue.
 
 ```lapis
 fold pop <in: Any, out: List>
-    rescue self err in retry -> retry value: 0
+    rescue self err in retry -> err
 
     ...
 ```
@@ -1415,7 +1415,6 @@ data IntList <: List
 | Field narrowing      | μ-depth subtyping                                                 | §7.2    |
 | Binary operators     | Message sends → folds on the operand type                         | §2.4    |
 | `double` (op ref)    | The operation's definition term (a `FunType`)                     | §2.3    |
-| `f value: x`         | `f x` — apply the function-typed receiver                         | §2.5    |
 
 ## 9. Open Questions
 

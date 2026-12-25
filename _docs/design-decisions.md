@@ -506,6 +506,22 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   declaration. No per-field accessor is derived — deriving one would give every field a name in `Ω`,
   collision-prone across variants and outside the author's control. A send naming a field is
   rejected at the name with a diagnostic that says so (`overview.md` §12.76).
+- **A selector names an operation; a binding is a receiver, never a selector.** A send either
+  applies an operation (`pred size`) or calls one with an argument (`pred plus: Zero`), and in both
+  the name is the operation's. So a name in a message, operator, or keyword-part position must be a
+  declared operation, and only a **reference** position admits a binding. This is the same namespace
+  distinction the field rule above relies on, read from the other side: reaching a binding is the
+  send's **receiver**, and no binding has operations of its own. Two consequences follow, both from
+  `elaboration.md` §2.3's "a selector has one keyword part at most, because an operation takes the
+  receiver and at most one `in:` value": several keyword parts name no operation at all
+  (`selector-arity`, kept separate from `arity-mismatch`, which is an arm head against a variant's
+  field count), and a selector can therefore never be an application form. That is why the retired
+  `value:` spelling cannot work in any position, whatever the receiver is. The diagnostic's remedy
+  follows the send form, because the fold that satisfies one does not satisfy the other: a bare send
+  is a property access (`fold x <out: T>`), a keyword send passes an argument
+  (`fold x <in: T, out:
+  U>`), and an operator send gets no remedy at all because both operands are
+  positional.
 - **The reason is a type whose variants present one value differently.** `data Plane` with a
   `Cartesian x: Float y: Float` variant and a `Polar r: Float theta: Float` variant is the
   representative case: `x` is a stored slot on one and `r · cos θ` on the other, so no field read

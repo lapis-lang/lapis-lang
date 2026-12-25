@@ -3056,6 +3056,166 @@ Deno.test("resolve: an unknown operation's message names the name and the positi
     assert(error.message.includes("binding in scope"), error.message)
 })
 
+// ── A keyword part's key is a selector, not a binding ────────────────────────
+
+/**
+ * `Nat` with a two-argument operation, so a keyword send to a binding has a
+ * legal target to compare against, plus a unary one for the message position.
+ *
+ * The arm body sits in `Succ` because that is where `pred` is bound — the
+ * receiver the tests need. `Plus` is declared first so a later `fold` may send
+ * to it without a forward reference inside `Ω`.
+ */
+const SELECTOR_POSITION = (body: string) =>
+    `data Nat
+    Zero
+    Succ pred: Family
+
+    fold size <out: Nat>
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+
+    fold plus <in: Nat, out: Nat>
+        Zero -> in
+        Succ pred -> Succ pred: pred
+
+    fold f <out: Nat>
+        Zero -> Zero
+        Succ pred -> ${body}
+`
+
+Deno.test("resolve: a keyword part naming no operation is reported", () => {
+    // The selector IS the operation name (`renderCall` joins its keys), so a key
+    // that names nothing but a binding can never be a method call. Without this
+    // check the send reached the emitter and failed as one whole-definition
+    // error with no span.
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred bogus: Zero")), ["unknown-operation"])
+})
+
+Deno.test("resolve: a keyword part naming a binding is reported", () => {
+    // `pred` is in scope as a value, but a selector names an operation. Reaching
+    // the binding is the send's RECEIVER (`pred plus: Zero`), never its key.
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred pred: Zero")), ["unknown-operation"])
+})
+
+Deno.test("resolve: a keyword part naming a field is reported", () => {
+    // The retired `value:` spelling: a field is not a selector
+    // (`elaboration.md` §2.5), and the message names the declaring variant so the
+    // author can see what they wrote.
+    const program = new SurfaceParse().parseProgram(`data Stack
+    Empty
+    Push value: Any rest: Family
+    fold f <out: Any>
+        Empty -> Empty
+        Push value rest -> value value: rest
+`)!
+    const errors = resolveProgram(program).errors
+    assertEquals(errors.map((e) => e.reason), ["unknown-operation"])
+    assert(errors[0]!.message.includes("Push"), errors[0]!.message)
+})
+
+Deno.test("resolve: a field remedy matches the send form it is offered for", () => {
+    // A keyword send calls a method, so the fold it points the author at must
+    // declare the argument the send carries. A parameterless fold satisfies the
+    // property access instead, and offering it here would name a definition the
+    // core rejects on arity.
+    const program = new SurfaceParse().parseProgram(`data Stack
+    Empty
+    Push value: Any rest: Family
+    fold f <out: Any>
+        Empty -> Empty
+        Push value rest -> value value: rest
+`)!
+    const message = resolveProgram(program).errors[0]!.message
+    assert(message.includes("<in:"), message)
+    assert(!message.includes("<out: T>"), message)
+})
+
+Deno.test("resolve: the field remedy's fold satisfies the send it was offered for", () => {
+    // Load-bearing check on the remedy's own advice: declare the fold the message
+    // names — a field's own name is available to a fold, since `Ω`'s key and a
+    // variant's slot are different namespaces — and the identical send must
+    // elaborate. The carrier binds a field named exactly as the fold, which is the
+    // shape the message tells the author to build.
+    const { operations } = pipeline(`data Nat
+    Zero
+    Succ size: Family
+    fold size <in: Nat, out: Nat>
+        Zero -> in
+        Succ size -> size
+    fold f <in: Nat, out: Nat>
+        Zero -> in
+        Succ size -> size size: in
+`)
+    const f = operations.find((o) => o.name === "f")
+    assert(f !== undefined)
+    assert(f.definition.includes("#size("), f.definition)
+})
+
+Deno.test("resolve: a legal keyword send to a binding is accepted", () => {
+    // The control for the three above: the receiver is a binding and the key is a
+    // declared operation, which is exactly the shape they must not reject.
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred plus: Zero")), [])
+})
+
+Deno.test("elaborate: a keyword send to a binding applies the named operation", () => {
+    // End-to-end, because acceptance alone would not prove the receiver becomes
+    // the first argument. `plus` returns its `in:` value, so the value identifies
+    // which slot the receiver took.
+    const { operations } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+    fold plus <in: Nat, out: Nat>
+        Zero -> in
+        Succ pred -> Succ pred: pred
+    fold f <in: Nat, out: Nat>
+        Zero -> in
+        Succ pred -> pred plus: in
+`)
+    const f = operations.find((o) => o.name === "f")
+    assertEquals(
+        f?.definition,
+        "\\e:Nat. \\in_:Nat. fold [Nat] e { Zero() -> in_, Succ(pred) -> #plus(pred, in_) }",
+    )
+})
+
+Deno.test("resolve: several keyword parts are `selector-arity`, whatever they name", () => {
+    // `elaboration.md` §2.3: a selector has one keyword part at most, because an
+    // operation takes the receiver and at most one `in:` value. A multi-part
+    // selector therefore names no operation at all — one reason, not one per key.
+    // The reason is its own, not `arity-mismatch`, which is the arm-head rule
+    // against a variant's field count (`surface-grammar.md` §4.1): two different
+    // judgments must not be confusable in a diagnostic stream.
+    assertEquals(
+        reasonsOf(SELECTOR_POSITION("pred plus: Zero plus: Zero")),
+        ["selector-arity"],
+    )
+    assertEquals(
+        reasonsOf(SELECTOR_POSITION("pred bogus: Zero alsoBogus: Zero")),
+        ["selector-arity"],
+    )
+})
+
+Deno.test("resolve: a binding is not a selector in any send position", () => {
+    // Each send spelling reads its name as an operation, so a binding in that
+    // position names nothing. The binding is still a legal RECEIVER, which is
+    // the control below: the rule is about the name, not the value it is sent to.
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred pred")), ["unknown-operation"])
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred pred pred")), ["unknown-operation"])
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred pred: Zero")), ["unknown-operation"])
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred size")), [])
+})
+
+Deno.test("resolve: a declared operation is still a legal message and operator", () => {
+    // The controls for the send-position rule: a declared operation is reachable
+    // through a receiver in every send spelling — unlabelled, infix, and with a
+    // keyword part.
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred size")), [])
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred size pred")), [])
+    assertEquals(reasonsOf(SELECTOR_POSITION("pred plus: pred")), [])
+    assertEquals(reasonsOf(SELECTOR_POSITION("Zero size")), [])
+})
+
 // ── The prelude's `not`, and `self` outside an unfold ────────────────────────
 
 Deno.test("resolve: `not` is a declaration, not a keyword", () => {
@@ -3441,7 +3601,7 @@ data Holder
         .find((e) => e.reason === "unknown-operation")
     assert(error !== undefined)
     assert(!error.message.includes("names a field"), error.message)
-    assert(error.message.includes("accepts a binding in scope"), error.message)
+    assert(error.message.includes("names an operation some type declares"), error.message)
 })
 
 Deno.test("resolve: a name that is both a field and an operation denotes the operation", () => {

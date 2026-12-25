@@ -443,7 +443,7 @@ data Stack
     fold pop <out: List>
         demands self -> self size > 0
         ensures self old result -> result size = 2
-        rescue self err retry -> retry value: 0
+        rescue self err retry -> err
 
         Empty -> (Error signal: "Cannot pop empty stack")
         Push value rest -> value , old rest
