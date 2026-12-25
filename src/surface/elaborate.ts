@@ -39,6 +39,7 @@ import { TypeRegistry } from "../core/grammar.ts"
 import type {
     AtomType,
     CaseArm,
+    ContractClause,
     DataDecl,
     Expr,
     FieldTransform,
@@ -84,13 +85,22 @@ export interface ElaboratedOperation {
  */
 export interface ElaborationError {
     /**
-     * The emitted definition does not type as the declared signature —
-     * `paramTypes → resultType`. Every way the two can disagree is this one
-     * reason, because they are one condition: the signature comes from the spec
-     * (`in:` value, `out:` result) and the definition from the arms, and `Ω`
-     * requires them to agree component-wise (`lc.md` §2.5, well-formedness).
+     * Why this declaration did not produce an installable operation.
+     *
+     * `not-well-formed` — the emitted definition does not type as the declared
+     * signature, `paramTypes → resultType`. Every way the two can disagree is
+     * this one reason, because they are one condition: the signature comes from
+     * the spec (`in:` value, `out:` result) and the definition from the arms, and
+     * `Ω` requires them to agree component-wise (`lc.md` §2.5, well-formedness).
+     *
+     * `unevaluated-contract` — the declaration carries a contract clause, and no
+     * clause elaborates yet: `demands:`/`ensures:`/`invariant:`/`rescue:` are
+     * specified in `elaboration.md` §5 and implemented nowhere, so a clause is a
+     * claim the emitted term does not make. It is reported rather than dropped
+     * because a `demands:` clause reads as a check, and accepting one that
+     * nothing runs makes the language's own precondition syntax a comment.
      */
-    readonly reason: "not-well-formed"
+    readonly reason: "not-well-formed" | "unevaluated-contract"
     /** The operation whose elaboration failed. */
     readonly operation: string
     readonly message: string
@@ -165,13 +175,29 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
     for (const decl of dataDecls) {
         for (const operation of elaborateFolds(decl, types, registry)) {
             const verdict = operation.error ?? installOperation(operation, registry, opRegistry)
-            if (verdict === undefined) {
-                operations.push(operation)
-            } else {
+            if (verdict !== undefined) {
                 errors.push({
                     reason: "not-well-formed",
                     operation: operation.name,
                     message: verdict,
+                })
+                continue
+            }
+            // The operation is sound, so it stays in `operations` — its signature
+            // and definition are what an author needs to see. A contract clause
+            // is the one thing the emitted term does not carry: no clause
+            // elaborates yet (`elaboration.md` §5), so it is reported rather than
+            // dropped. Reporting it here and still installing it keeps one
+            // diagnostic per clause-bearing declaration; withholding it from `Ω`
+            // would make every later body that calls it fail as undeclared,
+            // blaming the wrong declaration for the absence.
+            operations.push(operation)
+            const clauses = contractClausesOf(operation.source)
+            if (clauses.length > 0) {
+                errors.push({
+                    reason: "unevaluated-contract",
+                    operation: operation.name,
+                    message: unevaluatedContractMessage(operation.name, clauses),
                 })
             }
         }
@@ -185,6 +211,38 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
         errors,
         ok: errors.length === 0,
     }
+}
+
+/**
+ * The contract clauses a declaration carries, in source order.
+ *
+ * A fold and a map are both operations, so both take the same contract set
+ * (`elaboration.md` §5). A map has no clause production yet, so its answer is
+ * always empty; reading the clauses off `source` keeps the reason an operation
+ * failed in one place, so giving a map clauses adds no second copy here.
+ */
+function contractClausesOf(
+    source: FoldDecl | MapDecl,
+): readonly ContractClause[] {
+    return source.kind === "foldDecl" ? source.contractClauses : []
+}
+
+/**
+ * Why a clause-bearing declaration does not install, naming each clause.
+ *
+ * The message names the deferred work rather than the syntax, because the
+ * declaration is well-formed — the language simply has no term for the claim it
+ * makes. A silent drop would leave `demands:` reading as a check that guards
+ * nothing (`elaboration.md` §5 specifies the firing order and none of it runs).
+ */
+function unevaluatedContractMessage(
+    operation: string,
+    clauses: readonly ContractClause[],
+): string {
+    const kinds = clauses.map((clause) => `\`${clause.kind}:\``).join(", ")
+    return `\`${operation}\` declares ${kinds}, and no contract clause elaborates yet — ` +
+        `a clause's body is resolved but never emitted into the definition, so the ` +
+        `claim it states guards nothing; contract elaboration is a later stage`
 }
 
 /**

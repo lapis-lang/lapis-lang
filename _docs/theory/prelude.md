@@ -340,8 +340,8 @@ deferral is a decision rather than an omission.
 `rescue:`/`ensures:` elaborate to `Result`-typed core terms (`elaboration.md` §5.3, sum of
 success/failure), and `Error signal: "…"` constructs a failure. The type cannot be declared before
 contract elaboration exists, and contract elaboration belongs to the contracts stage. **Owner:** the
-contracts stage; it gates `first`/`tail`'s partiality (§3.5) and the quadratic example's `sqrt`
-domain.
+contracts stage, which is [#187](https://github.com/lapis-lang/lapis-lang/issues/187); it gates
+`first`/`tail`'s partiality (§3.5) and the quadratic example's `sqrt` domain.
 
 ### 5.2 Protocols: `Eq`, `Ordered`, `Semigroup`, `Monoid`
 

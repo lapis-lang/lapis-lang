@@ -54,15 +54,22 @@ hold up. Each emitted operation is checked against its declared signature by the
 one judgement rather than two. A declaration that fails is absent from `Ω` and named in `errors`;
 the rest of the program stays usable.
 
-The single failure reason is `not-well-formed`: the emitted definition does not type as
-`paramTypes → resultType` (`lc.md` §2.5, well-formedness). One reason covers every way the two can
-disagree, because they are one condition — the signature comes from the spec (`in:` value, `out:`
-result), the definition from the arms, and `Ω` requires agreement component-wise. It also covers
-what the core's declaration checks reject beyond typing: a **self-referential** body, whose
-self-call `Ω`'s acyclicity rule forbids. That is narrower than recursion as a whole — a structural
-fold never names itself, so its recursion is the fold's induction and installs normally (`lc.md`
-§5.2); what cannot be installed is the non-structural spelling, and reporting it here is honest
-because it genuinely does not type as a terminating operation.
+The failure reasons are `not-well-formed` and `unevaluated-contract`. The first is the emitted
+definition not typing as `paramTypes → resultType` (`lc.md` §2.5, well-formedness). One reason
+covers every way the two can disagree, because they are one condition — the signature comes from the
+spec (`in:` value, `out:` result), the definition from the arms, and `Ω` requires agreement
+component-wise. It also covers what the core's declaration checks reject beyond typing: a
+**self-referential** body, whose self-call `Ω`'s acyclicity rule forbids. That is narrower than
+recursion as a whole — a structural fold never names itself, so its recursion is the fold's
+induction and installs normally (`lc.md` §5.2); what cannot be installed is the non-structural
+spelling, and reporting it here is honest because it genuinely does not type as a terminating
+operation.
+
+`unevaluated-contract` is the second, and it is the one case where a declaration is reported and
+**still installed**: a clause-bearing operation is well formed, so it enters `Ω`, while `ok` is
+false because the clause states a claim the emitted term does not make (§5). That is deliberate —
+withholding it would make every later body that calls it fail as undeclared — and it is the only
+operation for which "installed" and "passed" disagree.
 
 ### 1.3 An operation's result type is declared, or inferred from its arms
 
@@ -1044,6 +1051,32 @@ The fold accumulates sub-results in an array, ordered root-first. For a list of 
 array has n+1 elements (the last is the fold of the base case).
 
 ## 5. Contract Elaboration
+
+**A clause body's scope.** A clause is not inside an arm: it is checked where the declaration is, so
+the names visible to its body are
+
+- the names the head wrote, which are in scope as declared bindings — `demands: guard | …` may read
+  `guard`, and a head that writes none adds none. What the machinery _supplies_ is decided by the
+  clause kind, not by the head: `self` is bound in every clause body (§5.1's `demands_check(self)`
+  applies the body to the current instance), while `old`/`result`/`err`/`args`/`retry` are supplied
+  only by the kinds §5.2–§5.3 say supply them. So a head naming nothing with a body reading `self`
+  is legal, and a name the head lists is the author's own binding rather than a read of a machinery
+  slot. Which subset each kind may name, and whether the head's arity is checked, is a separate
+  question; the closed set per kind belongs to `surface-grammar.md` §5.1;
+- `in`, when the declaring operation has an `in:` parameter — reading it from a declaration with no
+  `in:` is an error, not a reference to nothing;
+- the declaring type's variants, so a construction in a clause body resolves like any other
+  construction;
+- every operation reachable **through a receiver** — `self size` — and no bare operation reference,
+  exactly as in any other body (`surface-grammar.md` §3.1); and
+- **not** an arm head's bindings. A clause belongs to the declaration, not to one case of it, so a
+  field name an arm binds names nothing here.
+
+**No clause elaborates yet.** §5.1–§5.5 state the firing order this section is named for, and none
+of it runs: a clause body is resolved and then dropped, so the emitted definition is byte-identical
+with and without the clause. Elaboration reports that rather than accepting it
+(`unevaluated-contract`), because a `demands:` clause reads as a check and one that nothing runs is
+a comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.1.
 
 ### 5.1 Demands (Precondition)
 
