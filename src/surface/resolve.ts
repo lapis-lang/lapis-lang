@@ -65,6 +65,7 @@ export interface ResolutionError {
         | "bad-qualifier"
         | "selector-mismatch"
         | "arity-mismatch"
+        | "selector-arity"
         | "field-name-mismatch"
         | "unknown-field"
         | "duplicate-spec-key"
@@ -124,11 +125,17 @@ export interface DeclarationTable {
      */
     readonly ambiguousVariants: ReadonlySet<string>
     /**
-     * Every operation name the program declares, across all types.
+     * The operation names the program declares, across all types — folds and
+     * maps, which are the only forms that declare one today (a `protocol`
+     * member would too, but that has no production: `overview.md` §12.45).
      *
-     * A reference is resolved against this set as well as against the arm's
-     * bindings. It is collected whole-table rather than walked in order because
-     * the surface has no declaration ordering rule: a fold may name one declared
+     * A **send** position is resolved against this set. A **reference** position
+     * is not: it admits a binding and nothing else, because no surface value can
+     * have a function type, so there is no spelling for an operation reached
+     * without a receiver.
+     *
+     * It is collected whole-table rather than walked in order because the
+     * surface has no declaration ordering rule: a fold may name one declared
      * below it.
      */
     readonly operations: ReadonlySet<string>
@@ -1134,20 +1141,24 @@ function validateExpression(
 ): void {
     switch (expr.kind) {
         case "binop":
-            // `a add b` and `a + b` are the same shape: the operator is an
-            // operation name, so it is checked like any other reference.
-            requireOperationName(expr.op, "operator", table, errors, scope)
+            // `a add b` and `a + b` are the same shape: the operator is a send, so
+            // it names an operation and admits no binding either.
+            requireOperationName(expr.op, "operator", table, errors)
             validateExpression(expr.lhs, table, errors, scope, owner)
             validateExpression(expr.rhs, table, errors, scope, owner)
             return
         case "call":
             validatePrimary(expr.receiver, table, errors, scope, owner)
-            // A postfix message IS an operation name. A keyword part's key is a
-            // selector, not a reference — an undeclared one is `selector-mismatch`,
-            // which `validateConstruction` reports, so it is not re-reported here.
+            // Both send spellings name an operation and are checked whatever the
+            // receiver is. The parser decides which node a send becomes, not the
+            // semantics: a `pascalIdent` receiver in head position builds a
+            // `construction` (which `validateConstruction` checks), while a
+            // binding, an `in`, or anything parenthesised stays a `call`. Leaving
+            // the `call` arm unchecked is what let `pred bogus: Zero` through.
             for (const message of expr.messages) {
-                requireOperationName(message, "message", table, errors, scope)
+                requireOperationName(message, "message", table, errors)
             }
+            requireKeywordSelector(expr.parts, table, errors)
             for (const part of expr.parts) {
                 validateExpression(part.value, table, errors, scope, owner)
             }
@@ -1167,55 +1178,106 @@ function validateExpression(
  *   reachable here, and the core agrees: a bare name emits as a variable
  *   reference, which is why `Zero -> size` cannot elaborate even when `size` is
  *   declared (`surface-syntax.md` §3.1 — a function value cannot be passed).
- * - **message** / **operator** — send positions. The receiver is the value the
- *   operation applies to, and that receiver selects the owner, so any declared
- *   operation name is a candidate.
+ * - **message** / **operator** / **selector** — send positions. The receiver is the
+ *   value the operation applies to, and that receiver selects the owner, so all
+ *   three admit a declared operation name. None admits a **binding**: a send is a
+ *   method call, so `pred size` reads `pred` as a value and sends `size` to it —
+ *   the binding is the *receiver*, never the selector (`elaboration.md` §2.5).
  */
-type OperationPosition = "reference" | "message" | "operator"
+type OperationPosition = "reference" | "message" | "operator" | "selector"
 
 /** How each position reads in a diagnostic, including its article. */
 const POSITION_DESCRIPTION: Readonly<Record<OperationPosition, string>> = {
     reference: "a reference position",
     message: "a message position",
     operator: "an operator position",
+    selector: "a selector",
 }
 
 /**
- * Require a lowercase name in operation position to denote something usable.
+ * Require a lowercase name in operation position to denote an operation.
  *
- * A **binding in scope** is usable in every position — an arm that binds `pred`
- * and writes `pred` means its own `pred`, whether or not some type declares a
- * `pred` too.
+ * A **reference** position admits a **binding in scope** — an arm that binds
+ * `pred` and writes `pred` means its own `pred`. A **send** position admits only
+ * a **declared operation**: the send names the operation and supplies the
+ * receiver as its first argument, so the name has to denote one. Reaching a
+ * binding is the send's *receiver* (`pred size`), never its selector. The core
+ * agrees: elaboration renders a selector as `#<selector>(receiver, args)`, and
+ * that application form is gated on `Ω`, so a selector naming no operation has
+ * no spelling there.
  *
- * A **declared operation** is usable only in a send position. The send supplies
- * the receiver, and the receiver's type is the owner, so resolution has enough to
- * accept the name and enough for `T-Op` to select the owner later. A bare
- * reference supplies no receiver, so it has no owner to select and no core
- * spelling — accepting it there would only move the failure downstream.
- *
- * Forward references are legal in either case: `table.operations` is collected
- * whole-program, so a fold may name one declared below it. The core still applies
- * its own ordering when it installs `Ω`; that is the core's rule, not the
- * surface's, and it is the one whose message names a "forward reference".
+ * Forward references are legal: `table.operations` is collected whole-program, so
+ * a fold may name one declared below it. The core still applies its own ordering
+ * when it installs `Ω`; that is the core's rule, not the surface's, and it is the
+ * one whose message names a "forward reference".
  */
 function requireOperationName(
     name: string,
     position: OperationPosition,
     table: DeclarationTable,
     errors: ResolutionError[],
-    scope: ReadonlySet<string>,
+    scope: ReadonlySet<string> = new Set(),
 ): void {
-    if (scope.has(name)) return
-    if (position !== "reference" && table.operations.has(name)) return
+    // Only a reference reads the scope, and only it may: a send names an
+    // operation, and a binding is never one. `scope` keeps a default so the send
+    // call sites say what they mean by passing nothing.
+    if (position === "reference") {
+        if (scope.has(name)) return
+        errors.push({
+            reason: "unknown-operation",
+            message: `"${name}" denotes no binding in scope — a reference position is a value, ` +
+                `and an operation is reachable only through a receiver that is an instance of ` +
+                `its carrier, as in \`x ${name}\``,
+        })
+        return
+    }
+    if (table.operations.has(name)) return
     errors.push({
         reason: "unknown-operation",
-        message: position === "reference"
-            ? `"${name}" denotes no binding in scope — a reference position is a value, and ` +
-                `an operation is reachable only through a receiver that is an instance of its ` +
-                `carrier, as in \`x ${name}\``
-            : fieldRemedy(name, position, table) ??
-                `"${name}" denotes no operation — ${POSITION_DESCRIPTION[position]} accepts a ` +
-                    `binding in scope or an operation declared by some type`,
+        message: fieldRemedy(name, position, table) ??
+            `"${name}" denotes no operation — ${POSITION_DESCRIPTION[position]} names an ` +
+                `operation some type declares, and a binding is not one`,
+    })
+}
+
+/**
+ * Require a keyword send to name one declared operation.
+ *
+ * A keyword send is a method call: `recv k: v` applies the operation the
+ * selector names to the receiver and `v`. So the selector's keys must form one
+ * operation name, which `elaboration.md` §2.3 spells as the keys joined by `:`
+ * (`take:` and `append:` are one part each; `between:and:` would be two and is
+ * retired). Two parts therefore name no operation, whatever the keys are: an
+ * operation takes the receiver and **at most one** `in:` value, so a two-part
+ * selector is an arity error, not a differently-grouped call.
+ *
+ * This is checked here rather than in `validateConstruction` because the parser
+ * only builds a `construction` for a `pascalIdent` receiver. A binding, an `in`,
+ * or a parenthesised receiver stays a `call`, and no construction ever sees it.
+ */
+function requireKeywordSelector(
+    parts: readonly { readonly key: string }[],
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (parts.length === 0) return
+    const written = parts.map((p) => p.key).join(":")
+    if (parts.length > 1) {
+        errors.push({
+            reason: "selector-arity",
+            message: `the selector "${written}" has ${parts.length} keyword parts — a selector ` +
+                `has one part at most, because an operation takes the receiver and at most one ` +
+                `\`in:\` value`,
+        })
+        return
+    }
+    const key = parts[0]!.key
+    if (table.operations.has(key)) return
+    errors.push({
+        reason: "unknown-operation",
+        message: fieldRemedy(key, "selector", table) ??
+            `"${key}" names no operation — a selector is the operation's keyword sequence, so ` +
+                `it must name an operation some type declares`,
     })
 }
 
@@ -1223,15 +1285,27 @@ function requireOperationName(
  * The diagnostic for a send that names a field instead of an operation, or
  * `undefined` when the name declares no field.
  *
- * A field has no accessor of its own: the elimination form is a *declared*
- * parameterless fold, so a field is read by sending the fold that projects it
- * (`elaboration.md` §2.5 — uniform access is stated in terms of operations, and
- * a unary send names one). `somePoint x` therefore names no selector, and the
- * useful thing to say is which field it is and what the readable form looks like.
+ * A field has no accessor of its own: the elimination form is a *declared* fold,
+ * so a field is read by sending the fold that projects it (`elaboration.md` §2.5
+ * — uniform access is stated in terms of operations, and a send names one).
+ * `somePoint x` therefore names no operation, and the useful thing to say is
+ * which field it is and what the readable form looks like.
+ *
+ * The remedy depends on the send's shape, because the fold that satisfies it
+ * does too: a bare send is a property access, so a parameterless fold
+ * (`<out: T>`) is the whole of it; a keyword send is a method call carrying an
+ * argument, so the fold must declare that argument (`<in: T, out: T>`), and
+ * suggesting a parameterless one would send the author to a definition the core
+ * rejects on arity. An operator send gets no remedy: `a x b` passes both operands
+ * positionally, which a fold does not otherwise take, so there is no rewrite to
+ * offer.
  *
  * The message does not claim the **receiver** has this field. Resolution knows
  * the receiver's spelling, not its type, and a field name is not unique across
- * variants, so "`x` is a field of `Point2D`" is the accurate claim.
+ * variants, so "`x` is a field of `Point2D`" is the accurate claim — and it holds
+ * whether the name was reached as a field or as the binding an arm head created
+ * for it, since an arm head binds each field to the field's own name
+ * (`surface-grammar.md` §4.1).
  */
 function fieldRemedy(
     name: string,
@@ -1243,12 +1317,17 @@ function fieldRemedy(
     const where = declarers.length === 1
         ? `the variant \`${declarers[0]}\``
         : `the variants ${declarers.map((d) => `\`${d}\``).join(", ")}`
-    return `"${name}" names a field of ${where}, not an operation — a field is read by ` +
-        `sending a declared parameterless fold that projects it` +
-        (position === "message"
-            ? `, and no per-field accessor is derived — declare one ` +
-                `(\`fold ${name} <out: T>\`) and it may keep this name`
-            : "")
+    const head = `"${name}" names a field of ${where}, not an operation — a field is read by ` +
+        `sending a declared fold that projects it`
+    if (position === "message") {
+        return head + `, and no per-field accessor is derived — declare one ` +
+            `(\`fold ${name} <out: T>\`) and it may keep this name`
+    }
+    if (position === "selector") {
+        return head + `, and a keyword send passes an argument, so that fold ` +
+            `declares one (\`fold ${name} <in: T, out: U>\`)`
+    }
+    return head
 }
 
 /** Validate one primary's constructor reference. */
