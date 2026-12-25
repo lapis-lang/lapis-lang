@@ -526,8 +526,50 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   `rescue:` each take an expression at the arm-body column. The clause's body is always forced by
   the fold machinery at its own chosen moment and never held as a value, so a literal added a thunk
   for no reason and a second spelling for "a body at a given column."
-- **`map` is declared with a fold body.** Its transform is the operation's own arm form, not a
-  literal — which is what it elaborates to (`overview.md` finding 3 records the same collision).
+- **A `map` is field-keyed, not variant-keyed.** A transform names one field and binds that field's
+  current value; every field it does not name, and the variant itself, is copied. A fold must list
+  every variant and is checked for exhaustiveness, whereas a map says only what it changes — that
+  asymmetry is the whole reason to have the form, and it is what lets **one** transform apply at
+  every variant that declares the field. The variant-keyed spelling
+  (`Cons head rest x -> Family Cons head: head * x rest: (rest scaleEach: x)`) spells an exhaustive
+  fold, has to repeat itself per variant, and its self-call is rejected; it does not say anything a
+  fold cannot, so it was retired (`elaboration.md` §4.4, `surface-grammar.md` §4.3).
+- **A `map`'s `out:` names the result carrier, which may differ from the declaring type.** Two cases
+  the form exists to serve: a **self-map**, where `out:` is the carrier and every field keeps its
+  type (`scale` on an integer list), and a **map to another type**, where `out:` is a different
+  carrier whose shape mirrors the source's and a field's type may change (`toString`: `42` becomes
+  `"42"`). So a map is not the identity on its declaration, and it states its result rather than
+  implying one. `Family` is never a result type — it is the μ-bound type variable and no value is
+  `<: Family`; a self-map names its carrier or spells `Self`, and may omit `out:` to infer the arms'
+  LUB (`elaboration.md` §4.4, `overview.md` §12.91).
+- **A `map` transform's key is validated, and a `Family` field is not a valid target.** A key naming
+  a variant, another type's field, or nothing at all describes no field while the declaration still
+  reads as if it did, so it is `unknown-field`. Naming the recursive field is an error for a
+  different reason: the descent through `Family` **is** the map, so a transform there could only
+  mean "replace the subterm", which is a fold's job (`lc.md` §5.2).
+- **A recursive field stands for the fold's result, so an arm is checked against `out:`, not against
+  the carrier.** `T-Fold`'s arm premise is `Γ ⊢ tᵢ : Fᵢ(σ)[α := σ] → σ` (`lc.md` §5.2): the
+  recursive position is substituted with σ, the fold's result. The surface's per-arm `out:`
+  diagnostic typed it at the carrier instead, which is sound only while σ _is_ the carrier — true of
+  every fold in the corpus, and false of every fold whose result is a different type.
+  `fold flatten <out: List>` over `Tree` with `Node left right -> left` was rejected as "returns
+  Tree, which is not <: List" though the core types the identical term `Tree → Nat`. The carrier
+  remains the **seed** for the other question the same function answers — whether the arms agree
+  with each other — because a seed cannot move a fixpoint's limit (`overview.md` §12.92).
+- **A `map`'s `in:` binder is hygienic against the field names, as a fold's is.** The core handler
+  binds the variant's fields, so a field spelled `in_` would shadow the lambda carrying the extra
+  argument — and a transform that wrote `in` would silently read the field. `freeInBinding` picks
+  the first unused `in_`-suffixed spelling, shared by folds and maps so the two cannot drift.
+- **`inverse:` is a map-only key, and installing its law is deferred.** The key describes a map's
+  partner; a fold declaring it is `unknown-spec-key` rather than recorded and dropped. Resolution
+  checks the pairing's _shape_ — the target must name a declared operation, and a second map
+  claiming the same partner is `duplicate-inverse`; a **mutual** claim (`a` says `inverse: #b`, `b`
+  says `inverse: #a`) is one pair stated twice and is accepted. The round trip itself is the core's
+  `inverse` law (`lc.md` §7.2), which is implemented and screens correctly; **no surface pass
+  installs it**, because the surface installs no laws until `properties:` has a production
+  (`overview.md` §12.35, [#122](https://github.com/lapis-lang/lapis-lang/issues/122)). That key is
+  the path every surface law arrives through, so the wiring belongs with it, not here (`overview.md`
+  §12.40).
 - **Ratified: application is call-by-value.** Totality removes the classical motive for call-by-name
   (no well-typed argument can diverge), and the two surviving pressures both point to CBV: the cost
   algebra is intensional over evaluated arguments (`cost.ts` —

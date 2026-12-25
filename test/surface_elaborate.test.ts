@@ -515,13 +515,53 @@ Deno.test("elaborate: an arm that does not produce `out:` is named", () => {
     // but it sees the fixpoint's `Any` — the join of `Bool` and `Nat` — and can
     // only say "returns Any", naming neither the case nor the type. Checking the
     // arms first makes the message point at the mistake.
-    const result = inferred("        Zero -> True\n        Succ pred -> pred", "<out: Bool>")
+    //
+    // The body must produce a type that actually disagrees: `Succ pred -> pred`
+    // would NOT, because `T-Fold` substitutes σ (= `Bool`) for the recursive
+    // field, so `pred` is a `Bool` and the arm produces one.
+    const result = inferred("        Zero -> True\n        Succ pred -> Zero", "<out: Bool>")
     assertEquals(result.ok, false)
     assertEquals(result.errors.length, 1)
     const message = result.errors[0]?.message ?? ""
     assert(message.includes('"Succ"'), `expected the arm named: ${message}`)
     assert(message.includes("Bool"), `expected the declared type: ${message}`)
     assert(message.includes("Nat"), `expected the produced type: ${message}`)
+})
+
+Deno.test("elaborate: a recursive field is bound to `out:`, not to the carrier", () => {
+    // `T-Fold` types an arm over the fold's result — `Fᵢ(σ)[α := σ] → σ` (`lc.md`
+    // §5.2) — so a recursive field stands for σ. Binding it to the carrier made
+    // the premise reject every arm returning a folded subterm under an `out:`
+    // unlike the carrier.
+    //
+    // `pred` is σ = `Bool` here, so returning it produces a `Bool`.
+    const accepted = inferred("        Zero -> True\n        Succ pred -> pred", "<out: Bool>")
+    assertEquals(accepted.ok, true)
+    assertEquals(accepted.operations[0]?.resultType.toString(), "Bool")
+})
+
+Deno.test("elaborate: a fold whose result is a different shape than its carrier installs", () => {
+    // A shape-changing fold: `Tree` in, `List` out, with the arm returning a
+    // folded recursive child. This is what a `map` to another type elaborates to,
+    // and it is the case that the carrier-substitution bug made unreachable.
+    const { operations } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat rest: Family
+
+data Tree
+    Leaf
+    Node left: Family right: Family
+
+    fold flatten <out: List>
+        Leaf -> Nil
+        Node left right -> left
+`)
+    assertEquals(operations.length, 1)
+    assertEquals(operations[0]?.resultType.toString(), "List")
 })
 
 Deno.test("elaborate: a fold whose arms all produce `out:` still installs", () => {
@@ -685,6 +725,361 @@ Deno.test("resolve: a map cannot transform one field twice", () => {
         x b -> b
 `),
         ["duplicate-transform"],
+    )
+})
+
+Deno.test("resolve: a map transform's key names a field of the declaring type", () => {
+    // A key matching no field would describe nothing while the declaration still
+    // read as if it did. `pred` is a field of `Nat`, not of `M`, so it is the
+    // "foreign field" case rather than a misspelling.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Nat
+data M
+    A x: Any
+    map f <out: M>
+        nope v -> v
+`),
+        ["unknown-field"],
+    )
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Nat
+data M
+    A x: Any
+    map f <out: M>
+        pred v -> v
+`),
+        ["unknown-field"],
+    )
+    // The control: a field the type declares is accepted.
+    assertEquals(
+        reasonsOf(`data M
+    A x: Any
+    map f <out: M>
+        x v -> v
+`),
+        [],
+    )
+})
+
+// ── A `map` elaborates to a fold that rebuilds each variant ─────────────────
+
+Deno.test("elaborate: a map emits a fold that rebuilds each variant with its transformed fields", () => {
+    // Every field the map does not name is passed through, and the transform's
+    // parameter renders as the field the handler binds — the author's own name
+    // would not be in scope in the core handler.
+    const { operations } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat rest: Family
+    map inc <out: List>
+        head h -> Succ pred: h
+`)
+    assertEquals(operations.length, 1)
+    const op = operations[0]!
+    assertEquals(op.name, "inc")
+    assertEquals(op.resultType.toString(), "List")
+    assertEquals(
+        op.definition,
+        "\\e:List. fold [List] e { Nil() -> #List Nil(), Cons(head rest) -> #List Cons(Succ(head), rest) }",
+    )
+})
+
+Deno.test("elaborate: a self-map rebuilds every element and preserves the carrier", () => {
+    const { registry, operations, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat rest: Family
+    map inc <out: List>
+        head h -> Succ pred: h
+`)
+    const eval_ = (
+        source: string,
+    ) => [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry).parseWith(
+            source,
+            new ValueEnv(),
+        ),
+    ]
+    const forest = eval_("#inc(Cons(Zero(), Cons(Succ(Zero()), Nil())))")
+    assertEquals(forest.length, 1)
+    const value = forest[0] as VariantVal
+    assertEquals(operations[0]?.resultType.toString(), "List")
+    assertEquals(value.dataType.name, "List")
+    assertEquals(value.renderSource(), "Cons(Succ(Zero()), Cons(Succ(Succ(Zero())), Nil()))")
+})
+
+Deno.test("elaborate: a map to a different carrier names that carrier in every construction", () => {
+    // `toString`'s result is a different type with the same shape. A bare
+    // construction would resolve its carrier by variant name and produce the
+    // declaring type instead, so the emitted handler must name the result.
+    const { registry, operations, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data StrList
+    Nil
+    Cons head: Nat rest: StrList
+
+data IntList
+    Nil
+    Cons head: Nat rest: Family
+
+    map toStr <out: StrList>
+        head h -> Succ pred: h
+`)
+    assertEquals(operations.length, 1)
+    assertEquals(operations[0]?.resultType.toString(), "StrList")
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:IntList. fold [IntList] e { Nil() -> #StrList Nil(), Cons(head rest) -> #StrList Cons(Succ(head), rest) }",
+    )
+    const forest = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry).parseWith(
+            "#toStr(Cons(Zero(), Nil()))",
+            new ValueEnv(),
+        ),
+    ]
+    assertEquals(forest.length, 1)
+    assertEquals((forest[0] as VariantVal).dataType.name, "StrList")
+})
+
+Deno.test("elaborate: a map naming a field only some variants declare copies the rest", () => {
+    // The whole reason for the field-keyed form: one transform, applied wherever
+    // the field appears, with every other variant copied as-is.
+    const { operations } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data Shape
+    Dot
+    Line x: Nat
+    Label y: Nat
+
+    map bump <out: Shape>
+        x v -> Succ pred: v
+`)
+    assertEquals(operations.length, 1)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:Shape. fold [Shape] e { Dot() -> #Shape Dot(), Line(x) -> #Shape Line(Succ(x)), Label(y) -> #Shape Label(y) }",
+    )
+})
+
+Deno.test("elaborate: a map whose out: has a different shape cannot be rebuilt", () => {
+    // `out:` may name another carrier only when its variants answer the source's
+    // one-for-one. Flattening a `Tree` into a `List` changes the shapes, and the
+    // arm that states that collapse belongs to a `fold`.
+    const result = elaborateProgram(
+        new SurfaceParse().parseProgram(`data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat rest: Family
+
+data Tree
+    Leaf
+    Node left: Family right: Family
+
+    map bad <out: List>
+        left l -> l
+`)!,
+    )
+    assertEquals(result.ok, false)
+    assert(
+        (result.errors[0]?.message ?? "").includes("List"),
+        `expected the declared result named: ${result.errors[0]?.message}`,
+    )
+})
+
+Deno.test("elaborate: a map's `in:` is an extra curried argument the transform reads", () => {
+    // `scale` needs its factor, so a map takes an argument exactly as a fold
+    // does: one more lambda around the fold, named `in_` in the core and read
+    // from a transform body as `in`.
+    const { registry, operations, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data Box
+    Box contents: Nat
+
+    map wrap <in: Nat, out: Box>
+        contents c -> in
+`)
+    assertEquals(operations.length, 1)
+    assertEquals(operations[0]?.paramTypes.map((t) => t.toString()), ["Box", "Nat"])
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:Box. \\in_:Nat. fold [Box] e { Box(contents) -> #Box Box(in_) }",
+    )
+    const eval_ = (source: string) => [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry).parseWith(
+            source,
+            new ValueEnv(),
+        ),
+    ]
+    assertEquals(
+        (eval_("#wrap(Box(Zero()), Succ(Zero()))")[0] as VariantVal).renderSource(),
+        "Box(Succ(Zero()))",
+    )
+    assertEquals(
+        (eval_("#wrap(Box(Zero()), Zero())")[0] as VariantVal).renderSource(),
+        "Box(Zero())",
+    )
+})
+
+Deno.test("elaborate: a map's `in:` binder does not collide with a field named `in_`", () => {
+    // The core handler binds the variant's fields, so a field spelled `in_` would
+    // shadow the lambda carrying the map's extra argument — and a transform that
+    // wrote `in` would silently read the field instead. The binder is hygienic
+    // against the field set, exactly as a fold's is.
+    const { registry, operations, opRegistry } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+
+data Box
+    Box in_: Nat
+
+    map scale <in: Nat, out: Box>
+        in_ c -> in
+`)
+    assertEquals(operations.length, 1)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:Box. \\in__:Nat. fold [Box] e { Box(in_) -> #Box Box(in__) }",
+    )
+    // The value distinguishes the two readings: the argument is `Succ(Zero())`
+    // and the field is `Zero()`, so reading the field would answer `Box(Zero())`.
+    const value = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry).parseWith(
+            "#scale(Box(Zero()), Succ(Zero()))",
+            new ValueEnv(),
+        ),
+    ][0] as VariantVal
+    assertEquals(value.renderSource(), "Box(Succ(Zero()))")
+})
+
+Deno.test("resolve: reading `in` in a map transform names the missing key", () => {
+    // The complement of the test above: `in` is in scope only where the map
+    // declares it, so the same body without the key is `unknown-operation`.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+data Box
+    Box contents: Nat
+    map wrap <out: Box>
+        contents c -> in
+`),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: `inverse:` is a map-only key", () => {
+    // The key describes a map's partner. A fold has no inverse semantics, so
+    // accepting the key would record something nothing reads.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <inverse: #double, out: Nat>
+        Zero -> Zero
+        Succ pred -> pred
+`).filter((r) => r === "unknown-spec-key"),
+        ["unknown-spec-key"],
+    )
+})
+
+Deno.test("resolve: an inverse pairs one-to-one, and a mutual claim is one pair", () => {
+    // The pair is what the round trip is stated over, so a second map claiming
+    // the same partner leaves which pair is meant ambiguous.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+data Box
+    Box contents: Nat
+    map dbl <out: Box>
+        contents c -> c
+    map half <out: Box, inverse: #dbl>
+        contents c -> c
+    map third <out: Box, inverse: #dbl>
+        contents c -> c
+`),
+        ["duplicate-inverse"],
+    )
+    // A mutual claim states ONE pair from both sides, so both keys are accepted.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+data Box
+    Box contents: Nat
+    map a <out: Box, inverse: #b>
+        contents c -> c
+    map b <out: Box, inverse: #a>
+        contents c -> c
+`),
+        [],
+    )
+})
+
+Deno.test("elaborate: a field declared at two types cannot be transformed", () => {
+    // One transform has one type, and a field declared by several variants has no
+    // single type unless they agree. A map has no variant in hand to say which
+    // the author meant, so the declaration is what has to be unambiguous.
+    const result = elaborateProgram(
+        new SurfaceParse().parseProgram(`data Nat
+    Zero
+    Succ pred: Family
+
+data Box
+    Box contents: Nat
+
+data Shape
+    Dot
+    Line x: Nat
+    Lab x: Box
+
+    map f <out: Shape>
+        x v -> v
+`)!,
+    )
+    assertEquals(result.ok, false)
+    assert(
+        (result.errors[0]?.message ?? "").includes("more than one type"),
+        `expected the conflict named: ${result.errors[0]?.message}`,
+    )
+})
+
+Deno.test("elaborate: a map is an operation a body may send to", () => {
+    // A map elaborates to an operation, so its name is one a body can call —
+    // the same footing a fold's name is on. Before maps elaborated they
+    // contributed nothing to the declared-operation set, so this send resolved
+    // as `unknown-operation` while the map itself installed.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+data List
+    Nil
+    Cons head: Nat rest: Family
+    map inc <out: List>
+        head h -> Succ pred: h
+    fold incHead <out: List>
+        Nil -> Nil
+        Cons head rest -> rest inc
+`),
+        [],
     )
 })
 

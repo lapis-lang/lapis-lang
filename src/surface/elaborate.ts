@@ -42,7 +42,9 @@ import type {
     Construction,
     DataDecl,
     Expr,
+    FieldTransform,
     FoldDecl,
+    MapDecl,
     Primary,
     SurfaceProgram,
 } from "./ast.ts"
@@ -59,7 +61,7 @@ export interface ElaboratedOperation {
     /** The defining LC term, as concrete syntax. */
     readonly definition: string
     /** The surface declaration this operation came from. */
-    readonly source: FoldDecl
+    readonly source: FoldDecl | MapDecl
     /**
      * Why this operation cannot be installed, when the failure is decided during
      * elaboration rather than by `Ω`'s own check.
@@ -310,11 +312,11 @@ function handleFor<T>(name: string, handles: ReadonlyMap<string, T>): T {
 // ── Folds ────────────────────────────────────────────────────────────────────
 
 /**
- * Every `fold` in a declaration, elaborated to an operation definition.
+ * Every `fold` and `map` in a declaration, elaborated to an operation definition.
  *
- * Each fold is elaborated and then handed to the install step, which decides
- * whether it holds up. Whether the definition agrees with the signature is the
- * install step's question, so nothing is filtered here.
+ * Each is elaborated and then handed to the install step, which decides whether
+ * it holds up. Whether the definition agrees with the signature is the install
+ * step's question, so nothing is filtered here.
  */
 function elaborateFolds(
     decl: DataDecl,
@@ -324,9 +326,20 @@ function elaborateFolds(
     const self = types.find((t) => t.name === decl.name)
     if (self === undefined) return []
     const published = publishedHandles(types)
-    return decl.items.flatMap((item) =>
-        item.kind === "foldDecl" ? [elaborateFold(item, decl, self, published, registry)] : []
-    )
+    return decl.items.flatMap((item) => {
+        if (item.kind === "foldDecl") {
+            return [elaborateFold(item, decl, self, published, registry)]
+        }
+        if (item.kind === "mapDecl") {
+            const operation = elaborateMap(item, decl, self, published)
+            // A map this pass cannot spell is reported rather than dropped: the
+            // declaration parses and resolves, so silence is the one outcome
+            // that leaves an author with a `map` that does nothing and no
+            // diagnostic saying so.
+            return operation === undefined ? [] : [operation]
+        }
+        return []
+    })
 }
 
 /**
@@ -388,11 +401,14 @@ function elaborateFold(
     const declared = declaredSpecType(fold, "out", decl.name, published)
     const shape = { name: fold.name, paramTypes, definition, source: fold }
     // What typing one arm needs: its variant's fields at their declared types
-    // (a recursive field bound to the carrier), the fold's extra parameters, and
-    // the registry the body's own names resolve against.
+    // (a recursive field bound to σ), the fold's extra parameters, and the
+    // registry the body's own names resolve against. σ seeds at the carrier for
+    // the omitted-`out:` inference, which reads agreement rather than a
+    // declaration.
     const context: FoldContext = {
         registry,
         carrier: self,
+        substitution: self,
         parameterTypes: paramTypes.slice(1),
         render: ctx,
     }
@@ -419,6 +435,160 @@ function elaborateFold(
     return armError === undefined
         ? { ...shape, resultType: declared }
         : { ...shape, resultType: declared, error: armError }
+}
+
+// ── Maps ────────────────────────────────────────────────────────────────────
+
+/**
+ * The field a transform is applied to, with its **declared** type.
+ *
+ * A field may be declared by several variants at different types (`Line x: Nat`
+ * beside `Label x: Text`), so a transform has no single type unless they agree.
+ * The first declaring variant answers, and a disagreement is reported rather
+ * than resolved by position: a `map` has no variant in hand to say which one the
+ * author meant.
+ */
+function fieldTypeOf(
+    carrier: DataType,
+    fieldName: string,
+): { readonly type: Type } | { readonly conflict: readonly string[] } {
+    const declared: Type[] = []
+    for (const variant of carrier.variants) {
+        for (const field of variant.fields) {
+            if (field.name !== fieldName) continue
+            if (!declared.some((t) => t.equals(field.type))) declared.push(field.type)
+        }
+    }
+    if (declared.length === 0) return { conflict: [] }
+    if (declared.length > 1) return { conflict: declared.map((t) => t.toString()) }
+    return { type: declared[0]! }
+}
+
+/** A `map`'s result carrier: its `out:`, or the declaring type when omitted. */
+function mapResultType(
+    map: MapDecl,
+    carrier: DataType,
+    ownerName: string,
+    published: ReadonlyMap<string, Type>,
+): Type {
+    return declaredSpecType(map, "out", ownerName, published) ?? carrier
+}
+
+/**
+ * A `map` transform's body variable — the core spelling of the field's current
+ * value.
+ *
+ * The transform binds the author's chosen name (`contents x -> …`), but the core
+ * handler names its bindings by the variant's **fields** (`lc.md` §3.1's
+ * `E-Fold` walk), so `x` is not in scope there. Rewriting the body's references
+ * to the field's own name is what lets one transform serve every variant
+ * declaring that field: each variant's handler binds it under the same name.
+ */
+function renderTransformBody(
+    body: Expr,
+    parameter: string,
+    fieldName: string,
+    ctx: RenderCtx,
+): string {
+    return renderExpr(body, { ...ctx, alias: { name: parameter, as: fieldName } })
+}
+
+/**
+ * A `map` → an operation whose definition is a fold that rebuilds each variant
+ * with its transformed fields.
+ *
+ * `map inc <out: List>` over `List = μ α. Nil | Cons(head: Nat, rest: α)` emits
+ *
+ * ```
+ * \e:List. fold [List] e { Nil() -> Nil(), Cons(head rest) -> Cons((Succ(head)), rest) }
+ * ```
+ *
+ * Every field the map does not name is passed through unchanged, and a `Family`
+ * field is passed as its binding — it already holds the folded subterm, so the
+ * descent is the fold's induction rather than anything this emitter writes.
+ *
+ * The result carrier is the `out:`, which may differ from the declaring type:
+ * that is a **self-map** when it is the carrier itself and a map to another type
+ * (`toString`) otherwise. A carrier whose variant set does not answer one-for-one
+ * is not a map at all — flattening a `Tree` into a `List` changes the shapes, and
+ * the arm that states the collapse belongs to a `fold`.
+ */
+function elaborateMap(
+    map: MapDecl,
+    decl: DataDecl,
+    carrier: DataType,
+    published: ReadonlyMap<string, Type>,
+): ElaboratedOperation {
+    const resultType = mapResultType(map, carrier, decl.name, published)
+    const transforms = new Map<string, FieldTransform>(
+        map.transforms.map((t) => [t.field, t]),
+    )
+    // A map may take one extra argument (`scale` needs its factor). It is a
+    // lambda around the whole fold, exactly as a fold's `in:` is
+    // (`elaboration.md` §3.1), so the transform bodies read it as `in`.
+    const parameterName = map.spec?.entries.some((e) => e.key === "in") ? "in" : undefined
+    const parameterType = parameterName === undefined
+        ? undefined
+        : declaredSpecType(map, "in", decl.name, published)
+    // The handler binds the variant's fields, so the `in:` lambda needs a name
+    // none of them uses — a field called `in_` would otherwise shadow it and a
+    // transform writing `in` would read the field instead (`emittedInBinding`'s
+    // hygiene rule, applied to a map's field set).
+    const inBinding = freeInBinding(
+        new Set(carrier.variants.flatMap((v) => v.fields.map((f) => f.name))),
+    )
+    const ctx: RenderCtx = { decl, published, carrier, inBinding }
+    // A map whose `out:` is a different carrier must **name** it: the core's bare
+    // construction resolves its carrier by variant name, so every rebuilt value
+    // would otherwise belong to the declaring type. A self-map says the name
+    // anyway, so both cases read the same in the emitted text.
+    const constructed = `${OP_NAME_SIGIL}${resultType.toString()} `
+
+    // A field whose declaration disagrees with itself cannot be typed. Decided
+    // here, with the declarations in hand.
+    const fieldProblems: string[] = []
+    for (const transform of map.transforms) {
+        const resolved = fieldTypeOf(carrier, transform.field)
+        if ("conflict" in resolved) {
+            fieldProblems.push(
+                resolved.conflict.length === 0
+                    ? `transforms "${transform.field}", which no variant of "${decl.name}" ` +
+                        `declares`
+                    : `transforms "${transform.field}", which "${decl.name}" declares at more ` +
+                        `than one type (${resolved.conflict.join(", ")}) — a transform has one ` +
+                        `type, so the variants must agree`,
+            )
+        }
+    }
+
+    const handlers = carrier.variants.map((variant) => {
+        const args = variant.fields.map((field) => {
+            const transform = transforms.get(field.name)
+            return transform === undefined
+                ? field.name
+                : renderTransformBody(transform.body, transform.param, field.name, ctx)
+        })
+        const binders = variant.fields.map((f) => f.name).join(" ")
+        return `${variant.name}(${binders}) -> ${constructed}${variant.name}(${args.join(", ")})`
+    })
+
+    const shape = {
+        name: map.name,
+        // The carrier is the first parameter — an operation's receiver — and
+        // `in:` adds one, exactly as for a fold (`elaboration.md` §3.1).
+        paramTypes:
+            (parameterType === undefined ? [carrier] : [carrier, parameterType]) as readonly Type[],
+        resultType,
+        definition: `${
+            lambdaChain(
+                decl.name,
+                parameterName === undefined ? [] : [inBinding],
+                parameterType === undefined ? [] : [parameterType],
+            )
+        }fold [${decl.name}] e { ${handlers.join(", ")} }`,
+        source: map,
+    }
+    return fieldProblems.length === 0 ? shape : { ...shape, error: fieldProblems.join("; ") }
 }
 
 /** The result of reading a fold's result type off its definition. */
@@ -475,8 +645,14 @@ function firstArmNotProducing(
     declared: Type,
     context: FoldContext,
 ): string | undefined {
+    // `T-Fold` types an arm over the fold's result: `Fᵢ(σ)[α := σ] → σ` (`lc.md`
+    // §5.2), so a recursive field stands for σ, not for the carrier. Naming the
+    // carrier here rejects every arm that returns a folded subterm under an
+    // `out:` unlike the carrier — a shape-changing fold, which is what a map to
+    // another type elaborates to.
+    const atResult = { ...context, substitution: declared }
     for (const arm of fold.arms) {
-        const produced = armBodyType(arm, context)
+        const produced = armBodyType(arm, atResult)
         if (produced === undefined || produced instanceof AnyType) continue
         if (isSubtype(produced, declared)) continue
         return `the arm for "${arm.head.variant ?? "_"}" returns ${produced}, ` +
@@ -494,11 +670,16 @@ function isAnyTypedArm(arm: CaseArm, context: FoldContext): boolean {
  * One fold arm body's type, with the arm's bindings in scope.
  *
  * The bindings are the variant's fields at their **declared** types, plus the
- * fold's `in:` parameter. A recursive (`Family`) field is bound to the carrier:
- * the fixpoint rebinds it to `σ`, and `σ` is what the arm's own result
- * contributes, so the carrier is the seed reading — enough to tell an `Any` arm
- * from a disagreeing one, which is all this is used for. The typing rule itself
- * is `T-Fold`'s fixpoint and is unchanged; this never decides a fold's type.
+ * fold's `in:` parameter. A recursive (`Family`) field is bound to the type the
+ * arm's own result contributes — `T-Fold`'s σ, which `context.substitution`
+ * names (`lc.md` §5.2). Typing it at the carrier instead is only sound while σ
+ * *is* the carrier, which is why that substitution went unnoticed.
+ *
+ * Two callers want two different σ. Deciding whether the arms **agree with each
+ * other** seeds the fixpoint at the carrier: a seed cannot move a fixpoint's
+ * limit, and every arm must type before any agreement is meaningful. Deciding
+ * whether one arm satisfies a **declared** `out:` passes that type, because it
+ * is the σ the premise substitutes and no fixpoint intervenes.
  *
  * `undefined` means the body does not type-check on its own, which the
  * signature/definition verdict reports.
@@ -506,11 +687,11 @@ function isAnyTypedArm(arm: CaseArm, context: FoldContext): boolean {
 function armBodyType(arm: CaseArm, context: FoldContext): Type | undefined {
     const variant = context.carrier.findVariant(arm.head.variant ?? "")
     if (variant === undefined) return undefined
-    // A recursive field arrives already folded, so it is the carrier here. The
-    // same list is the lambda chain's annotations and the declared parameters, so
+    // A recursive field arrives already folded, so it is σ here. The same list is
+    // the lambda chain's annotations and the declared parameters, so
     // `peelDeclaredParameters` sees them agree and the residue is the body's type.
     const fieldTypes = variant.fields.map((field) =>
-        field.type instanceof FamilyType ? context.carrier as Type : field.type
+        field.type instanceof FamilyType ? context.substitution : field.type
     )
     const binders = fieldTypes.map((type, i) => `\\${armBinderName(arm, variant, i)}:${type}. `)
     const parameters = context.parameterTypes.map((type) =>
@@ -532,8 +713,14 @@ function armBodyType(arm: CaseArm, context: FoldContext): Type | undefined {
 /** What an arm-body typing needs beyond the renderer. */
 interface FoldContext {
     readonly registry: TypeRegistry
-    /** The carrier — what a recursive field is bound to. */
+    /** The carrier — the fold's first parameter, and the σ seed for agreement. */
     readonly carrier: DataType
+    /**
+     * What a recursive field stands for while one arm is typed — `T-Fold`'s σ.
+     * The carrier when the question is whether the arms agree; the declared
+     * `out:` when the question is whether one arm produces it.
+     */
+    readonly substitution: Type
     readonly parameterTypes: readonly Type[]
     readonly render: RenderCtx
 }
@@ -563,6 +750,18 @@ function emittedInBinding(fold: FoldDecl): string {
     for (const arm of fold.arms) {
         for (const binding of arm.head.bindings) bound.add(binding)
     }
+    return freeInBinding(bound)
+}
+
+/**
+ * The first `in_`-suffixed spelling that `bound` does not already use.
+ *
+ * A `map` needs the same hygiene as a fold: its handler binds the variant's
+ * fields, so a field named `in_` would shadow the lambda that carries the map's
+ * extra argument, and a transform that wrote `in` would silently read the field.
+ * The candidates are checked in order and the first free one wins.
+ */
+function freeInBinding(bound: ReadonlySet<string>): string {
     for (const candidate of ["in_", "in__", "in___", "in____"]) {
         if (!bound.has(candidate)) return candidate
     }
@@ -625,7 +824,7 @@ function specType(
  * never reached.
  */
 function declaredSpecType(
-    fold: FoldDecl,
+    fold: FoldDecl | MapDecl,
     key: "in" | "out",
     ownerName: string,
     published: ReadonlyMap<string, Type>,
@@ -651,6 +850,18 @@ interface RenderCtx {
     readonly carrier: DataType
     /** The core spelling of the fold's extra argument — see `emittedInBinding`. */
     readonly inBinding: string
+    /**
+     * A name the enclosing emission renames — a `map` transform's own binding
+     * for the field it rewrites.
+     *
+     * The core handler binds the variant's fields (`lc.md` §3.1), so a transform
+     * may not choose its own name: one transform serves every variant that
+     * declares the field, and each of those handlers binds it under the field's
+     * name. The transform's body therefore renders with its parameter rewritten
+     * to the field, which is what lets `contents x -> x * 2` work regardless of
+     * what the author called the value.
+     */
+    readonly alias?: { readonly name: string; readonly as: string }
 }
 
 /**
@@ -796,6 +1007,10 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // The fold's extra argument: same rename as its binder, or the two
             // would disagree.
             if (primary.name === "in") return ctx.inBinding
+            // A `map` transform's parameter stands for the field the handler
+            // binds, so it renders as that field rather than as the name the
+            // author chose.
+            if (ctx.alias !== undefined && primary.name === ctx.alias.name) return ctx.alias.as
             return primary.name
         case "variantRef":
             // A zero-field variant is a *construction* in the core, not a bare
@@ -846,6 +1061,16 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // cannot be passed), so this arm is unreachable on a resolved,
             // elaborated program; it stays a name rather than inventing a
             // spelling that would not parse.
+            //
+            // A `map` transform's parameter arrives here: a bare lowercase name
+            // is an `opRef`, and the handler binds it under the field's name, so
+            // the rename applies before the qualifier question.
+            if (
+                ctx.alias !== undefined && primary.qualifier === undefined &&
+                primary.name === ctx.alias.name
+            ) {
+                return ctx.alias.as
+            }
             return primary.qualifier === undefined
                 ? primary.name
                 : `${primary.qualifier} ${primary.name}`

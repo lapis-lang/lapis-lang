@@ -154,8 +154,15 @@ export type SpecEntry =
     | { readonly key: string; readonly kind: "type"; readonly type: AtomType }
     /** `properties: (…), <flags>` — an expression value. */
     | { readonly key: string; readonly kind: "expr"; readonly value: Expr }
-    /** `aux: #name` — a zygomorphism's auxiliary fold reference. */
-    | { readonly key: string; readonly kind: "aux"; readonly name: string }
+    /**
+     * `#name` — a reference to an operation, not a call of it.
+     *
+     * The sigil is what tells a reference apart from an application: `Foo bar`
+     * applies (or constructs), while `#bar` names the operation itself. Every
+     * spec key that takes an operation uses this one kind — `aux: #d` and
+     * `inverse: #f` differ in what they mean, not in what they admit.
+     */
+    | { readonly key: string; readonly kind: "ref"; readonly name: string }
     /** `para` / `histo` — a bare flag. */
     | { readonly key: string; readonly kind: "flag" }
 
