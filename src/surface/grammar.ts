@@ -477,7 +477,9 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     /**
      * Two body forms: inline after `|` on the head's line, or indented to 12 on
      * the next. Any `ident*` head is accepted — the bindable-name set per clause
-     * kind is a resolution rule, not a parse rule.
+     * kind is a resolution rule, not a parse rule — including an empty one: a
+     * clause whose predicate needs none of the machinery's names writes `|` or
+     * an indented body and no names at all.
      */
     @rule
     protected contractClauseProd(column: number): Parser<ContractClause & { itemKind: "clause" }> {
@@ -491,10 +493,20 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             ),
             hws,
             char(":"),
-            hws,
-            this.identRun(),
+            // The head is optional as a whole, and the optionality sits OUTSIDE
+            // both the repetition and the whitespace that precedes it. An
+            // empty-matching separator inside `identRun`'s `many()` is what
+            // makes n names segment hundreds of ways; and a `hws` left outside
+            // the `or` would sit beside `clauseBody`'s own leading `hws`, so one
+            // run of spaces would split between them n+1 ways. The two
+            // alternatives are disjoint on their first character — a `|` or a
+            // line end opens the body, a name cannot begin either.
+            or(
+                seq(hws, this.identRun()).map(([, names]) => names as string[]),
+                epsilon<string[]>([]),
+            ),
             this.clauseBody(),
-        ).map(([, kind, , , , bindings, body]) => ({
+        ).map(([, kind, , , bindings, body]) => ({
             itemKind: "clause" as const,
             kind: kind as ContractClause["kind"],
             bindings: bindings as string[],
@@ -509,14 +521,21 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             seq(hws, char("|"), hws1, this.exprProd(ARM_BODY_COLUMN), lineEnd)
                 .map((parts) => parts[3] as Expr),
             // Indented: an optional `|`, the line end, then column 12.
+            //
+            // No leading `hws` here: `lineEnd` already begins with one, so a
+            // second would split one run of trailing whitespace between them
+            // n+1 ways — the same defect `surface-grammar.md` §2.7 records for
+            // the line-end rule itself. Reaching this arm with no comment and no
+            // `|` needs the head to be empty or absent, but a named head reaches
+            // it too (`demands: self` and nothing else on the line), so the split
+            // was always reachable.
             seq(
-                hws,
-                char("|").opt(),
+                hws.then(char("|")).opt(),
                 lineEnd,
                 spaces(ARM_BODY_COLUMN),
                 this.exprProd(ARM_BODY_COLUMN),
             )
-                .map((parts) => parts[4] as Expr),
+                .map((parts) => parts[3] as Expr),
         )
     }
 

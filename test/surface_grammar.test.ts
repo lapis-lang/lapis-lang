@@ -586,6 +586,74 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
     assertEquals(fold.contractClauses[0]?.bindings, ["self", "old", "result"])
 })
 
+Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
+    // A clause whose predicate needs none of the machinery's names writes no
+    // head at all: the `|` (or the line end) opens the body where the first
+    // name would otherwise start. The head is optional as a whole, and each
+    // spelling must have exactly one derivation — an optional head beside a
+    // whitespace production that `clauseBody` also starts with would split one
+    // run of spaces between them.
+    for (
+        const clause of [
+            "demands: | Zero",
+            "demands: |\n            Zero",
+            "demands:\n            Zero",
+        ]
+    ) {
+        const source = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        ${clause}
+        Zero -> Zero
+        Succ pred -> pred
+`
+        const { forest } = new SurfaceParse().parseToTree(source)
+        assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
+        const fold = foldOf(dataOf(source))
+        assertEquals(fold.contractClauses.length, 1)
+        assertEquals(fold.contractClauses[0]?.bindings, [])
+    }
+})
+
+Deno.test("foldDecl: a named clause head still stops at the `|`", () => {
+    // The negative control for the optional head: the zero-binding alternative
+    // must not swallow a name, and a name must not be read as part of the body.
+    const fold = foldOf(dataOf(`data Stack
+    Empty
+    fold size <out: Any>
+        demands: self old | result
+        Empty -> nil
+`))
+    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old"])
+})
+
+Deno.test("foldDecl: an indented clause body has exactly one derivation", () => {
+    // Trailing whitespace before an indented body was segmented two ways: the
+    // body's own leading space production beside `lineEnd`, which already begins
+    // with one. n trailing spaces gave n+1 derivations, and a trailing comment
+    // doubled that — the same `(n+1)^k` split `surface-grammar.md` §2.7 records
+    // for the line-end rule. Both heads reach it, so both are pinned.
+    for (const clause of ["demands: | Zero", "demands: self | Zero"]) {
+        for (const spaces of ["", " ", "   "]) {
+            for (const comment of ["", " /* note */"]) {
+                const head = clause.split(" | ")[0]!
+                const source = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        ${head}${spaces}${comment}
+            Zero
+        Zero -> Zero
+        Succ pred -> pred
+`
+                const { forest } = new SurfaceParse().parseToTree(source)
+                assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
+            }
+        }
+    }
+})
+
 // ── Expressions (§3) ────────────────────────────────────────────────────────
 
 /** Parse an expression by wrapping it as a fold arm body. */

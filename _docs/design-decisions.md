@@ -884,6 +884,22 @@ of "is this well formed" is the defect, not the fix.
   function-typed _result_ is legal and is the one case where the definition has more lambdas than
   the declared arity; there the residue must equal the declared result, since that is what callers
   are promised.
+- **A clause-bearing operation is reported, not silently accepted — and still installed.** No
+  contract clause elaborates: `demands:`/`ensures:`/`invariant:`/`rescue:` are specified
+  (`elaboration.md` §5) and implemented nowhere, so a clause-bearing declaration reports
+  `unevaluated-contract`. The distinction that makes the reason necessary is **inert vs. vacuous**:
+  a clause whose body is a genuine always-true predicate (`self | True`) is _vacuous_, and one whose
+  body is `Zero` is neither true nor false because nothing evaluates it at all. Both elaborate to
+  byte-identical terms today, so accepting a clause would be accepting a claim the language never
+  checks. The operation stays in `operations` and in `Ω` all the same: withholding it would make
+  every later body that calls it fail as an undeclared operation, blaming the wrong declaration. The
+  work is the contracts stage, `prelude.md` §5.1.
+- **`Ω` membership and the verdict come apart for exactly one reason.** "An `Ω` holding only the
+  operations that passed" is the general invariant, and `unevaluated-contract` is its single
+  exception: `ok` is `errors.length === 0`, so a clause-bearing operation is in `Ω` while the
+  program's verdict is false. The two answers are not in conflict — the operation is well formed
+  (`Ω`) and the clause is not honoured (`ok`) — but a caller that reads `ok` as "every `Ω` entry
+  passed" is now wrong, and this is the only reason for which that is so.
 
 ## Citing the specification
 

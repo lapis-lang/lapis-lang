@@ -1954,6 +1954,78 @@ Deno.test("elaborate: an operation the core cannot install is `not-well-formed`"
     assertEquals(result.errors[0]?.operation, "size")
 })
 
+// ── Contract clauses ────────────────────────────────────────────────────────
+
+/**
+ * A clause-bearing fold, and the same fold without one.
+ *
+ * The clause's body is `Zero`, which is not even a predicate — nothing type-checks
+ * it. That is the point: the clause is not weakened or optimised away, it never
+ * reaches the emitted term, so a `demands:` clause that is false, true, or
+ * ill-typed all elaborate the same way.
+ */
+const CLAUSED_SIZE = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        demands: self | Zero
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+`
+
+const UNCLAUSED_SIZE = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        Zero -> Zero
+        Succ pred -> Succ pred: pred
+`
+
+Deno.test("elaborate: a contract clause is reported, not silently dropped", () => {
+    const result = pipeline(CLAUSED_SIZE)
+    assertEquals(result.ok, false)
+    assertEquals(result.errors.map((e) => e.reason), ["unevaluated-contract"])
+    assertEquals(result.errors[0]?.operation, "size")
+    // The message says the clause guards nothing and why, or the author cannot
+    // tell whether their clause is wrong or simply unimplemented.
+    assert(result.errors[0]?.message.includes("contract elaboration"), result.errors[0]?.message)
+})
+
+Deno.test("elaborate: the same fold without a clause is unaffected", () => {
+    // The control for the test above: the rejection is the clause's presence,
+    // not the fold's shape.
+    const result = pipeline(UNCLAUSED_SIZE)
+    assertEquals(result.ok, true)
+    assertEquals(result.errors, [])
+    assertEquals(result.opRegistry.unique("size") !== undefined, true)
+})
+
+Deno.test("elaborate: a clause-bearing operation still installs in `Ω`", () => {
+    // Withholding it would make every later body that calls `size` fail as an
+    // undeclared operation, blaming the wrong declaration for its absence.
+    const result = pipeline(CLAUSED_SIZE)
+    assertEquals(result.operations.length, 1)
+    assertEquals(result.opRegistry.unique("size") !== undefined, true)
+})
+
+Deno.test("elaborate: a clause adds nothing to the emitted definition", () => {
+    // The claim the rejection rests on: the two definitions are byte-identical,
+    // so there is no half-applied contract to reason about.
+    const claused = pipeline(CLAUSED_SIZE).operations[0]?.definition
+    const plain = pipeline(UNCLAUSED_SIZE).operations[0]?.definition
+    assertEquals(claused, plain)
+})
+
+Deno.test("elaborate: the clause's body is not type-checked as a predicate", () => {
+    // `Zero` is a `Nat`, and a `demands:` body must be `Bool`-valued. Nothing
+    // notices — which is why accepting the clause would be accepting a claim
+    // the language never checks (`overview.md` §12.98). Pinned so that
+    // elaboration's arrival changes this test rather than quietly adding a check
+    // nobody promised.
+    const result = pipeline(CLAUSED_SIZE)
+    assertEquals(result.errors.map((e) => e.reason), ["unevaluated-contract"])
+})
+
 // ── AST shape ───────────────────────────────────────────────────────────────
 
 Deno.test("pipeline: the AST is what the passes consume, not the token tree", () => {

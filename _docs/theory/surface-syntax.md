@@ -217,7 +217,9 @@ A comment's **position is its grade**:
   that expression produces. Documentation-grade; the language never checks it. The checker is the
   future doc-example harness (evaluate the fragment, compare the record), not the compiler —
   comments are consumed at statement boundaries and appear in no semantic grammar. In-source claims
-  about results route to contracts (`ensures:`/`invariant:`/`demands:`), which ARE checked.
+  about results route to contracts (`ensures:`/`invariant:`/`demands:`), which are the language's
+  own claim forms — and which are documented in advance of their elaboration (`elaboration.md` §5,
+  `prelude.md` §5.1), so a clause is resolved and reported today rather than run.
 - **Own-line** (above a construct) — a _prose comment_: it describes the construct below it (the
   next declaration or body line at greater-or-equal indent). The example's first line shows the
   prose grade: it describes the expression below; the second line's trailing comment is the result
@@ -734,9 +736,12 @@ fold opName <spec>
 
 Contract clauses (`invariant:`, `demands:`, `ensures:`, `rescue:`) appear before case arms, one per
 line, each with an indented body one column deeper than the clause (like a multi-line case arm — the
-clause's expression is always forced by the fold machinery, so it needs no literal). Each case arm
-is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase) or `_` (the
-discard, §1.2). The body is either inline (same line after `->`) or indented on the next line.
+clause's expression is always forced by the fold machinery, so it needs no literal). A clause's head
+is a list of names the machinery supplies, and it **may be empty**: a predicate that needs none of
+them writes `demands: | expr` or `demands:` followed by the indented body, and no names at all. Each
+case arm is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase) or
+`_` (the discard, §1.2). The body is either inline (same line after `->`) or indented on the next
+line.
 
 ```mermaid
 flowchart TD
