@@ -746,12 +746,25 @@ E(⊕) ∋ involutory:   (arity 1)
 
 E(⊗) ∋ distributive:⊕:    (relational law — two operations)
    ⊢ ⊗(a, ⊕(b, c)) ≡ ⊕(⊗(a, b), ⊗(a, c))
+
+E(⊕) ∋ inverse:f:         (relational law — two operations)
+   ⊢ f(⊕(a)) ≡ a        ⊢ ⊕(f(a)) ≡ a
 ```
 
+**`inverse:f` is a round-trip claim in both directions.** `x half` declaring `inverse: dbl` says
+`dbl(half(a)) ≡ a` and `half(dbl(a)) ≡ a` — the same two equations a section/retraction pair
+carries, asserted in one entry. It subsumes `involutory` when `f = ⊕` (`⊕(⊕(a)) ≡ a`, the arity-1
+special case), and it is the axiom a `merge` pipeline would consume when adjacent maps cancel
+(`semantics.md` §5.5) — **intended, not implemented**: no optimizer exists, so nothing consumes it
+(`overview.md` §12.42, [#128](https://github.com/lapis-lang/lapis-lang/issues/128)). `inverse` takes
+an operation name, so it is relational in the same sense `distributive:⊕` is: `Ω` must carry both
+signatures, and two maps declaring themselves each other's inverse are a 1:1 pair rather than two
+independent claims.
+
 **Unary vs. relational.** `associative`/`commutative`/`identity`/`idempotent`/`involutory` are
-**intrinsic** laws about one operation. `distributive:⊕` is **relational** — a law _between_ two
-operations, requiring `Ω` to carry both signatures. The core representation keeps the two distinct
-(different axiom schemas, different screen arities).
+**intrinsic** laws about one operation. `distributive:⊕` and `inverse:f` are **relational** — laws
+_between_ two operations, requiring `Ω` to carry both signatures. The core representation keeps the
+two distinct (different axiom schemas, different screen arities).
 
 ### 7.3 Evaluation vs. equivalence vs. optimization
 

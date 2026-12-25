@@ -218,6 +218,7 @@ const SCHEMA_NAMES: Record<LawKind, readonly string[]> = {
     involutory: ["a"],
     absorbing: ["a"],
     distributive: ["a", "b", "c"],
+    inverse: ["a"],
 }
 
 /**
@@ -302,6 +303,16 @@ function instantiate(
                 rho,
                 bindings: bindingsRendered,
             }]
+        }
+        case "inverse": {
+            // `inverse: f` is a round trip in BOTH directions (`lc.md` §7.2):
+            // f(⊕(a)) ≡ a AND ⊕(f(a)) ≡ a. One direction would pass a section
+            // with no retraction — a false axiom in `E`.
+            const f = renderOperationName(law.argument!)
+            return [
+                { left: `${f}(${opName}(a))`, right: `a`, rho, bindings: bindingsRendered },
+                { left: `${opName}(${f}(a))`, right: `a`, rho, bindings: bindingsRendered },
+            ]
         }
     }
 }

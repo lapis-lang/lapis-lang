@@ -816,6 +816,9 @@ export const SCHEMA_VARIABLE_NAMES: Record<LawKind, readonly string[]> = {
     involutory: ["a"],
     absorbing: ["a"],
     distributive: ["a", "b", "c"],
+    // `inverse` carries the arity-1 schema (`lc.md` §7.2's `E(⊕) ∋ inverse:f`),
+    // so it has ONE schema variable — the count `SCHEMA_VARIABLE_COUNT` gives it.
+    inverse: ["a"],
 }
 
 /**
@@ -879,7 +882,8 @@ function schemaMotives(
                 { direction: "right", left: fApp(v("a"), argument!), right: argument! },
             ]
         case "distributive":
-            // Deferred: the two-op schema routes residual —
+        case "inverse":
+            // Deferred: the two-op schemas route residual —
             // the gate refuses relational kinds, so this arm is unreachable
             // through `deriveLaw`; kept for exhaustiveness.
             return []

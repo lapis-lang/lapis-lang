@@ -315,6 +315,12 @@ _useful_ for optimization. Declared laws enter the core's equational theory envi
 [`lc.md`](./lc.md) §7); exploitation is a **directed rewrite** (`↝`) justified by the algebraic
 equivalence judgment `Ω; E ⊢ t ≡ u`, never by an evaluation rule:
 
+> **Intended, not implemented (overview §12.42, #128).** The rewrites below are the optimizer's
+> specification. There is no optimizer: no component in `src/` takes a term and a law and yields a
+> term, so every rule in this list is a target rather than a capability. `merge`, the pipeline two
+> of them rewrite, has no production (#125); and no law installs from source until `properties:`
+> parses (#122). Read what follows as what `E` _licenses_, not what the implementation does.
+
 - **Identity elimination:** `identity:e` on a fold contributes the axiom `⊕(e, a) ≡ a` to `E`. The
   optimizer chooses the eliminating direction: when the identity element is encountered as an
   argument, the operation application is rewritten away (`⊕(e, a) ↝ a`) and the fold is not entered.

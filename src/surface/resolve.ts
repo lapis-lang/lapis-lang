@@ -37,6 +37,7 @@ import type {
     Declaration,
     Expr,
     FoldDecl,
+    MapDecl,
     Primary,
     SpecRecord,
     SurfaceProgram,
@@ -64,10 +65,13 @@ export interface ResolutionError {
         | "selector-mismatch"
         | "arity-mismatch"
         | "field-name-mismatch"
+        | "unknown-field"
         | "duplicate-spec-key"
         | "duplicate-field"
         | "duplicate-binding"
         | "duplicate-transform"
+        | "duplicate-inverse"
+        | "unknown-spec-key"
         | "duplicate-arm"
         | "reserved-binding-name"
         | "wildcard-arm"
@@ -89,6 +93,7 @@ export interface ResolvedData {
     readonly parent?: string
     readonly variants: readonly ResolvedVariant[]
     readonly folds: readonly FoldDecl[]
+    readonly maps: readonly MapDecl[]
 }
 
 /** What a program declares, indexed for resolution. */
@@ -195,8 +200,12 @@ export const BUILTIN_TYPE_NAMES: readonly string[] = [
 export function resolveProgram(program: SurfaceProgram): ResolutionResult {
     const errors: ResolutionError[] = []
     const table = collectTable(program.declarations, errors)
+    // Which operation each map has claimed as its inverse, keyed by the
+    // INVERSE's name. Program-wide because inverses pair one-to-one across the
+    // program, not within one declaration.
+    const inverses = new Map<string, string>()
     for (const decl of program.declarations) {
-        validateDeclaration(decl, table, errors)
+        validateDeclaration(decl, table, errors, inverses)
     }
     return { table, errors, ok: errors.length === 0 }
 }
@@ -255,12 +264,12 @@ function collectTable(
     // does *not* decide is which type's operation a bare name means; that is
     // `Ω`'s keying, not resolution's.
     //
-    // A `map` contributes no entry: a map declaration parses and is dropped
-    // (`surface-grammar.md` §5's declarations row, overview §12.40), so it names
-    // no operation yet. Once maps elaborate, this set gains them.
+    // A `map` contributes an entry just as a fold does: it elaborates to an
+    // operation (`elaboration.md` §4.4), so its name is one a body may send to.
     const operations = new Set<string>()
     for (const data of types.values()) {
         for (const fold of data.folds) operations.add(fold.name)
+        for (const map of data.maps) operations.add(map.name)
     }
 
     // Field names, for the diagnostic that tells a field apart from a selector.
@@ -324,6 +333,7 @@ function isAncestorOf(
 function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
     const variants: ResolvedVariant[] = []
     const folds: FoldDecl[] = []
+    const maps: MapDecl[] = []
     const seen = new Set<string>()
 
     for (const item of decl.items) {
@@ -347,12 +357,15 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
             case "foldDecl":
                 folds.push(item)
                 break
+            case "mapDecl":
+                maps.push(item)
+                break
         }
     }
 
     return decl.parent === undefined
-        ? { name: decl.name, variants, folds }
-        : { name: decl.name, parent: decl.parent, variants, folds }
+        ? { name: decl.name, variants, folds, maps }
+        : { name: decl.name, parent: decl.parent, variants, folds, maps }
 }
 
 /**
@@ -467,6 +480,7 @@ function validateDeclaration(
     decl: Declaration,
     table: DeclarationTable,
     errors: ResolutionError[],
+    inverses: Map<string, string>,
 ): void {
     switch (decl.kind) {
         case "data": {
@@ -474,7 +488,7 @@ function validateDeclaration(
                 requireTypeName(decl.parent, `the parent of "${decl.name}"`, table, errors)
             }
             for (const item of decl.items) {
-                validateBodyItem(decl, item, table, errors)
+                validateBodyItem(decl, item, table, errors, inverses)
             }
             return
         }
@@ -487,6 +501,7 @@ function validateBodyItem(
     item: DataBodyItem,
     table: DeclarationTable,
     errors: ResolutionError[],
+    inverses: Map<string, string>,
 ): void {
     switch (item.kind) {
         case "variantDecl":
@@ -504,10 +519,26 @@ function validateBodyItem(
             // parameters are still binding sites, so they are checked here even
             // though the elaboration has no consumer for them yet.
             if (item.spec !== undefined) {
-                validateSpec(item.spec, `map "${item.name}"`, table, errors)
+                validateSpec(item.spec, `map "${item.name}"`, "map", table, errors)
             }
+            // A transform's key names the field it rewrites, so it must be a field
+            // the declaring type actually has. A key that matches no field would
+            // describe nothing while the declaration still read as if it did.
+            const declaredFields = new Set(
+                table.types.get(decl.name)?.variants.flatMap(
+                    (variant) => variant.fields.map((field) => field.name),
+                ) ?? [],
+            )
             const transformKeys = new Set<string>()
             for (const transform of item.transforms) {
+                if (!declaredFields.has(transform.field)) {
+                    errors.push({
+                        reason: "unknown-field",
+                        message: `\`map ${item.name}\` transforms "${transform.field}", which no ` +
+                            `variant of "${decl.name}" declares — a transform names one of the ` +
+                            `type's fields, or the name has nothing to rewrite`,
+                    })
+                }
                 declareBinding(
                     transform.field,
                     transformKeys,
@@ -523,13 +554,54 @@ function validateBodyItem(
                     errors,
                     true,
                 )
+                // A transform's scope is its own parameter plus, when the map
+                // declares one, `in` — the extra argument the declaration says
+                // the transform takes. Reading `in` without it is an
+                // `unknown-operation` naming the missing key.
                 validateExpression(
                     transform.body,
                     table,
                     errors,
-                    new Set([transform.param]),
+                    declaresInParameter(item)
+                        ? new Set([transform.param, "in"])
+                        : new Set([transform.param]),
                     "map",
                 )
+            }
+            // `inverse: #f` is a pairing claim (laws.ts's `inverse` kind,
+            // `lc.md` §7.2): the named operation must exist, and two maps may not
+            // claim the same partner — the pair is what the round trip is stated
+            // over, so a second claimant leaves which pair is meant ambiguous.
+            //
+            // A **mutual** claim is accepted: `a` saying `inverse: #b` and `b`
+            // saying `inverse: #a` states one pair, and the keys differ so the
+            // uniqueness rule is not the one that applies.
+            const inverse = item.spec?.entries.find((e) => e.key === "inverse")
+            if (inverse !== undefined) {
+                if (inverse.kind !== "ref") {
+                    errors.push({
+                        reason: "unknown-operation",
+                        message: `\`map ${item.name}\` declares \`inverse:\` without a ` +
+                            `\`#name\` — an inverse names the operation it pairs with, ` +
+                            `and a call is not a reference`,
+                    })
+                } else if (!table.operations.has(inverse.name)) {
+                    errors.push({
+                        reason: "unknown-operation",
+                        message: `\`map ${item.name}\` declares \`inverse: #${inverse.name}\`, ` +
+                            `which no type declares — an inverse names an operation`,
+                    })
+                } else if (inverses.has(inverse.name)) {
+                    errors.push({
+                        reason: "duplicate-inverse",
+                        message:
+                            `\`map ${item.name}\` declares \`inverse: #${inverse.name}\`, but ` +
+                            `\`${inverse.name}\` is already the inverse of ` +
+                            `\`${inverses.get(inverse.name)}\` — inverses pair one-to-one`,
+                    })
+                } else {
+                    inverses.set(inverse.name, item.name)
+                }
             }
             return
         }
@@ -554,7 +626,7 @@ function validateFold(
     errors: ResolutionError[],
 ): void {
     if (fold.spec !== undefined) {
-        validateSpec(fold.spec, `fold "${fold.name}"`, table, errors)
+        validateSpec(fold.spec, `fold "${fold.name}"`, "fold", table, errors)
     }
     const resolved = table.types.get(decl.name)
     const declaresIn = declaresInParameter(fold)
@@ -622,8 +694,8 @@ function validateFold(
  * A fold without one has no `in` to read, so naming it there is an error rather
  * than a reference to nothing.
  */
-function declaresInParameter(fold: FoldDecl): boolean {
-    return fold.spec?.entries.some((entry) => entry.key === "in") ?? false
+function declaresInParameter(decl: FoldDecl | MapDecl): boolean {
+    return decl.spec?.entries.some((entry) => entry.key === "in") ?? false
 }
 
 /**
@@ -751,6 +823,7 @@ function validateArmBindings(
 function validateSpec(
     spec: SpecRecord,
     owner: string,
+    ownerKind: "fold" | "map",
     table: DeclarationTable,
     errors: ResolutionError[],
 ): void {
@@ -765,6 +838,17 @@ function validateSpec(
         }
         seen.add(entry.key)
 
+        // `inverse:` describes a `map`'s partner; a fold has no inverse
+        // semantics, so the key would be recorded and never read.
+        if (entry.key === "inverse" && ownerKind !== "map") {
+            errors.push({
+                reason: "unknown-spec-key",
+                message:
+                    `${owner} declares \`inverse:\`, which only a \`map\` takes — a fold has ` +
+                    `no partner to pair with, and the key would be dropped without a word`,
+            })
+        }
+
         if (entry.kind === "type") {
             const context = `the "${entry.key}" of ${owner}`
             validateType(entry.type, context, table, errors)
@@ -772,8 +856,7 @@ function validateSpec(
         // `expr` values (a `properties` record) name operations rather than
         // types; validating those belongs to the law machinery, not to name
         // resolution. The same holds for `aux`'s fold reference: it is a name in
-        // a spec record, not a name in a body, and its operand spelling is
-        // `surface-grammar.md` §3.5's open question (`aux d` vs `aux #d`).
+        // a spec record, not a name in a body.
     }
 }
 
@@ -1028,8 +1111,8 @@ function requireConditionalReference(
         // is the enclosing fold's own `in:` entry.
         errors.push({
             reason: "unknown-operation",
-            message: `\`in\` denotes the fold's \`in:\` parameter, and the enclosing declaration ` +
-                `declares none — add \`in: <type>\` to the fold's spec record`,
+            message: `\`in\` denotes the \`in:\` parameter of the enclosing fold or map, and the ` +
+                `declaration declares none — add \`in: <type>\` to its spec record`,
         })
         return
     }

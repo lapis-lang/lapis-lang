@@ -643,6 +643,14 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * failure, not a silently accepted expression. `aux` takes a `#name`;
      * `properties` takes an expression; `para`/`histo` are bare flags. An
      * unrecognized key falls back to an expression so the resolver can report it.
+     *
+     * A `#name` is a **reference** to an operation, and deliberately not an
+     * expression, because an expression is a call. `aux: #d` and `inverse: #f`
+     * are the same form: they differ in what they mean, not in what they admit.
+     *
+     * A law argument (`identity: #add`) is the same shape but is not reachable
+     * here: a `properties:` record literal has no production yet
+     * (`overview.md` §12.35, [#122](https://github.com/lapis-lang/lapis-lang/issues/122)).
      */
     private specValue(key: string): Parser<Omit<SpecEntry, "key">> {
         switch (key) {
@@ -650,13 +658,19 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             case "out":
                 return this.atomTypeProd().map((type) => ({ kind: "type" as const, type }))
             case "aux":
-                return seq(char("#"), ident).map(([, name]) => ({
-                    kind: "aux" as const,
-                    name: name as string,
-                }))
+            case "inverse":
+                return this.operationReferenceProd()
             default:
                 return this.exprProd().map((value) => ({ kind: "expr" as const, value }))
         }
+    }
+
+    /** `#name` — a reference to an operation, never a call of one. */
+    private operationReferenceProd(): Parser<Omit<SpecEntry, "key">> {
+        return seq(char("#"), ident).map(([, name]) => ({
+            kind: "ref" as const,
+            name: name as string,
+        }))
     }
 
     // ── Types (§3.8) ─────────────────────────────────────────────────────────

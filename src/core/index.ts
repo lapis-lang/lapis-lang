@@ -50,6 +50,7 @@ export {
 // Laws (lc.md §2.4 (the `E` environment), §2.5 (authority), §7.2 — the equational
 // theory environment)
 export {
+    ARGUMENT_KINDS,
     LAW_KINDS,
     type LawDecl,
     LawDeclarationError,
@@ -58,7 +59,10 @@ export {
     type LawProvenance,
     LawRegistry,
     type LawTypeChecker,
+    OPERATION_ARGUMENT_KINDS,
+    RELATIONAL_KINDS,
     SCHEMA_ARITY,
+    SCHEMA_VARIABLE_COUNT,
     screenableDomain,
     type SubSpaceSpec,
 } from "./laws.ts"

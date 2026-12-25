@@ -444,7 +444,7 @@ declared type, a `properties:` law set, membership in `Ω`, and a memoized cost 
 | Site                                 | Was                       | Now                                       |
 | ------------------------------------ | ------------------------- | ----------------------------------------- |
 | Contract clauses (`demands:` etc.)   | `demands: [guard]`        | `demands:` on its own line, indented body |
-| `map`'s transform                    | `map f <…> [params \| e]` | the same arm form as a `fold`             |
+| `map`'s transform                    | `map f <…> [params \| e]` | `field param -> body` — field-keyed       |
 | A transformed codata observer (§4.4) | `<in: transform Block>`   | a field-keyed `map` transform             |
 | Call-site callback                   | `xs map: [n \| n * 2]`    | the same arm form as a `fold`             |
 
@@ -782,14 +782,19 @@ Same structure as fold, but:
 
 ```lapis
 map opName <spec>
-    Pattern bindings -> body
+    field param -> body
     ...
 ```
 
-The same arm form as a fold: a map elaborates to a fold (data) or an unfold (codata) whose arm
-bodies transform each field, so it is declared with a body rather than a single-line literal.
+A map is **field-keyed**: each line names one field and binds that field's current value, and every
+field it does not name — and the variant itself — is copied. That is what makes it different from a
+fold that happens to rebuild, and what lets one transform apply at every variant declaring the
+field. It is not the case-arm form; a map has no variant in hand. `out:` names the result carrier
+and may name a different type whose shape mirrors the source's (`toString`), so a field's type may
+change (`elaboration.md` §4.4, `surface-grammar.md` §4.3).
 
-**AST:** `MapDecl(name, spec, arms: CaseArm[])`
+**AST:** `MapDecl(name, spec, transforms: FieldTransform[])`, where a transform is
+`{field, param, body}`.
 
 ### 5.4 Merge Declaration
 

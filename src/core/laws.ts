@@ -84,6 +84,7 @@ export type LawKind =
     | "involutory"
     | "absorbing"
     | "distributive"
+    | "inverse"
 
 /** The closed vocabulary, as a set — `declareLaw` rejects anything else. */
 export const LAW_KINDS: readonly LawKind[] = [
@@ -94,13 +95,27 @@ export const LAW_KINDS: readonly LawKind[] = [
     "involutory",
     "absorbing",
     "distributive",
+    "inverse",
 ]
 
-/** Kinds that require an argument term (`identity: e`, `absorbing: z`). */
+/**
+ * Kinds that require an argument term (`identity: e`, `absorbing: z`) or a
+ * named operation (`distributive: g`, `inverse: f`).
+ */
 export const ARGUMENT_KINDS: readonly LawKind[] = ["identity", "absorbing"]
 
-/** Kinds that relate two operations (`distributive: g`). */
-export const RELATIONAL_KINDS: readonly LawKind[] = ["distributive"]
+/**
+ * Kinds whose argument is another OPERATION rather than a value term: a law
+ * between two signatures, so `Ω` must carry both (`lc.md` §7.2).
+ */
+export const OPERATION_ARGUMENT_KINDS: readonly LawKind[] = ["distributive", "inverse"]
+
+/**
+ * Kinds that relate two operations: `distributive: g` (this op distributes over
+ * `g`) and `inverse: f` (this op is `f`'s inverse, so `f ∘ this ≡ id` and
+ * `this ∘ f ≡ id`).
+ */
+export const RELATIONAL_KINDS: readonly LawKind[] = ["distributive", "inverse"]
 
 // ── Provenance ────────────────────────────────────────────────────────────────
 
@@ -293,19 +308,22 @@ export class LawRegistry {
             return `kind "${kind}" takes no argument`
         }
 
-        // 4. Relational shape: `distributive: g` — g must be another declared
-        //    binary operation (the law is between two Ω members, and the
-        //    schema instantiates `g(b, c)`).
+        // 4. Relational shape. Each relational kind names one operation, and
+        //    what that operation must be follows from the schema it
+        //    instantiates — not from belonging to the relational group.
         if (RELATIONAL_KINDS.includes(kind)) {
             if (argument === undefined) {
-                return `kind "${kind}" requires the operation it distributes over`
+                return `kind "${kind}" requires the operation it relates to`
             }
             const otherOp = omega.unique(argument)
             if (!otherOp) {
-                return `distributes "${argument}", which is not declared in Ω`
+                return `relates "${argument}", which is not declared in Ω`
             }
-            if (otherOp.paramTypes.length !== 2) {
+            if (kind === "distributive" && otherOp.paramTypes.length !== 2) {
                 return `distributes "${argument}", which has arity ${otherOp.paramTypes.length} — distributive requires a binary operand`
+            }
+            if (kind === "inverse" && otherOp.paramTypes.length !== 1) {
+                return `pairs with "${argument}", which has arity ${otherOp.paramTypes.length} — an inverse composes one value, so it requires a unary operand`
             }
         }
 
@@ -424,6 +442,7 @@ export const SCHEMA_ARITY: Record<LawKind, number> = {
     involutory: 1,
     absorbing: 2,
     distributive: 2,
+    inverse: 1,
 }
 
 /**
@@ -444,6 +463,7 @@ export const SCHEMA_VARIABLE_COUNT: Record<LawKind, number> = {
     involutory: 1,
     absorbing: 1,
     distributive: 3,
+    inverse: 1,
 }
 
 /**
@@ -515,6 +535,25 @@ function checkSchemaWellTyped(
             if (!isSubtype(op.resultType, param)) {
                 return `distributive's operand "${g.name}" takes ${param}, but "${op.name}" returns ${op.resultType}`
             }
+        }
+        return undefined
+    }
+
+    if (kind === "inverse") {
+        // `inverse: f` claims f(⊕(a)) ≡ a AND ⊕(f(a)) ≡ a, so each operation's
+        // result must feed the other's operand — a section/retraction pair
+        // (lc.md §7.2). A pair whose types do not compose has no round trip to
+        // check, and screening it would evaluate every instance to a sentinel.
+        const f = omega.unique(argument!)
+        if (!f) return `relates "${argument}", which is not declared in Ω`
+        if (!isSubtype(f.resultType, carrier)) {
+            return `inverse's operand "${f.name}" returns ${f.resultType}, which does not ` +
+                `feed "${op.name}"'s operand carrier ${carrier}`
+        }
+        const fCarrier = f.paramTypes[0]!
+        if (!isSubtype(op.resultType, fCarrier)) {
+            return `inverse's operand "${f.name}" takes ${fCarrier}, but "${op.name}" ` +
+                `returns ${op.resultType} — the round trip must compose both ways`
         }
         return undefined
     }

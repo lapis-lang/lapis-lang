@@ -122,20 +122,20 @@ Every literal is the text a declared pattern matched, so every literal is a cons
 pattern-carrier `data` type. There is no second category: no `nil`, no reserved `true`/`false`
 (`surface-grammar.md` §2.4, `surface-syntax.md` §1.6).
 
-| Surface                             | Core                                 | Notes                                                                                                                                                                                            |
-| ----------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `'a'` (single char, spelled quoted) | `match("a") : Char`                  | Pattern-matched constructor of `Char = μ α. .` (any single character); the surface Char value is single-quoted — `surface-syntax.md` §1.4 — and the core form's payload is the matched character |
-| `42`                                | `match("42") : Int`                  | Pattern-matched constructor of `Int = μ α. -?[0-9]+`                                                                                                                                             |
-| `-3`                                | `match("-3") : Int`                  | Pattern-matched constructor of `Int = μ α. (-[0-9]+ \| [0-9]+)`                                                                                                                                  |
-| `"hello"`                           | `match("hello") : String`            | Pattern-matched constructor of `String = μ α. "<Char>*"` (type reference)                                                                                                                        |
-| `True`                              | `True()`                             | Named variant construction of `Bool = μ α. (True \| False)`; spelled as the variant itself                                                                                                       |
-| `False`                             | `False()`                            | Named variant construction of `Bool`                                                                                                                                                             |
-| `self`                              | `self`                               | The current instance variable (in scope in fold/unfold handlers)                                                                                                                                 |
-| `Family`                            | `α` (the μ-bound type variable)      | Resolved to the recursive self-reference                                                                                                                                                         |
-| `Self`                              | `α` (the ν-bound type variable)      | Resolved to the corecursive self-reference                                                                                                                                                       |
-| `old f`                             | see §4.1 (paramorphism elaboration)  | Not a direct core term                                                                                                                                                                           |
-| `prev f`                            | see §4.2 (histomorphism elaboration) | Not a direct core term                                                                                                                                                                           |
-| `aux fold`                          | see §4.3 (zygomorphism elaboration)  | Not a direct core term                                                                                                                                                                           |
+| Surface                             | Core                                 | Notes                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'a'` (single char, spelled quoted) | `match("a") : Char`                  | Pattern-matched constructor of `Char = μ α. .` (any single character); the surface Char value is single-quoted — `surface-syntax.md` §1.4 — and the core form's payload is the matched character               |
+| `42`                                | `match("42") : Int`                  | Pattern-matched constructor of `Int = μ α. -?[0-9]+`                                                                                                                                                           |
+| `-3`                                | `match("-3") : Int`                  | Pattern-matched constructor of `Int = μ α. (-[0-9]+ \| [0-9]+)`                                                                                                                                                |
+| `"hello"`                           | `match("hello") : String`            | Pattern-matched constructor of `String = μ α. "<Char>*"` (type reference)                                                                                                                                      |
+| `True`                              | `True()`                             | Named variant construction of `Bool = μ α. (True \| False)`; spelled as the variant itself                                                                                                                     |
+| `False`                             | `False()`                            | Named variant construction of `Bool`                                                                                                                                                                           |
+| `self`                              | `self`                               | The current instance variable. Bound by an unfold generator (`lc.md` §3.1); a **fold** handler is built from the variant's fields alone, so an arm that reads `self` names nothing (`surface-grammar.md` §4.1) |
+| `Family`                            | `α` (the μ-bound type variable)      | Resolved to the recursive self-reference                                                                                                                                                                       |
+| `Self`                              | `α` (the ν-bound type variable)      | Resolved to the corecursive self-reference                                                                                                                                                                     |
+| `old f`                             | see §4.1 (paramorphism elaboration)  | Not a direct core term                                                                                                                                                                                         |
+| `prev f`                            | see §4.2 (histomorphism elaboration) | Not a direct core term                                                                                                                                                                                         |
+| `aux fold`                          | see §4.3 (zygomorphism elaboration)  | Not a direct core term                                                                                                                                                                                         |
 
 **Pattern-matched construction:** When the lexer matches input against a pattern `pₖ` of type `T`,
 the matched text (a `Token`) is introduced as a value of type `T` via T-Pattern. The `Token` is
@@ -815,30 +815,110 @@ single traversal.
 **Data map (eager, O(n)):**
 
 ```lapis
-map double <in: Int, out: Family>
-    Box contents x -> Family Box contents: (contents * x)
+map double <out: Box>
+    contents x -> x * 2
 ```
 
-Each transform names the field it rewrites, so a `map` may not name one field twice — the second
-transform would replace the first rather than compose with it (`duplicate-transform`,
-`surface-grammar.md` §4.2).
+A `map` is **field-keyed**. Each transform names one field and binds that field's current value;
+every field it does not name, and the variant itself, is copied unchanged. That is the whole
+difference from a `fold` that happens to rebuild: a fold lists every variant and is checked for
+exhaustiveness, while a map names the fields it changes and says nothing about the rest. A transform
+applies at every variant that declares its field, and a variant that does not declare it is copied.
 
-Elaborates to a fold whose result type is the data type itself (`σ = T`):
+Three consequences, all of them checks resolution owes:
+
+- **A transform's key is a field of the declaring type.** A key naming a variant, another type's
+  field, or a name nothing declares is `unknown-field`, not a silent no-op. This is why the key is a
+  _binding site_ (`surface-grammar.md` §4.2) rather than an arbitrary label.
+- **A field may be named once.** Two transforms for one field would have the second replace the
+  first rather than compose with it (`duplicate-transform`, `surface-grammar.md` §4.2).
+- **A recursive field is not a transform target.** A field typed `Family` is the recursion, and a
+  map always descends it; naming it is an error rather than a request to replace the subterm with a
+  value. The map's whole meaning is that the descent is automatic (`lc.md` §5.2).
+
+Elaborates to a fold whose result type is the map's `out:`:
 
 ```
 double = fold_T e {
-    Cᵢ(fields) → Cᵢ(transform(fields))    — for each variant, reconstruct with transformed fields
+    Cᵢ(fields) → Rᵢ(fields, with each named field's value replaced by its transform applied)
 }
 ```
 
-For recursive fields, the fold recurses automatically (the field is already folded to a transformed
-`T`). For non-recursive fields, the transform function is applied.
+`T` is the declaring type and `Rᵢ` the variant of the **result** carrier answering `Cᵢ`. A map's
+`out:` names that result, and it is not always the declaring type — the two cases the form serves
+are:
+
+- **Self-map** — `map scale <out: IntList>` where `scale` multiplies each element. `Rᵢ = Cᵢ`, every
+  field keeps its type, and the structure is rebuilt with new values. The result carrier is the
+  declaring one.
+- **Map to a different type** — `map toStr <out: StrList>`, where `42` becomes `"42"`. `Rᵢ` is the
+  corresponding variant of a **different** carrier whose shape mirrors the source's, and a
+  transform's body is what changes a field's type.
+
+So a map is not the identity on its declaration: `out:` states the result carrier exactly as it does
+for a fold, which is also why a map declares a signature at all.
+
+**A map is the same-shape subset; a `fold` is what spans shapes.** A `map` is field-keyed, so it can
+only copy a structure onto one with the **same variants and the same fields** — `toString` over a
+list rebuilds `Cons(head: Nat, rest: Family)` as `Cons(head: Nat, rest: Family)` of a different
+carrier. Flattening a `Tree` into a `List` is _not_ a map: it changes the variant set (`Leaf`/`Node`
+→ `Nil`/`Cons`) and the arity (two recursive children collapse to one), and no field transform can
+state that. That case is a fold, whose arms name every variant and may return any `σ`:
+
+```lapis
+fold flatten <out: List>
+    Leaf -> Nil
+    Node left right -> left
+```
+
+So `out:` naming a differently-shaped carrier is not a map. The shape is checked by consequence
+rather than by a separate rule: the emitted handlers key on the **declaring** type's variants, so a
+carrier that cannot answer them one-for-one fails the definition's own type check.
+
+The emitted definition names its result in every construction — `#StrList Cons(…)` rather than a
+bare `Cons(…)` — because a bare construction resolves its carrier by variant name and would
+otherwise produce the declaring type. A self-map names it too, so both cases read the same.
+
+A transform's own parameter is rewritten to the **field's** name: the core handler binds the
+variant's fields, so `head h -> Succ pred: h` emits `Cons(head rest) -> Cons(Succ(head), rest)`.
+That rename is what lets one transform serve every variant declaring the field.
+
+`Family` is never a result type. It is the μ-bound type variable — the recursive position inside a
+field — and no value of a type is `<: Family`, so `out: Family` is `not-well-formed`. A self-map
+names its carrier (`out: IntList`) or spells `Self`, which resolves to the declaring type: both
+work, and `out:` may be omitted to infer the arms' LUB. The corpus's `out: Family` is
+[#180](https://github.com/lapis-lang/lapis-lang/issues/180).
+
+**`in:` is the map's extra argument, and a transform reads it.** `scale` needs its factor, so a map
+takes one exactly as a fold does: one more lambda around the whole fold, so
+
+```lapis
+map wrap <in: Nat, out: Box>
+    contents c -> in
+```
+
+elaborates to `λe:Box. λin_:Nat. fold_Box e { Box(contents) → #Box Box(in_) }` — a two-parameter
+operation. `in` is in scope in a transform body **only** when the map declares it; reading it
+otherwise is `unknown-operation`, the same rule a fold arm follows (`surface-grammar.md` §4.1).
+
+`inverse: #f` pairs two maps. **Resolution checks the pairing's shape; the round trip itself is not
+yet checked.** Two things happen today: the target must name a declared operation, and inverses pair
+one-to-one — a second inverse would make the round trip unprovable while still reading as a claim
+that it holds (`duplicate-inverse`). What does **not** happen is the law: `lc.md` §7.2's `inverse:f`
+(`f(⊕(a)) ≡ a` and `⊕(f(a)) ≡ a`, the round trip in both directions) is implemented in the core, but
+no surface pass installs it, because the surface installs no laws at all — `properties:` has no
+production yet (`overview.md` §12.35, [#122](https://github.com/lapis-lang/lapis-lang/issues/122)),
+and that key is the path every surface law arrives through. So a program can declare a pair that is
+not an inverse and see nothing reported; the claim is recorded, not checked.
+
+When the law is installed it is what an optimizer may consume to cancel adjacent maps
+(`semantics.md` §5.5). Until then `inverse:` buys its resolution checks and nothing more.
 
 **Codata map (lazy, O(1)):**
 
 ```lapis
-map map
-    head x -> (x * 2)
+map doubled
+    head x -> x * 2
 ```
 
 Elaborates to an unfold that wraps each observation with the transform:
@@ -895,8 +975,10 @@ fused_map = map_T e {field → transform2(transform1(field))}
 
 Consecutive maps compose into a single map with composed transforms.
 
-**Inverse Elimination:** If `map2` is declared as the inverse of `map1` (`inverse: 'map1'`), then
-`merge(#map1, #map2)` eliminates to identity (the operations cancel).
+**Inverse Elimination:** If `map2` is declared as the inverse of `map1` (`inverse: #map1`), then
+`merge(#map1, #map2)` eliminates to identity (the operations cancel). The prototype narrows this to
+**getter** maps — an argument-free operation's `f ∘ f = id` is not the same claim as a parameterised
+one's, so a map taking `in:` is excluded as unsound.
 
 **Involutory Cancellation:** If an operation is declared `properties: [involutory]`, consecutive
 pairs in a merge pipeline cancel: `merge(#f, #f, #rest)` → `merge(#rest)`.
@@ -907,13 +989,19 @@ sequential: `foldInner(args)` runs first (producing an intermediate structure), 
 is applied to the result. This is algebraically equivalent to `instance.foldInner(args).foldOuter()`
 but grouped under a single named operation.
 
-> **What the annotation currently buys (overview §12.42).** Pairing, not fusion. `merge`'s ordinary
-> rule admits at most one fold; a validated `distributive` claim unlocks a _second_ one under one
-> name. Both traversals remain — the prototype says so plainly ("each fold completes its own full
-> traversal … true single-traversal fusion requires first-class inspectable handler expressions"),
-> and `semantics.md` §5.5's "fuses two folds into one traversal" describes the intended consequence,
-> which no implementation performs. Do not cite the single-traversal claim as a property of the
-> current elaboration.
+> **Every rule on this page is specified, not implemented (overview §12.42, #128).** Seven are
+> listed above — three compositions (hylomorphism, prepromorphism, metamorphism) and the four fusion
+> rules. There is no rewrite pass: `src/core/` has no component that takes a term and a law and
+> yields a term, and nothing consumes `E` to rewrite anything. Three of the rules also need
+> prerequisites that do not exist — `merge` has no production (#125), and no law installs from
+> source until `properties:` parses (#122). So `merge(#map1, #map2)` cannot be written, and a
+> recorded `inverse:` or `distributive:` claim licenses no cancellation.
+>
+> Read every rule on this page as **intended**. `semantics.md` §5.5's "fuses two folds into one
+> traversal" names the one consequence a reader is most likely to plan around, and the prototype
+> states plainly that it does not happen ("each fold completes its own full traversal … true
+> single-traversal fusion requires first-class inspectable handler expressions"). Do not cite any of
+> these as a property of the current elaboration.
 
 ### 4.6 Scan (Scan Lemma)
 

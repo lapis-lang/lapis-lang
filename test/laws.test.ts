@@ -20,7 +20,11 @@ import {
     makeEvalTerm,
     OpRegistry,
     OpSig,
+    RELATIONAL_KINDS,
+    SCHEMA_VARIABLE_COUNT,
+    SCHEMA_VARIABLE_NAMES,
     screenLaw,
+    TypeRegistry,
     type Value,
     ValueEnv,
     VariantVal,
@@ -30,6 +34,7 @@ import { FunType, TypeEnv } from "../src/core/types.ts"
 import {
     createBoolType,
     createLawHarness,
+    createNatType,
     createOpFixtures,
     evalOne,
     NatSourceGrammar,
@@ -113,9 +118,27 @@ Deno.test("E: unknown vocabulary kind is rejected", () => {
     assertThrows(() => e.declareLaw(bad, opRegistry), LawDeclarationError)
 })
 
-Deno.test("E: the closed vocabulary is exactly the seven kinds", () => {
+Deno.test("E: the closed vocabulary is exactly the eight kinds", () => {
     // Importing LAW_KINDS via the module surface; assert membership count.
-    assertEquals(LAW_KINDS.length, 7)
+    assertEquals(LAW_KINDS.length, 8)
+    // `inverse` is relational — a law between two operations, so `Ω` must
+    // carry both signatures, exactly as `distributive` requires (lc.md §7.2).
+    assert(RELATIONAL_KINDS.includes("inverse"))
+})
+
+Deno.test("E: the per-kind schema tables agree with each other", () => {
+    // `derivation.ts`'s docblock says its symbolic names stay in sync with the
+    // counts; nothing else checks it, so a kind whose tables disagree would
+    // produce a half-initialized schema on the day it stops being routed
+    // before those readers.
+    for (const kind of LAW_KINDS) {
+        assertEquals(
+            SCHEMA_VARIABLE_NAMES[kind].length,
+            SCHEMA_VARIABLE_COUNT[kind],
+            `${kind}: SCHEMA_VARIABLE_NAMES has ${SCHEMA_VARIABLE_NAMES[kind].length} ` +
+                `entries, SCHEMA_VARIABLE_COUNT says ${SCHEMA_VARIABLE_COUNT[kind]}`,
+        )
+    }
 })
 
 Deno.test("E: laws attach to operation names — target must be in Ω", () => {
@@ -155,6 +178,79 @@ Deno.test("E: relational shape — distributive's argument must be in Ω", () =>
             ),
         LawDeclarationError,
         "not declared in Ω",
+    )
+})
+
+Deno.test("E: `inverse:` is relational — its argument must be in Ω", () => {
+    // A map declaring `inverse: #f` pairs with an operation, so `Ω` must carry
+    // both signatures — the same rule `distributive` follows (lc.md §7.2).
+    const e = laws()
+    assertThrows(
+        () => e.declareLaw({ kind: "inverse", target: "mul", argument: "notAnOp" }, opRegistry),
+        LawDeclarationError,
+        "not declared in Ω",
+    )
+})
+
+Deno.test("E: arity — inverse requires an arity-1 operation", () => {
+    // The round trip composes one value through each operation, so both sides
+    // are unary (lc.md §7.2). `mul` takes two, so the claim cannot instantiate.
+    const e = laws()
+    assertThrows(
+        () => e.declareLaw({ kind: "inverse", target: "mul", argument: "add" }, opRegistry),
+        LawDeclarationError,
+        "arity",
+    )
+})
+
+Deno.test("E: `inverse:` screens a genuine round trip and falsifies a non-inverse", () => {
+    // `id ∘ id` is a (trivial) inverse pair: both directions restore the operand.
+    // The screen must accept it with real coverage — and must reject `pred ∘ succ`,
+    // which fails at `Zero()` (`succ(pred(Zero())) = Succ(Zero()) ≠ Zero`). One
+    // direction alone would pass that broken pair, which is why both are checked.
+    const nat = createNatType()
+    const registry = new TypeRegistry()
+    registry.register(nat)
+    const omega = new OpRegistry()
+    const tc = new LCTypeCheck().setRegistry(registry).setOpRegistry(omega)
+    omega.declare(new OpSig("id", [nat], nat, "\\x:Nat. x"), tc.opWellFormedness)
+    omega.declare(
+        new OpSig("succ", [nat], nat, "\\x:Nat. Succ(x)"),
+        tc.opWellFormedness,
+    )
+    omega.declare(
+        new OpSig(
+            "pred",
+            [nat],
+            nat,
+            "\\x:Nat. fold [Nat] x { Zero() -> Zero(), Succ(p) -> p }",
+        ),
+        tc.opWellFormedness,
+    )
+    const evaluator = makeEvalTerm(new LCEval().setRegistry(registry).setOpRegistry(omega))
+    const e = laws()
+
+    const checked = declareCheckedLaw(
+        { kind: "inverse", target: "id", argument: "id" },
+        omega,
+        e,
+        evaluator,
+        checker,
+    )
+    assert(checked.instances > 0, "the screen must exercise the claim")
+    assertEquals(e.lookup("id").map((law: LawDecl) => law.kind), ["inverse"])
+
+    assertThrows(
+        () =>
+            declareCheckedLaw(
+                { kind: "inverse", target: "pred", argument: "succ" },
+                omega,
+                laws(),
+                evaluator,
+                checker,
+            ),
+        LawError,
+        "both sides equivalent",
     )
 })
 

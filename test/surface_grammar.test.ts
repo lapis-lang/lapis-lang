@@ -281,7 +281,7 @@ Deno.test("foldDecl: an `aux` spec entry carries a `#name` reference", () => {
     fold f <aux: #other>
         Wrap x -> x
 `))
-    assertEquals(fold.spec?.entries, [{ key: "aux", kind: "aux", name: "other" }])
+    assertEquals(fold.spec?.entries, [{ key: "aux", kind: "ref", name: "other" }])
 })
 
 Deno.test("foldDecl: a typed spec entry has exactly one derivation", () => {

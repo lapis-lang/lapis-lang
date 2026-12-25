@@ -212,12 +212,15 @@ cases.
 
 ## Field Transformation (`map`)
 
+A map names the fields it changes and copies the rest; `out:` names the result carrier, which for a
+self-map is the declaring type:
+
 ```lapis
 data Box
     Box contents: Any
 
-    map double <in: Int>
-        Box contents -> Family Box contents: (contents * 2)
+    map double <out: Box>
+        contents x -> x * 2
 
 (Box Box contents: 5) double   /* Box(contents: 10) */
 ```
@@ -238,7 +241,8 @@ data List
         Nil -> Family Nil
         Cons head tail -> Family Cons head: head * 2 tail: tail
 
-    /* Horner pair — single traversal when "distributive: #sum" is detected */
+    /* Horner pair — pairing only; single traversal is intended, not implemented
+       (overview §12.42, #128) */
     merge doubleSum <#double, #sum>
 ```
 
@@ -413,7 +417,8 @@ data Num
 ```
 
 Declared properties trigger `LawError` at runtime when violated on random samples, and enable the
-Horner-rule merge optimisation when `distributive:` is present.
+Horner-rule merge optimisation when `distributive:` is present — **intended, not implemented**: no
+optimizer exists, and `merge` has no production yet (overview §12.42, #128, #125).
 
 ---
 
