@@ -29,6 +29,21 @@ export const ARM_COLUMN = INDENT_UNIT * 2
 /** A multi-line case arm body. */
 export const ARM_BODY_COLUMN = INDENT_UNIT * 3
 
+/**
+ * The column a construction's field pairs continue at, when it spans lines.
+ *
+ * L1 says a block's contents sit one unit deeper than the line introducing it,
+ * so a construction continuing inside a body uses that body's own column rather
+ * than a column of its own — there is no extra tier. Every body form at
+ * `ARM_BODY_COLUMN` supplies it, which is why an arm, a `map` transform, and a
+ * clause body all get the continuation for free.
+ *
+ * A construction reached where no body column is in scope takes no continuation
+ * column (`undefined`), so its pairs stay on one line: a spec entry's value, a
+ * parenthesized expression, and a keyword part's value.
+ */
+export type ConstructionContinuation = number
+
 /** Match exactly `n` spaces; `n === 0` is the empty match (a column-0 line). */
 export function spaces(n: number): Parser<string> {
     return literal(" ".repeat(n))

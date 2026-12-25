@@ -947,20 +947,22 @@ does not declare.
    context (specs only appear after fold/unfold/map names), but this is fragile. Consider whether a
    different spec syntax would be cleaner.
 
-5. **Multi-line expressions.** The current grammar requires expressions to be on a single line (or
-   an indented continuation for case-arm bodies). No explicit line-continuation syntax. A long
-   expression is broken up by **declaring** its pieces as sibling operations — a fold can be
+5. **Multi-line expressions.** An expression is one line, with two exceptions: an arm body (or a
+   clause body, or a `map` transform body) may be indented on the next line, and a **construction's
+   field pairs** may each begin a line at the body's column (`surface-grammar.md` §4). Every other
+   long expression is broken up by **declaring** its pieces as sibling operations — a fold can be
    consumed by another fold, and `<aux: …>` fuses a companion computation into the same traversal
    (see the `quadratic`/`discriminant` example in
    [`examples/quadratic.lapis`](../../examples/quadratic.lapis)). There is no arm-level binding form
-   (`overview.md` §12.6). Is that sufficient, or do we need a continuation operator?
+   (`overview.md` §12.6) and no general continuation operator. Is the pair list the right place to
+   stop, or does a long _operation chain_ need one too?
 
 6. **Indented bodies inside nested contexts.** A declaration body (a fold arm, a contract clause, a
-   map arm) contains an expression that may itself be an indented body. How does the child
-   indentation interact with the surrounding context? The grammar currently treats such a body as a
-   single `expr` production, which does not handle a body whose own expression needs an indented
-   continuation. This needs resolution. (The block literal is no longer one of these contexts: it is
-   not a production — §3.1.)
+   map arm) contains an expression that may itself be an indented body. The child column is the
+   body's own: an arm body sits at 12, and a construction nested in it continues at 12 as well, so
+   the nesting adds no new column (`surface-grammar.md` §4). What remains open is a _keyword part_'s
+   value, whose continuation has no column of its own — `x a: Empty` cannot put `b: Empty` on the
+   next line. (The block literal is no longer one of these contexts: it is not a production — §3.1.)
 
 7. **Pattern constructors with captures (decided conceptually; pinning in
    [#85](https://github.com/lapis-lang/lapis-lang/issues/85)).** Pattern constructors support named

@@ -28,6 +28,7 @@
  * armHead        ::= pascalIdent ( ␣ binding )* | "_" ( ␣ binding )*
  * binding        ::= armBindingName | "_"                (* `_` is a token, not an ident *)
  * armBody        ::= expr | ⏎ ␣(12) expr
+ *                  (* a construction's pairs may each begin a line at ␣(12) *)
  *
  * mapDecl        ::= "map" ident specRecord? ⏎ mapBody
  * mapBody        ::= ␣(8) fieldTransform+
@@ -87,6 +88,7 @@
  *
  *            0  declaration          8  fold item / arm
  *            4  declaration body    12  multi-line arm body
+ *                                   12  a construction's pairs
  *
  * The column is a `@rule` *parameter* (`item(column)`), not a pre-pass: the
  * engine memoizes one slot per column, which is its documented answer for
@@ -154,6 +156,7 @@ import {
 import {
     ARM_BODY_COLUMN,
     ARM_COLUMN,
+    type ConstructionContinuation,
     DECL_BODY_COLUMN,
     hws,
     hws1,
@@ -503,10 +506,16 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     private clauseBody(): Parser<Expr> {
         return or<Expr>(
             // Inline: `| expr` then the line end.
-            seq(hws, char("|"), hws1, this.exprProd(), lineEnd)
+            seq(hws, char("|"), hws1, this.exprProd(ARM_BODY_COLUMN), lineEnd)
                 .map((parts) => parts[3] as Expr),
             // Indented: an optional `|`, the line end, then column 12.
-            seq(hws, char("|").opt(), lineEnd, spaces(ARM_BODY_COLUMN), this.exprProd())
+            seq(
+                hws,
+                char("|").opt(),
+                lineEnd,
+                spaces(ARM_BODY_COLUMN),
+                this.exprProd(ARM_BODY_COLUMN),
+            )
                 .map((parts) => parts[4] as Expr),
         )
     }
@@ -589,12 +598,17 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     /**
      * An arm body: inline, or indented to 12 on the next line. The indented form
      * is tried first (longer match) so a continued body is not misread as inline.
+     *
+     * Both forms carry the construction-continuation column a construction
+     * nested in the body may use (`surface-grammar.md` §4 L1: "continuation
+     * lines ... are indented further"). It is the body's own column, so a
+     * continuation pair sits where the body does — there is no extra tier.
      */
     private armBody(): Parser<Expr> {
         return or(
-            seq(hws, lineEnd, spaces(ARM_BODY_COLUMN), this.exprProd())
+            seq(hws, lineEnd, spaces(ARM_BODY_COLUMN), this.exprProd(ARM_BODY_COLUMN))
                 .map(([, , , e]) => e as Expr),
-            seq(hws1, this.exprProd()).map(([, e]) => e as Expr),
+            seq(hws1, this.exprProd(ARM_BODY_COLUMN)).map(([, e]) => e as Expr),
         )
     }
     // ── Spec records (§3.7) ──────────────────────────────────────────────────
@@ -707,14 +721,14 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
 
     /** `expr ::= keywordExpr` (§3.2). */
     @rule
-    protected exprProd(): Parser<S["expr"]> {
-        return this.keywordExprProd()
+    protected exprProd(continuation?: ConstructionContinuation): Parser<S["expr"]> {
+        return this.keywordExprProd(continuation)
     }
 
     /** Three strictly ordered levels; binary is one flat left-associative level. */
     @rule
-    protected keywordExprProd(): Parser<Expr> {
-        return this.binaryExprProd().bind((receiver) =>
+    protected keywordExprProd(continuation?: ConstructionContinuation): Parser<Expr> {
+        return this.binaryExprProd(continuation).bind((receiver) =>
             this.keywordParts(receiver as S["expr"]).map((parts) => {
                 const keyArgs = parts as KeyArg[]
                 return keyArgs.length === 0 ? receiver : this.call(asPrimary(receiver), keyArgs, [])
@@ -741,8 +755,8 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * Left-associative by construction: the tail is `(op rhs)*`, folded left.
      */
     @rule
-    protected binaryExprProd(): Parser<Expr> {
-        return seq(this.unaryExprProd(), this.binaryTail())
+    protected binaryExprProd(continuation?: ConstructionContinuation): Parser<Expr> {
+        return seq(this.unaryExprProd(continuation), this.binaryTail(continuation))
             .map(([first, rest]) => {
                 let acc = first as Expr
                 for (const [op, rhs] of rest as [string, Expr][]) {
@@ -753,8 +767,8 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /** The `(op unaryExpr)*` tail of a binary expression. */
-    private binaryTail(): Parser<[string, Expr][]> {
-        return seq(hws1, this.binaryOpProd(), hws1, this.unaryExprProd())
+    private binaryTail(continuation?: ConstructionContinuation): Parser<[string, Expr][]> {
+        return seq(hws1, this.binaryOpProd(), hws1, this.unaryExprProd(continuation))
             .map(([, op, , rhs]) => [op as string, rhs as Expr] as [string, Expr])
             .many()
     }
@@ -778,8 +792,8 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * yields itself.
      */
     @rule
-    protected unaryExprProd(): Parser<Expr> {
-        return seq(this.primaryProd(), this.unaryMessages())
+    protected unaryExprProd(continuation?: ConstructionContinuation): Parser<Expr> {
+        return seq(this.primaryProd(continuation), this.unaryMessages())
             .map(([first, messages]) => {
                 const msgs = messages as string[]
                 return msgs.length === 0 ? first : this.call(first as Primary, [], msgs)
@@ -805,10 +819,10 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * `ident` (which admits lowercase names only).
      */
     @rule
-    protected primaryProd(): Parser<S["primary"]> {
+    protected primaryProd(continuation?: ConstructionContinuation): Parser<S["primary"]> {
         return or(
             this.parenOrRecord(),
-            this.constructionOrVariantRef(),
+            this.constructionOrVariantRef(continuation),
             this.referenceProd(),
             this.literalProd(),
             ident.map((name) => opRef(name)),
@@ -828,8 +842,10 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * One production: the qualified form is `pascalIdent ␣ pascalIdent …`, and
      * bare/qualified is a resolution concern, not a syntactic one.
      */
-    private constructionOrVariantRef(): Parser<Primary> {
-        return seq(pascalIdent, this.qualifierOrFields())
+    private constructionOrVariantRef(
+        continuation?: ConstructionContinuation,
+    ): Parser<Primary> {
+        return seq(pascalIdent, this.qualifierOrFields(continuation))
             .map(([first, tail]) => {
                 const rest = tail as
                     | { kind: "qualified"; variant: string; fields: KeyArg[] }
@@ -859,7 +875,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /** What follows a leading PascalCase name: a qualifier + variant, or fields. */
-    private qualifierOrFields(): Parser<
+    private qualifierOrFields(continuation?: ConstructionContinuation): Parser<
         | { kind: "qualified"; variant: string; fields: KeyArg[] }
         | { kind: "bare"; fields: KeyArg[] }
     > {
@@ -867,12 +883,12 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             | { kind: "qualified"; variant: string; fields: KeyArg[] }
             | { kind: "bare"; fields: KeyArg[] }
         >(
-            seq(hws1, pascalIdent, this.namedFields()).map(([, variant, fields]) => ({
+            seq(hws1, pascalIdent, this.namedFields(continuation)).map(([, variant, fields]) => ({
                 kind: "qualified" as const,
                 variant: variant as string,
                 fields: fields as KeyArg[],
             })),
-            this.namedFields().map((fields) => ({
+            this.namedFields(continuation).map((fields) => ({
                 kind: "bare" as const,
                 fields: fields as KeyArg[],
             })),
@@ -885,15 +901,27 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * belongs to `Push`; letting the value absorb `rest:` would give the input a
      * second reading meaning something else. A nested construction is therefore
      * parenthesized, and the gate rejects the absorbing reading outright.
+     *
+     * `key: arg` pairs are the one place a body line may continue: with a
+     * continuation column, every pair may follow the variant name either inline
+     * or on a line of its own at that exact column (`surface-grammar.md` §4 L1).
+     * The separator carries no leading space production of its own — `lineEnd`
+     * already consumes the run before the newline, and two adjacent space
+     * productions would let one run split between them, multiplying the
+     * derivation count. Without a continuation column no pair may span lines.
      */
-    private namedFields(): Parser<KeyArg[]> {
-        return seq(hws1, ident, hws, char(":"), hws, this.binaryExprProd())
-            .bind(([, key, , , , value]) =>
+    private namedFields(continuation?: ConstructionContinuation): Parser<KeyArg[]> {
+        const pair = seq(ident, hws, char(":"), hws, this.binaryExprProd()).bind(
+            ([key, , , , value]) =>
                 containsUnparenthesizedConstruction(value)
                     ? empty<KeyArg>()
-                    : epsilon({ key: key as string, value: value as Expr })
-            )
-            .many()
+                    : epsilon({ key: key as string, value: value as Expr }),
+        )
+        const separator = continuation === undefined ? hws1 : or(
+            seq(lineEnd, spaces(continuation)).map(() => " "),
+            hws1,
+        )
+        return seq(separator, pair).map(([, p]) => p).many()
     }
 
     /** `self` | `in` | `Family` | `Self` | `old x` | `prev x` | `aux x` */
