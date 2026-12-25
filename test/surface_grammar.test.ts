@@ -632,6 +632,39 @@ Deno.test("foldDecl: a named clause head stops at the arrow", () => {
     assertEquals(fold.contractClauses[0]?.bindings, ["self", "old"])
 })
 
+Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
+    // A clause head is a pattern over the argument list, so it takes the same
+    // discard an arm head does (`surface-grammar.md` §4.5). Each spelling has
+    // exactly one derivation: `_` is its own token and is no identifier start,
+    // so the named and discarded branches are disjoint.
+    for (
+        const head of [
+            "_",
+            "self _",
+            "_ old _",
+            "_ _ _",
+        ]
+    ) {
+        const source = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        ensures ${head} -> Zero
+
+        Zero -> Zero
+        Succ pred -> pred
+`
+        const { forest } = new SurfaceParse().parseToTree(source)
+        assertEquals(forest.size, 1, `expected one derivation for head: ${head}`)
+        const fold = foldOf(dataOf(source))
+        assertEquals(
+            fold.contractClauses[0]?.bindings,
+            head.split(" "),
+            `expected the head's slots in order: ${head}`,
+        )
+    }
+})
+
 Deno.test("foldDecl: a clause block and the arms are separated by a gap", () => {
     // The break is what makes the contract set read as a property of the
     // declaration rather than of the arm beneath it. Every spelling of the break

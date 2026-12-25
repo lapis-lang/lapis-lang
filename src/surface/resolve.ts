@@ -72,6 +72,8 @@ export interface ResolutionError {
         | "duplicate-binding"
         | "out-of-order-clause"
         | "duplicate-rescue"
+        | "clause-arity"
+        | "clause-name"
         | "duplicate-transform"
         | "duplicate-inverse"
         | "unknown-spec-key"
@@ -713,6 +715,95 @@ const CLAUSE_ORDER: readonly ContractClause["kind"][] = [
 ]
 
 /**
+ * The arguments each clause kind's body is applied to, in the order the
+ * machinery passes them (`elaboration.md` §5.1–§5.3).
+ *
+ * A clause head is a **pattern over that argument list**, so these are the only
+ * names it may write, one per position, and it writes exactly as many as there
+ * are. Anything else is a name with no argument behind it — which is what made
+ * an arbitrary head silently bind nothing.
+ *
+ * The operation's own `in:` argument is the last parameter of every kind
+ * (`elaboration.md` §5.2 applies the body to `(self, old, result, val)`), appended by
+ * `clauseSlots` when the declaration has one. `rescue`'s `retry` is not one of
+ * these: it is not an argument but the closure the handler returns, and it
+ * stays last so the extra argument reads in the same position as it does
+ * elsewhere.
+ */
+const CLAUSE_SLOTS: Readonly<Record<ContractClause["kind"], readonly string[]>> = {
+    demands: ["self"],
+    ensures: ["self", "old", "result"],
+    rescue: ["self", "err", "retry"],
+}
+
+/**
+ * The slots a clause of this kind must bind, in order.
+ *
+ * `in` is appended after the pinned names when the operation declares `in:`,
+ * except for `rescue`, where `retry` stays last: a handler that returns names
+ * its recovery path, and that name belongs where the body's result is.
+ */
+function clauseSlots(
+    kind: ContractClause["kind"],
+    declaresIn: boolean,
+): readonly string[] {
+    const pinned = CLAUSE_SLOTS[kind]
+    if (!declaresIn) return pinned
+    if (kind === "rescue") return [pinned[0], pinned[1], "in", pinned[2]]
+    return [...pinned, "in"]
+}
+
+/**
+ * Check a clause head against its kind's slots: the count, then each position's
+ * name.
+ *
+ * Both halves are one rule read twice — a head is a parameter list, so a wrong
+ * length has no position to compare and a wrong name has no argument to name.
+ * `_` is exempt from the name half: it discards the slot, exactly as an arm
+ * head's `_` discards a field.
+ */
+function requireClauseHead(
+    clause: ContractClause,
+    slots: readonly string[],
+    label: string,
+    errors: ResolutionError[],
+): void {
+    const wrote = clause.bindings.length
+    if (wrote !== slots.length) {
+        errors.push({
+            reason: "clause-arity",
+            message: `the \`${clause.kind}\` clause of \`${label}\` binds ${wrote} ` +
+                `${wrote === 1 ? "name" : "names"} where the machinery passes ` +
+                `${slots.length} — a clause head is the argument list its body is ` +
+                `applied to, so it writes ${slotsText(slots)}${
+                    wrote < slots.length ? ", naming `_` for any it does not use" : ""
+                }`,
+        })
+        // A wrong count leaves positions that do not line up, so the name check
+        // would report against a name the author wrote for a different slot.
+        return
+    }
+    for (const [position, slot] of slots.entries()) {
+        const written = clause.bindings[position] as string
+        if (written === "_" || written === slot) continue
+        errors.push({
+            reason: "clause-name",
+            message: `the \`${clause.kind}\` clause of \`${label}\` binds ` +
+                `"${written}" in position ${position + 1}, where the machinery ` +
+                `passes "${slot}" — a clause head binds each argument by the name ` +
+                `the machinery gives it (${slotsText(slots)}), or \`_\` to discard it`,
+        })
+    }
+}
+
+/** `self`, `self and old`, `self, old and result` — a slot list in prose. */
+function slotsText(slots: readonly string[]): string {
+    if (slots.length === 1) return `\`${slots[0] as string}\``
+    const last = slots[slots.length - 1] as string
+    return `${slots.slice(0, -1).map((s) => `\`${s}\``).join(", ")} and \`${last}\``
+}
+
+/**
  * Validate an operation's contract clauses: each body walked in the scope a
  * clause has, and the block in `CLAUSE_ORDER`.
  *
@@ -785,9 +876,15 @@ function validateContractClause(
     table: DeclarationTable,
     errors: ResolutionError[],
 ): void {
-    const scope = new Set(clause.bindings)
+    const slots = clauseSlots(clause.kind, declaresIn)
+    requireClauseHead(clause, slots, label, errors)
+    // The head IS the scope: a clause name denotes the argument the machinery
+    // passes in that position and nothing is ambient, so `self` is readable
+    // exactly when the head wrote it.
+    const scope = new Set(clause.bindings.filter((name) => name !== "_"))
     const clauseBindings = new Set<string>()
     for (const binding of clause.bindings) {
+        if (binding === "_") continue
         declareBinding(
             binding,
             clauseBindings,
@@ -803,8 +900,7 @@ function validateContractClause(
             errors,
         )
     }
-    if (declaresIn) scope.add("in")
-    validateExpression(clause.body, table, errors, scope, "other")
+    validateExpression(clause.body, table, errors, scope, "clause")
 }
 
 /**
@@ -822,7 +918,7 @@ function validateArm(
 ): void {
     // An arm's scope is its own head, plus `in` when the fold declares the
     // parameter. `self` is deliberately absent: a fold arm has no codata value to
-    // name (`requireConditionalReference`), unlike an unfold generator. Another
+    // name (`rejectUnintroducedReference`), unlike an unfold generator. Another
     // arm's bindings are NOT in scope — each arm is a separate clause.
     const scope = new Set(arm.head.bindings)
     if (declaresIn) scope.add("in")
@@ -985,21 +1081,25 @@ function validateType(
  * Which kind of declaration body an expression belongs to.
  *
  * Only one rule depends on it: `self` names the codata value an unfold generator
- * constructs, so it denotes nothing inside a fold arm. Every other scope question
- * is answered by the bindings the body introduces, which the `scope` set carries.
+ * constructs, so it denotes nothing inside a fold arm or a map transform. Every
+ * other scope question is answered by the bindings the body introduces, which
+ * the `scope` set carries.
  */
 /**
- * Which body a reference occurs in, for the two names whose meaning depends on
- * it (`requireConditionalReference`).
+ * Which body a reference occurs in, for the one name whose meaning depends on
+ * it (`rejectUnintroducedReference`).
  *
  * - **`fold-arm`** — a fold's case arm. `self` names nothing here: the core binds
  *   it only for an unfold generator.
  * - **`map-transform`** — a map's transform. A transform receives ONE FIELD'S
  *   value, never the instance being rebuilt, so `self` names nothing here either.
- * - **`other`** — a clause body, a spec value, a field type. `self` is the
- *   declaration's receiver and is legal (`surface-grammar.md` §4.2).
+ * - **`clause`** — a contract clause's body. `self` is readable when the head
+ *   binds it, because the head is the argument list (`surface-grammar.md` §4.5):
+ *   a slot names an argument, so writing it is how the author asks for it.
+ * - **`other`** — a spec value or a field type. `self` is the declaration's
+ *   receiver and is legal (`surface-grammar.md` §4.2).
  */
-type BodyOwner = "fold-arm" | "map-transform" | "other"
+type BodyOwner = "fold-arm" | "map-transform" | "clause" | "other"
 
 /**
  * Validate an expression's names: its constructor references and its operation
@@ -1191,63 +1291,84 @@ function validatePrimary(
         case "lit":
             return
         // A `ref` is one of the forms the machinery supplies: `self`, `in`,
-        // `Family`, `Self`, and the `old`/`prev`/`aux` prefixes. `in` and `self`
-        // are conditional on the enclosing declaration; see
-        // `requireConditionalReference`.
+        // `Family`, `Self`, and the `old`/`prev`/`aux` prefixes. `in` is in
+        // scope when the declaration declares `in:` or a clause head binds it,
+        // and `self` names nothing in a fold arm or a map transform; see
+        // `rejectUnintroducedReference`.
         case "ref":
-            requireConditionalReference(primary.name, owner, errors, scope)
+            rejectUnintroducedReference(primary.name, owner, scope, errors)
             return
     }
 }
 
 /**
- * Reject a machinery-supplied name whose introducer the enclosing body lacks.
+ * Reject a machinery-supplied name a body has nothing to read.
  *
- * Two names are conditional, and each is conditional on something the enclosing
- * declaration decides:
+ * `in` names the operation's `in:` argument. It reaches a body two ways, and
+ * both put it in `scope`: the declaration writes `in: <type>` (a fold's arms
+ * and a map's transforms, `surface-grammar.md` §4.1) or a clause head binds it
+ * (`surface-grammar.md` §4.5). A body reading it with no `in` in scope has
+ * nothing to read.
  *
- * - `in` names the fold's `in:` parameter, so a fold that declares none has
- *   nothing for it to mean.
- * - `self` names the codata value an **unfold** generator constructs. A fold arm
- *   has no such value: the core builds a fold handler's context from the
- *   variant's field bindings and nothing else (`typing_grammar.ts`'s
- *   `spanFoldHandler`; the one `self` binding is `typedUnfoldGenerator`). Writing
- *   it in a fold arm therefore names nothing the emitter can spell, and the
- *   emitted term fails as one whole-definition type error.
+ * `self` names the codata value an **unfold** generator constructs. A fold arm
+ * has no such value: the core builds a fold handler's context from the
+ * variant's field bindings and nothing else (`typing_grammar.ts`'s
+ * `spanFoldHandler`; the one `self` binding is `typedUnfoldGenerator`). Writing
+ * it in a fold arm therefore names nothing the emitter can spell, and the
+ * emitted term fails as one whole-definition type error.
  *
- * `Family` and `Self` are unconditional — they are the recursive references — and
- * so are the `old`/`prev`/`aux` prefixes, which name a fold or field that the
- * enclosing declaration declares.
+ * A map transform has no `self` either, but for its own reason: it receives one
+ * field's value rather than the instance being rebuilt.
+ *
+ * **A contract clause's own names are not checked here.** A clause head is a
+ * parameter list (`surface-grammar.md` §4.5), so `requireClauseHead` polices it
+ * and the head's bindings are ordinary entries in `scope`; nothing about a
+ * clause is ambient.
+ *
+ * `Family` and `Self` are unconditional — they are the recursive references —
+ * and so are the `old`/`prev`/`aux` prefixes, which name a fold or field that
+ * the enclosing declaration declares.
  */
-function requireConditionalReference(
+function rejectUnintroducedReference(
     name: string,
     owner: BodyOwner,
-    errors: ResolutionError[],
     scope: ReadonlySet<string>,
+    errors: ResolutionError[],
 ): void {
     if (name === "in" && !scope.has("in")) {
-        // `in` is a keyword, so it names no fold and no field: a declared `in`
-        // could never rescue the read, and the only thing that puts it in scope
-        // is the enclosing fold's own `in:` entry.
         errors.push({
             reason: "unknown-operation",
-            message: `\`in\` denotes the \`in:\` parameter of the enclosing fold or map, and the ` +
-                `declaration declares none — add \`in: <type>\` to its spec record`,
+            message: `\`in\` denotes the operation's \`in:\` argument, and the ` +
+                `enclosing operation supplies none — declare \`in: <type>\` in ` +
+                `its spec record, or bind \`in\` in a clause head`,
         })
         return
     }
-    if (name === "self" && owner !== "other") {
+    if (name !== "self") return
+    if (owner === "clause") {
+        // A clause head is a parameter list, so `self` is readable exactly when
+        // the head binds it (`surface-grammar.md` §4.5). Nothing in a clause is
+        // ambient: the head is the scope.
+        if (scope.has("self")) return
         errors.push({
             reason: "unknown-operation",
-            message: owner === "map-transform"
-                ? `\`self\` denotes the instance an operation was sent to, and a map ` +
-                    `transform receives one field's value rather than the instance ` +
-                    `being rebuilt — name the transform's own parameter instead`
-                : `\`self\` denotes the codata value an \`unfold\` generator ` +
-                    `constructs, so a fold arm has nothing to read it as — a fold's ` +
-                    `arm binds the variant's fields`,
+            message: `\`self\` denotes the instance the operation was sent to, and this ` +
+                `clause's head does not bind it — write \`self\` in the slot the ` +
+                `machinery passes it in`,
         })
+        return
     }
+    if (owner === "other") return
+    errors.push({
+        reason: "unknown-operation",
+        message: owner === "map-transform"
+            ? `\`self\` denotes the instance an operation was sent to, and a map ` +
+                `transform receives one field's value rather than the instance ` +
+                `being rebuilt — name the transform's own parameter instead`
+            : `\`self\` denotes the codata value an \`unfold\` generator ` +
+                `constructs, so a fold arm has nothing to read it as — a fold's ` +
+                `arm binds the variant's fields`,
+    })
 }
 
 /**
