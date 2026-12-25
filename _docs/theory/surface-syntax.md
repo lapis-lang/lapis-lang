@@ -734,13 +734,41 @@ fold opName <spec>
     ...
 ```
 
-Contract clauses (`invariant:`, `demands:`, `ensures:`, `rescue:`) appear before case arms, one per
-line, each with an indented body one column deeper than the clause (like a multi-line case arm — the
-clause's expression is always forced by the fold machinery, so it needs no literal). A clause's head
-is a list of names the machinery supplies, and it **may be empty**: a predicate that needs none of
-them writes `demands: | expr` or `demands:` followed by the indented body, and no names at all. Each
-case arm is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase) or
-`_` (the discard, §1.2). The body is either inline (same line after `->`) or indented on the next
+Contract clauses — `demands`, `ensures`, `rescue` — appear **before** the case arms and **as one
+block**, separated from them by at least one blank or comment-only line. A clause is written
+`keyword names -> expression` — the same arrow a case arm uses, so the two forms read alike — and it
+needs no colon and no other separator:
+
+```lapis
+fold pop <out: List>
+    demands self -> self size > 0
+    ensures self old result -> result size = old size - 1
+
+    Empty -> Error signal: "Cannot pop empty stack"
+    Push value rest -> value , old rest
+```
+
+**`invariant` is deliberately not among them.** An invariant describes the _instance_ — "a `Stack`
+never has negative size" holds of the type, not of one operation — so it is declared once at the
+declaration's own level and checked around every operation, rather than being restated on each
+(`elaboration.md` §5.4). A clause belongs to an operation; an invariant belongs to the type.
+
+A clause's head is a list of names the machinery supplies, and it **may be empty**: a predicate that
+needs none of them writes `demands -> expr`. The body is an expression, inline after the arrow or
+indented on the next line one column deeper than the clause (like a multi-line case arm). Clauses
+are declarative rather than a case of the fold, so they may not be interleaved with the arms and
+they apply to the operation as a whole — the blank line is what makes that visible.
+
+Their order is fixed: `demands`, `rescue`, `ensures`, which is the order the machinery runs them in
+(`elaboration.md` §5.5). A kind may repeat, and repeats of one kind sit together: a second `demands`
+is a further clause of the same precondition and every clause must hold, so it narrows the
+requirement rather than competing with it. Splitting a group — `demands`, `ensures`, `demands` — is
+`out-of-order-clause`, because the second precondition would be stated after the postcondition it
+precedes. `rescue` cannot repeat (`duplicate-rescue`): it is a handler, so alternatives belong
+inside one handler, where `retry` lives.
+
+Each case arm is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase)
+or `_` (the discard, §1.2). The body is either inline (same line after `->`) or indented on the next
 line.
 
 ```mermaid
@@ -750,7 +778,7 @@ flowchart TD
     spec --> nl["newline"]
     nl --> line["indented line"]
     line --> contract{"contractClause?"}
-    contract -->|yes| cline["invariant/demands/ensures/rescue: <indented body>"]
+    contract -->|yes| cline["demands/ensures/rescue: <body>"]
     cline --> more{"newline + line?"}
     contract -->|no> arm["caseArm"]
     arm --> more
@@ -787,6 +815,9 @@ Same structure as fold, but:
 
 ```lapis
 map opName <spec>
+    [contractClause]
+    [contractClause]
+
     field param -> body
     ...
 ```
@@ -798,8 +829,20 @@ field. It is not the case-arm form; a map has no variant in hand. `out:` names t
 and may name a different type whose shape mirrors the source's (`toString`), so a field's type may
 change (`elaboration.md` §4.4, `surface-grammar.md` §4.3).
 
-**AST:** `MapDecl(name, spec, transforms: FieldTransform[])`, where a transform is
-`{field, param, body}`.
+A map is an operation, so it takes the **same contract set** a fold does, written the same way and
+placed the same way: one block before the transforms, separated from them by a blank or comment-only
+line. A clause describes the map, not one transform, so it may not sit between two of them.
+
+```lapis
+map bump <out: Nat, in: Nat>
+    demands self -> in notZero
+
+    pred p -> p add: in
+```
+
+**AST:** `MapDecl(name, spec, contractClauses, transforms: FieldTransform[])`, where a transform is
+`{field, param, body}` and a clause is `{kind, bindings, body}` — the same record a fold's clauses
+use.
 
 ### 5.4 Merge Declaration
 

@@ -566,8 +566,9 @@ Deno.test("foldDecl: a contract clause parses with its bindings and body", () =>
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        ensures: self old result | result
-        Empty -> nil
+        ensures self old result -> result
+
+        Empty -> Empty
 `))
     assertEquals(fold.contractClauses.length, 1)
     assertEquals(fold.contractClauses[0]?.kind, "ensures")
@@ -578,9 +579,10 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        ensures: self old result |
+        ensures self old result ->
             result
-        Empty -> nil
+
+        Empty -> Empty
 `))
     assertEquals(fold.contractClauses.length, 1)
     assertEquals(fold.contractClauses[0]?.bindings, ["self", "old", "result"])
@@ -588,16 +590,16 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
 
 Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
     // A clause whose predicate needs none of the machinery's names writes no
-    // head at all: the `|` (or the line end) opens the body where the first
-    // name would otherwise start. The head is optional as a whole, and each
-    // spelling must have exactly one derivation — an optional head beside a
-    // whitespace production that `clauseBody` also starts with would split one
-    // run of spaces between them.
+    // head at all, and the arrow is what separates the empty head from the body.
+    // Each spelling must have exactly one derivation: the head is optional as a
+    // whole and sits INSIDE the whitespace before the arrow, because a `hws`
+    // outside it would sit beside the arrow's own `hws` and split one run of
+    // spaces between them n+1 ways.
     for (
         const clause of [
-            "demands: | Zero",
-            "demands: |\n            Zero",
-            "demands:\n            Zero",
+            "demands -> Zero",
+            "demands ->\n            Zero",
+            "demands   ->   Zero",
         ]
     ) {
         const source = `data Nat
@@ -605,6 +607,7 @@ Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
     Succ pred: Family
     fold size <out: Nat>
         ${clause}
+
         Zero -> Zero
         Succ pred -> pred
 `
@@ -616,42 +619,75 @@ Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
     }
 })
 
-Deno.test("foldDecl: a named clause head still stops at the `|`", () => {
+Deno.test("foldDecl: a named clause head stops at the arrow", () => {
     // The negative control for the optional head: the zero-binding alternative
     // must not swallow a name, and a name must not be read as part of the body.
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        demands: self old | result
-        Empty -> nil
+        demands self old -> result
+
+        Empty -> Empty
 `))
     assertEquals(fold.contractClauses[0]?.bindings, ["self", "old"])
 })
 
-Deno.test("foldDecl: an indented clause body has exactly one derivation", () => {
-    // Trailing whitespace before an indented body was segmented two ways: the
-    // body's own leading space production beside `lineEnd`, which already begins
-    // with one. n trailing spaces gave n+1 derivations, and a trailing comment
-    // doubled that — the same `(n+1)^k` split `surface-grammar.md` §2.7 records
-    // for the line-end rule. Both heads reach it, so both are pinned.
-    for (const clause of ["demands: | Zero", "demands: self | Zero"]) {
-        for (const spaces of ["", " ", "   "]) {
-            for (const comment of ["", " /* note */"]) {
-                const head = clause.split(" | ")[0]!
-                const source = `data Nat
+Deno.test("foldDecl: a clause block and the arms are separated by a gap", () => {
+    // The break is what makes the contract set read as a property of the
+    // declaration rather than of the arm beneath it. Every spelling of the break
+    // must give exactly one derivation: `gap` claims the whole run of blank and
+    // comment-only lines, and the block after it takes no leading trivia, because
+    // both consuming the run would split it n ways. A body with no break at all
+    // is not a spelling of the break — it is the rejection case, asserted below.
+    for (
+        const breakTo of [
+            "\n",
+            "\n\n",
+            "/* note */\n",
+            "\n/* note */\n\n",
+        ]
+    ) {
+        const source = `data Nat
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        ${head}${spaces}${comment}
-            Zero
+        demands self -> Zero
+${breakTo}
         Zero -> Zero
         Succ pred -> pred
 `
-                const { forest } = new SurfaceParse().parseToTree(source)
-                assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
-            }
-        }
+        const { forest } = new SurfaceParse().parseToTree(source)
+        assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
     }
+})
+
+Deno.test("foldDecl: a clause without the gap is not a production", () => {
+    // The gap is required, not stylistic: without it the declaration reads as
+    // though the clause governed the arm below it.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        demands self -> Zero
+        Zero -> Zero
+        Succ pred -> pred
+`
+    assertEquals(new SurfaceParse().parseToTree(source).forest.size, 0)
+})
+
+Deno.test("foldDecl: a clause may not follow an arm", () => {
+    // Clauses are declarative, so the whole block precedes the arms. A clause
+    // between two arms would read as though it governed the second.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Nat>
+        Zero -> Zero
+        demands self -> Zero
+
+        Succ pred -> pred
+`
+    assertEquals(new SurfaceParse().parseToTree(source).forest.size, 0)
 })
 
 // ── Expressions (§3) ────────────────────────────────────────────────────────

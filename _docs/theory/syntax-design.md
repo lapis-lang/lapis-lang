@@ -427,23 +427,31 @@ optimizer exists, and `merge` has no production yet (overview §12.42, #128, #12
 Contract clauses are keyword parts of the fold spec — a binding head and an indented body, the same
 body form as a case arm, no special language forms.
 
+> **The variant-level `invariant` below has no production.** A clause is a property of an
+> _operation_, so it is written in a `fold` or a `map` body. `invariant` inside a variant
+> declaration parses nothing (`overview.md` §12.20, open), and the spelling here is illustrative
+> only — do not treat the fence as runnable.
+
 ```lapis
 data Stack
     Empty  Push
-        invariant: self | self size >= 0
+        invariant self -> self size >= 0
+
         value: Any
         rest:  Family
 
     fold pop <out: List>
-        demands: self | self size > 0
-        ensures: self old result | result size = 2
-        rescue:  self err args retry | retry value: 0
+        demands self -> self size > 0
+        ensures self old result -> result size = 2
+        rescue self err args retry -> retry value: 0
+
         Empty -> (Error signal: "Cannot pop empty stack")
         Push value rest -> value , old rest
 
     fold append <in: Any, out: Family>
-        demands: self | in notNil
-        ensures: self old result | result size = old size + 1
+        demands self -> in notNil
+        ensures self old result -> result size = old size + 1
+
         Empty in -> Family Push value: in rest: Family Empty
         Push value rest in -> Family Push value: value rest: (rest append: in)
 ```

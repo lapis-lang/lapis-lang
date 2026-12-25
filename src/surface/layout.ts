@@ -129,12 +129,35 @@ export const lineEnd: Parser<string> = or(
 /** A blank line: optional horizontal space, then a newline. */
 const blankLine: Parser<string> = hws.then(newline).map(() => "")
 
+/** A comment-only line: optional space, a comment, optional space, a newline. */
+const commentLine: Parser<string> = hws.then(comment).then(hws).then(newline).map(
+    () => "",
+)
+
 /**
  * Zero or more blank and comment-only lines — what L2 consumes between items.
  * Indentation is not consumed: a blank line's spaces belong to no block, so the
  * next item's own `spaces(column)` still matches.
  */
-export const trivia: Parser<string> = or(
-    blankLine,
-    hws.then(comment).then(hws).then(newline).map(() => ""),
-).many().map((xs: string[]) => xs.join(""))
+export const trivia: Parser<string> = or(blankLine, commentLine).many().map(
+    (xs: string[]) => xs.join(""),
+)
+
+/**
+ * At least one line that is not a body item.
+ *
+ * A block introduces one subject, so the boundary between two kinds of item in
+ * one body is a visible break rather than an invisible one — a contract block
+ * and the arms it governs are separated by this, never merely by a newline
+ * (`surface-grammar.md` §4.3). A blank line or a comment-only line both count,
+ * and how many appear is free: this is a break, not a formatting quota.
+ *
+ * Every line of the break is claimed here, and the repetition is over the two
+ * line forms rather than over `trivia`. That is what keeps the derivation
+ * unique: a shape like `oneLine trivia` would split two blank lines between
+ * `oneLine` and `trivia` at every boundary, giving n lines n+1 derivations —
+ * the same doubling `surface-grammar.md` §2.7 records for the line-end rule.
+ */
+export const gap: Parser<string> = or(blankLine, commentLine).many().bind((lines) =>
+    (lines as string[]).length === 0 ? empty<string>() : epsilon((lines as string[]).join(""))
+)

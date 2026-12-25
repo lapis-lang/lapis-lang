@@ -707,8 +707,9 @@ Deno.test("resolve: a clause head cannot bind one name twice", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
+        demands p p -> Zero
+
         Zero -> Zero
-        demands: p p | Zero
 `),
         ["duplicate-binding"],
     )
@@ -1263,8 +1264,9 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
+        demands Family -> Zero
+
         Zero -> Zero
-        demands: Family | Zero
 `),
         ["reserved-binding-name"],
     )
@@ -1279,7 +1281,7 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
 })
 
 Deno.test("resolve: a clause head may still bind the machinery's own names", () => {
-    // `demands:` legitimately names `self` and `old` — the machinery supplies
+    // `demands` legitimately names `self` and `old` — the machinery supplies
     // them, so the head is *reading* what it was given, not choosing a name.
     // Pinning the closed per-clause set is a separate question
     // (`surface-grammar.md` §4.2), not this rule's.
@@ -1287,8 +1289,9 @@ Deno.test("resolve: a clause head may still bind the machinery's own names", () 
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
+        demands self old -> Zero
+
         Zero -> Zero
-        demands: self old | Zero
 `),
         [],
     )
@@ -1311,8 +1314,9 @@ Deno.test("resolve: distinct binding sites stay silent", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
+        demands self old -> Zero
+
         Zero -> Zero
-        demands: self old | Zero
 `),
         [],
     )
@@ -1795,7 +1799,8 @@ Deno.test("resolve: a contract clause's body is walked", () => {
         reasonsOf(`data P
     P1
     fold f
-        demands: guard | Ghost
+        demands guard -> Ghost
+
         P1 -> P1
 `),
         ["unknown-constructor"],
@@ -1961,14 +1966,15 @@ Deno.test("elaborate: an operation the core cannot install is `not-well-formed`"
  *
  * The clause's body is `Zero`, which is not even a predicate — nothing type-checks
  * it. That is the point: the clause is not weakened or optimised away, it never
- * reaches the emitted term, so a `demands:` clause that is false, true, or
+ * reaches the emitted term, so a `demands` clause that is false, true, or
  * ill-typed all elaborate the same way.
  */
 const CLAUSED_SIZE = `data Nat
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        demands: self | Zero
+        demands self -> Zero
+
         Zero -> Zero
         Succ pred -> Succ pred: pred
 `
@@ -2017,13 +2023,58 @@ Deno.test("elaborate: a clause adds nothing to the emitted definition", () => {
 })
 
 Deno.test("elaborate: the clause's body is not type-checked as a predicate", () => {
-    // `Zero` is a `Nat`, and a `demands:` body must be `Bool`-valued. Nothing
+    // `Zero` is a `Nat`, and a `demands` body must be `Bool`-valued. Nothing
     // notices — which is why accepting the clause would be accepting a claim
     // the language never checks (`overview.md` §12.98). Pinned so that
     // elaboration's arrival changes this test rather than quietly adding a check
     // nobody promised.
     const result = pipeline(CLAUSED_SIZE)
     assertEquals(result.errors.map((e) => e.reason), ["unevaluated-contract"])
+})
+
+const CLAUSED_MAP = `data Bump
+    Bump value: Any
+    map bump <out: Bump, in: Any>
+        demands self -> self
+
+        value v -> v
+`
+
+const UNCLAUSED_MAP = `data Bump
+    Bump value: Any
+    map bump <out: Bump, in: Any>
+        value v -> v
+`
+
+Deno.test("elaborate: a map's clause is reported, not silently dropped", () => {
+    // A map is an operation, so a clause on one is the same accept-then-drop
+    // shape a fold's clause had. Reporting it is what makes the rejection one
+    // rule rather than two.
+    const result = pipeline(CLAUSED_MAP)
+    assertEquals(result.ok, false)
+    assertEquals(result.errors.map((e) => e.reason), ["unevaluated-contract"])
+    assertEquals(result.errors[0]?.operation, "bump")
+})
+
+Deno.test("elaborate: the same map without a clause is unaffected", () => {
+    const result = pipeline(UNCLAUSED_MAP)
+    assertEquals(result.ok, true)
+    assertEquals(result.errors, [])
+    assertEquals(result.opRegistry.unique("bump") !== undefined, true)
+})
+
+Deno.test("elaborate: a clause-bearing map still installs in `Ω`", () => {
+    const result = pipeline(CLAUSED_MAP)
+    assertEquals(result.operations.length, 1)
+    assertEquals(result.opRegistry.unique("bump") !== undefined, true)
+})
+
+Deno.test("elaborate: a map's clause adds nothing to the emitted definition", () => {
+    // The claim the rejection rests on, for a map as for a fold: the two
+    // definitions are byte-identical, so there is no half-applied contract.
+    const claused = pipeline(CLAUSED_MAP).operations[0]?.definition
+    const plain = pipeline(UNCLAUSED_MAP).operations[0]?.definition
+    assertEquals(claused, plain)
 })
 
 // ── AST shape ───────────────────────────────────────────────────────────────
@@ -2863,10 +2914,232 @@ Deno.test("resolve: `self` in a contract clause is the declaration's receiver", 
         reasonsOf(`data P
     P1 x: Any
     fold f <out: Any>
-        demands: self | self
+        demands self -> self
+
         P1 x -> x
 `),
         [],
+    )
+})
+
+Deno.test("resolve: `self` denotes nothing in a map transform", () => {
+    // A transform receives ONE FIELD'S value, never the instance being rebuilt,
+    // so there is no `self` for it to name — the same reason a fold arm has none.
+    // Without this the spelling resolves and emits `#T C(self)`, which the core
+    // rejects as one whole-definition error with no span.
+    assertEquals(
+        reasonsOf(`data P
+    P1 x: Any
+    map m <out: P>
+        x v -> self
+`),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: `self` in a map's clause is the declaration's receiver", () => {
+    // The control for the transform above, and the reason the check is about the
+    // POSITION rather than about the operation kind: a map is an operation with a
+    // receiver, so its clause may send to `self` while its transform may not.
+    assertEquals(
+        reasonsOf(`data P
+    P1 x: Any
+    map m <out: P>
+        demands self -> self
+
+        x v -> v
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a repeated clause kind is a conjunction, not a conflict", () => {
+    // Design by Contract composes several `demands` on one operation with `and`
+    // — "several clauses of a single requirement, and every clause must hold" —
+    // so a second one narrows the precondition rather than competing with the
+    // first. Nothing here is ambiguous, so nothing is reported.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        demands self -> Zero
+        demands self -> Zero
+
+        Zero -> Zero
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: `rescue` is one handler, so a second is unreachable", () => {
+    // Every other kind is a condition and repeats conjoin. A rescue is a
+    // handler: two of them would be two candidates for one failure with no rule
+    // saying which runs, and a runtime holding one handler per operation keeps
+    // the last and drops the rest silently. Alternatives belong inside one
+    // handler, which is where the retry budget is declared.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        rescue self err args retry -> retry
+        rescue self err args retry -> retry
+
+        Zero -> Zero
+`),
+        ["duplicate-rescue"],
+    )
+})
+
+Deno.test("resolve: a single `rescue` is unaffected", () => {
+    // The negative control: the rule fires on the second declaration, not the
+    // kind.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        rescue self err args retry -> retry
+
+        Zero -> Zero
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a map's `rescue` is one handler too", () => {
+    assertEquals(
+        reasonsOf(`data P
+    P1 x: Any
+    map m <out: P>
+        rescue self err args retry -> retry
+        rescue self err args retry -> retry
+
+        x v -> v
+`),
+        ["duplicate-rescue"],
+    )
+})
+
+Deno.test("resolve: a map may also stack a clause kind", () => {
+    assertEquals(
+        reasonsOf(`data P
+    P1 x: Any
+    map m <out: P>
+        demands self -> self
+        demands self -> self
+
+        x v -> v
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a repeated kind keeps its run order", () => {
+    // The grouping rule has one requirement left: a kind's clauses sit together
+    // in the block's run order. Splitting a group — `demands`, `ensures`,
+    // `demands` — puts the second precondition after the postcondition, which is
+    // the ordering the block exists to state.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        demands self -> Zero
+        ensures self old result -> result
+        demands self -> Zero
+
+        Zero -> Zero
+`),
+        ["out-of-order-clause"],
+    )
+})
+
+Deno.test("resolve: clauses are written in the order they run", () => {
+    // `ensures` above `demands` reads as though the postcondition ran first.
+    // Nothing in the semantics would agree: `elaboration.md` §5.5 runs the
+    // invariant, then demands, then the body or its rescue, then ensures.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ensures self old result -> result
+        demands self -> Zero
+
+        Zero -> Zero
+`),
+        ["out-of-order-clause"],
+    )
+})
+
+Deno.test("resolve: the firing order is accepted", () => {
+    // The negative control for the rule above: the canonical order is legal.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        demands self -> Zero
+        rescue self err args retry -> retry
+        ensures self old result -> result
+
+        Zero -> Zero
+`),
+        [],
+    )
+})
+
+Deno.test("grammar: `invariant` is not an operation clause", () => {
+    // An invariant describes the INSTANCE — `self size >= 0` holds of a Stack
+    // however many operations it has — so it is declared once at the declaration
+    // level and runs around every operation (`elaboration.md` §5.4). Restating it
+    // per operation would duplicate one claim N times, and the copies would drift.
+    // A clause belongs to an operation, so only the three operation-scoped kinds
+    // have a production.
+    for (
+        const clauses of [
+            `        invariant self -> Zero\n        demands self -> Zero\n`,
+            `        invariant self -> Zero\n`,
+        ]
+    ) {
+        const source = `data Nat
+    Zero
+    fold f <out: Nat>
+${clauses}
+        Zero -> Zero
+`
+        assertEquals(
+            new SurfaceParse().parseToTree(source).forest.size,
+            0,
+            `expected no derivation for:\n${source}`,
+        )
+    }
+})
+
+Deno.test("grammar: the three operation clauses still parse", () => {
+    // The control: removing `invariant` leaves exactly `demands`, `rescue`,
+    // `ensures`, and a clause head may bind a name that spells the fourth.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        demands invariant -> Zero
+        rescue self err args retry -> retry
+        ensures self old result -> result
+
+        Zero -> Zero
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a map's clauses follow the same order", () => {
+    assertEquals(
+        reasonsOf(`data P
+    P1 x: Any
+    map m <out: P>
+        ensures self old result -> result
+        demands self -> self
+
+        x v -> v
+`),
+        ["out-of-order-clause"],
     )
 })
 
