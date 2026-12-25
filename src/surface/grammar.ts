@@ -14,16 +14,14 @@
  *
  * dataDecl       ::= "data" pascalIdent ( "<:" ␣ pascalIdent )? ⏎ dataBody
  * dataBody       ::= ␣(4) dataBodyItem+
- * dataBodyItem   ::= variantDecl | foldDecl          (* mapDecl is parsed, not elaborated *)
+ * dataBodyItem   ::= variantDecl | foldDecl | mapDecl
  *
  * variantDecl    ::= pascalIdent ( ␣ ident ":" ␣ typeExpr )*   (* fields, in declaration order *)
  * fieldDecl      ::= ident ":" ␣ typeExpr
  *
- * foldDecl       ::= "fold" ident specRecord? ⏎ foldBody
- * foldBody       ::= ␣(8) foldItem+
- * foldItem       ::= contractClause | caseArm
- * contractClause ::= clauseKind ":" ␣ ident* ( "|" ␣ )? ⏎ ␣(12) expr
- * clauseKind     ::= "demands" | "ensures" | "invariant" | "rescue"
+ * foldDecl       ::= "fold" ␣ operationName specRecord? ⏎ foldBody
+ * foldBody       ::= contractBlock? caseArmBlock
+ * caseArmBlock   ::= ␣(8) caseArm ( trivia caseArm )*
  * caseArm        ::= armHead "->" armBody
  * armHead        ::= pascalIdent ( ␣ binding )* | "_" ( ␣ binding )*
  * binding        ::= armBindingName | "_"                (* `_` is a token, not an ident *)
@@ -31,8 +29,14 @@
  *                  (* a construction's pairs may each begin a line at ␣(12) *)
  *
  * mapDecl        ::= "map" ident specRecord? ⏎ mapBody
- * mapBody        ::= ␣(8) fieldTransform+
+ * mapBody        ::= contractBlock? transformBlock
+ * transformBlock ::= ␣(8) fieldTransform ( trivia fieldTransform )*
  * fieldTransform ::= ident ␣ binding "->" ␣ expr
+ *
+ * contractBlock  ::= ␣(8) contractClause ( trivia contractClause )* gap
+ * contractClause ::= clauseKind ␣ binding* ␣ "->" ␣ armBody
+ * clauseKind     ::= "demands" | "ensures" | "invariant" | "rescue"
+ * gap            ::= ( blank line | comment-only line )+
  *
  * specRecord     ::= "<" ( specEntry ( "," ␣ specEntry )* )? ">"
  * specEntry      ::= "in"  ":" ␣ typeExpr
@@ -158,6 +162,7 @@ import {
     ARM_COLUMN,
     type ConstructionContinuation,
     DECL_BODY_COLUMN,
+    gap,
     hws,
     hws1,
     lineEnd,
@@ -213,6 +218,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     protected abstract mapDecl(
         name: string,
         spec: SpecRecord | undefined,
+        contractClauses: ContractClause[],
         transforms: FieldTransform[],
     ): MapDecl
 
@@ -258,7 +264,15 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         )
     }
 
-    /** The keywords a field may be named with — i.e. none of the machinery's. */
+    /**
+     * The keywords a name position admits besides an `ident`.
+     *
+     * `demands`/`ensures`/`invariant`/`rescue` are keywords because they open a
+     * clause, but a clause head may still bind a name that spells one — the
+     * head is a list of author-chosen names, not a keyword position. Every other
+     * keyword stays excluded: `in`/`self`/`old`/`prev`/`aux` are machinery
+     * names, and the declaration keywords have no business as a binding.
+     */
     private bindableKeywords(): readonly string[] {
         return SURFACE_KEYWORDS.filter((word) =>
             word !== "in" && word !== "self" && word !== "old" && word !== "prev" &&
@@ -331,14 +345,67 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      */
     @rule
     protected body<T>(column: number, item: (column: number) => Parser<T>): Parser<T[]> {
+        return this.block(column, item, trivia)
+    }
+
+    /**
+     * Items at exactly `column`, with no leading trivia.
+     *
+     * The leading trivia of a `body` is the same production a `gap` consumes, so
+     * a block that follows a gap must not claim it again: with both able to, one
+     * run of blank lines splits n ways and every enclosing forest doubles
+     * (`surface-grammar.md` §2.7 records the same doubling for a line's trailing
+     * spaces). `operationBody` uses this for the block after the gap.
+     */
+    protected items<T>(column: number, item: (column: number) => Parser<T>): Parser<T[]> {
+        return this.block(column, item, epsilon(""))
+    }
+
+    private block<T>(
+        column: number,
+        item: (column: number) => Parser<T>,
+        lead: Parser<string>,
+    ): Parser<T[]> {
         return seq(
-            trivia,
+            lead,
             item(column),
             seq(trivia, item(column)).map(([, i]) => i).many(),
         ).map(([, first, rest]) => [first, ...(rest as T[])])
     }
 
-    /** `dataBodyItem ::= variantDecl | foldDecl` — `mapDecl` parses but is not elaborated. */
+    /**
+     * An operation body: an optional contract block, then the arms or
+     * transforms it governs.
+     *
+     * The two blocks are separated by `gap`, so the contract set is visibly a
+     * property of the declaration rather than of the item beneath it
+     * (`surface-grammar.md` §4.3). A declaration with no clauses is unchanged:
+     * the second alternative is exactly `body`'s shape with no clauses.
+     *
+     * The block after the gap takes no leading trivia, because `gap` has already
+     * consumed the whole break. The alternatives are disjoint on the first item,
+     * because a clause kind is a lowercase keyword while an arm head is a
+     * `pascalIdent` and a transform's key is an `ident`.
+     */
+    protected operationBody<C, I>(
+        column: number,
+        clause: (column: number) => Parser<C>,
+        item: (column: number) => Parser<I>,
+    ): Parser<{ clauses: C[]; items: I[] }> {
+        return or<{ clauses: C[]; items: I[] }>(
+            seq(
+                this.body(column, clause),
+                gap,
+                this.items(column, item),
+            ).map(([clauses, , items]) => ({
+                clauses: clauses as C[],
+                items: items as I[],
+            })),
+            this.body(column, item).map((items) => ({ clauses: [], items })),
+        )
+    }
+
+    /** `dataBodyItem ::= variantDecl | foldDecl | mapDecl` (`surface-grammar.md` §4). */
     @rule
     protected dataBodyItem(column: number): Parser<DataBodyItem> {
         return or<DataBodyItem>(
@@ -397,18 +464,19 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             hws,
             this.specRecordProd().opt(),
             lineEnd,
-            this.body(ARM_COLUMN, (c) => this.foldItemProd(c)),
-        ).map(([, , , name, , spec, , items]) => {
-            const foldItems = items as FoldItem[]
-            return this.foldDecl(
+            this.operationBody(
+                ARM_COLUMN,
+                (c) => this.contractClauseProd(c),
+                (c) => this.caseArmProd(c),
+            ),
+        ).map(([, , , name, , spec, , body]) =>
+            this.foldDecl(
                 name as string,
                 spec as SpecRecord | undefined,
-                foldItems.filter((i): i is ContractClause & { itemKind: "clause" } =>
-                    i.itemKind === "clause"
-                ),
-                foldItems.filter((i): i is CaseArm & { itemKind: "arm" } => i.itemKind === "arm"),
+                body.clauses,
+                body.items,
             )
-        })
+        )
     }
 
     /**
@@ -418,15 +486,6 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     @rule
     protected operationNameProd(): Parser<string> {
         return or(ident, symbolicOp)
-    }
-
-    /** `foldItem ::= contractClause | caseArm` (§5.1). */
-    @rule
-    protected foldItemProd(column: number): Parser<FoldItem> {
-        return or<FoldItem>(
-            this.contractClauseProd(column),
-            this.caseArmProd(column),
-        )
     }
 
     /**
@@ -445,12 +504,17 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             hws,
             this.specRecordProd().opt(),
             lineEnd,
-            this.body(ARM_COLUMN, (c) => this.fieldTransformProd(c)),
-        ).map(([, , , name, , spec, , transforms]) =>
+            this.operationBody(
+                ARM_COLUMN,
+                (c) => this.contractClauseProd(c),
+                (c) => this.fieldTransformProd(c),
+            ),
+        ).map(([, , , name, , spec, , body]) =>
             this.mapDecl(
                 name as string,
                 spec as SpecRecord | undefined,
-                transforms as FieldTransform[],
+                body.clauses,
+                body.items,
             )
         )
     }
@@ -475,68 +539,49 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * Two body forms: inline after `|` on the head's line, or indented to 12 on
-     * the next. Any `ident*` head is accepted — the bindable-name set per clause
-     * kind is a resolution rule, not a parse rule — including an empty one: a
-     * clause whose predicate needs none of the machinery's names writes `|` or
-     * an indented body and no names at all.
+     * `contractClause ::= clauseKind ␣ bindingName* ␣ "->" ␣ armBody`
+     * (`surface-grammar.md` §4.3).
+     *
+     * The arrow is the same one a case arm uses, so a clause and an arm read
+     * alike. The head is a list of names the machinery supplies — the
+     * bindable-name set per kind is a resolution rule, not a parse rule — and it
+     * may be empty, which the arrow itself separates from the body.
+     *
+     * A clause cannot be confused with the items around it: a clause kind is a
+     * lowercase keyword while an arm head is a `pascalIdent` and a transform's
+     * key is an `ident`, so the alternatives are disjoint on their first token.
      */
     @rule
-    protected contractClauseProd(column: number): Parser<ContractClause & { itemKind: "clause" }> {
+    protected contractClauseProd(column: number): Parser<ContractClause> {
         return seq(
             spaces(column),
             or(
                 keyword("demands").map(() => "demands" as const),
                 keyword("ensures").map(() => "ensures" as const),
-                keyword("invariant").map(() => "invariant" as const),
                 keyword("rescue").map(() => "rescue" as const),
             ),
-            hws,
-            char(":"),
-            // The head is optional as a whole, and the optionality sits OUTSIDE
-            // both the repetition and the whitespace that precedes it. An
-            // empty-matching separator inside `identRun`'s `many()` is what
-            // makes n names segment hundreds of ways; and a `hws` left outside
-            // the `or` would sit beside `clauseBody`'s own leading `hws`, so one
-            // run of spaces would split between them n+1 ways. The two
-            // alternatives are disjoint on their first character — a `|` or a
-            // line end opens the body, a name cannot begin either.
+            // The head is optional as a whole and sits INSIDE the whitespace
+            // that precedes it: a `hws` outside the `or` would sit beside the
+            // arrow's own leading `hws`, so one run of spaces would split
+            // between them n+1 ways. `identRun`'s separator is `hws1`, so the
+            // repetition itself segments one way only.
             or(
-                seq(hws, this.identRun()).map(([, names]) => names as string[]),
+                seq(hws1, this.identRun()).map(([, names]) => names as string[]),
                 epsilon<string[]>([]),
             ),
-            this.clauseBody(),
-        ).map(([, kind, , , bindings, body]) => ({
-            itemKind: "clause" as const,
+            hws,
+            literal("->"),
+            this.armBody(),
+            // A clause owns its line terminator, exactly as an arm and a
+            // transform do. Without it the `gap` that follows would read this
+            // clause's own newline as the break, and a body with no blank line
+            // would parse as though it had one.
+            lineEnd,
+        ).map(([, kind, bindings, , , body]) => ({
             kind: kind as ContractClause["kind"],
             bindings: bindings as string[],
             body: body as Expr,
         }))
-    }
-
-    /** A clause's body: inline after `|`, or indented on the next line (§7). */
-    private clauseBody(): Parser<Expr> {
-        return or<Expr>(
-            // Inline: `| expr` then the line end.
-            seq(hws, char("|"), hws1, this.exprProd(ARM_BODY_COLUMN), lineEnd)
-                .map((parts) => parts[3] as Expr),
-            // Indented: an optional `|`, the line end, then column 12.
-            //
-            // No leading `hws` here: `lineEnd` already begins with one, so a
-            // second would split one run of trailing whitespace between them
-            // n+1 ways — the same defect `surface-grammar.md` §2.7 records for
-            // the line-end rule itself. Reaching this arm with no comment and no
-            // `|` needs the head to be empty or absent, but a named head reaches
-            // it too (`demands: self` and nothing else on the line), so the split
-            // was always reachable.
-            seq(
-                hws.then(char("|")).opt(),
-                lineEnd,
-                spaces(ARM_BODY_COLUMN),
-                this.exprProd(ARM_BODY_COLUMN),
-            )
-                .map((parts) => parts[3] as Expr),
-        )
     }
 
     /**
@@ -570,7 +615,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
 
     /** `caseArm ::= armHead "->" armBody` */
     @rule
-    protected caseArmProd(column: number): Parser<CaseArm & { itemKind: "arm" }> {
+    protected caseArmProd(column: number): Parser<CaseArm> {
         return seq(
             spaces(column),
             this.armHeadProd(),
@@ -579,7 +624,6 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             this.armBody(),
             lineEnd,
         ).map(([, head, , , body]) => ({
-            itemKind: "arm" as const,
             head: head as ArmHead,
             body: body as Expr,
         }))
@@ -983,11 +1027,6 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 }
 
-/** A `fold` body item: a contract clause or a case arm (§5.1). */
-type FoldItem =
-    | (ContractClause & { itemKind: "clause" })
-    | (CaseArm & { itemKind: "arm" })
-
 /** `AtomType` construction — one spelling for the four built-ins and names. */
 function atom(name: string): AtomType {
     return { kind: "atom", name }
@@ -1125,11 +1164,12 @@ export class SurfaceParse extends AbstractSurface<SurfaceShape> {
     protected mapDecl(
         name: string,
         spec: SpecRecord | undefined,
+        contractClauses: ContractClause[],
         transforms: FieldTransform[],
     ): MapDecl {
         return spec === undefined
-            ? { kind: "mapDecl", name, transforms }
-            : { kind: "mapDecl", name, spec, transforms }
+            ? { kind: "mapDecl", name, contractClauses, transforms }
+            : { kind: "mapDecl", name, spec, contractClauses, transforms }
     }
 
     protected call(receiver: Primary, parts: KeyArg[], messages: string[]): Expr {

@@ -260,12 +260,25 @@ export function isSymbolicOpChar(c: string): boolean {
  * Neither class admits a character that is core syntax (a bracket, a comma, a
  * dot, a colon), which is what keeps the emitted text parseable. A PascalCase
  * name is rejected because it would collide with the variant namespace.
+ *
+ * **`->` is rejected even though both its characters are legal.** It separates a
+ * case arm's head from its body and a contract clause's head from its body
+ * (`surface-grammar.md` §2.3), so a symbolic operation spelled the same way
+ * could not be told from the separator wherever one follows. The exclusion is
+ * this one sequence: `-`, `>`, `<-` and `<->` remain legal names.
  */
 export function isOperationName(name: string): boolean {
     if (name === "") return false
+    if (name === SEPARATOR_ARROW) return false
     if (/^[a-z_][a-zA-Z0-9_]*$/.test(name)) return true
     return [...name].every(isSymbolicOpChar)
 }
+
+/**
+ * The sequence that separates a head from a body in the surface grammar, and so
+ * may never name an operation (`surface-grammar.md` §2.3).
+ */
+export const SEPARATOR_ARROW = "->"
 
 /**
  * Scan concrete-syntax source for named operation applications — the shared

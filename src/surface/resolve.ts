@@ -32,6 +32,7 @@ import type {
     AtomType,
     CaseArm,
     Construction,
+    ContractClause,
     DataBodyItem,
     DataDecl,
     Declaration,
@@ -69,6 +70,8 @@ export interface ResolutionError {
         | "duplicate-spec-key"
         | "duplicate-field"
         | "duplicate-binding"
+        | "out-of-order-clause"
+        | "duplicate-rescue"
         | "duplicate-transform"
         | "duplicate-inverse"
         | "unknown-spec-key"
@@ -514,13 +517,19 @@ function validateBodyItem(
             validateFold(decl, item, table, errors)
             return
         case "mapDecl": {
-            // A `map` is otherwise unvalidated and dropped, but its transforms are
-            // still expressions, and a constructor may appear in one. Its keys and
-            // parameters are still binding sites, so they are checked here even
-            // though the elaboration has no consumer for them yet.
+            // A map is an operation, so its contract clauses follow the fold's
+            // rules — the same four kinds, the same order, one of each, and the
+            // same scope for a clause body (`elaboration.md` §5).
             if (item.spec !== undefined) {
                 validateSpec(item.spec, `map "${item.name}"`, "map", table, errors)
             }
+            validateContractClauses(
+                item.contractClauses,
+                `map ${item.name}`,
+                declaresInParameter(item),
+                table,
+                errors,
+            )
             // A transform's key names the field it rewrites, so it must be a field
             // the declaring type actually has. A key that matches no field would
             // describe nothing while the declaration still read as if it did.
@@ -565,7 +574,7 @@ function validateBodyItem(
                     declaresInParameter(item)
                         ? new Set([transform.param, "in"])
                         : new Set([transform.param]),
-                    "map",
+                    "map-transform",
                 )
             }
             // `inverse: #f` is a pairing claim (laws.ts's `inverse` kind,
@@ -631,34 +640,19 @@ function validateFold(
     const resolved = table.types.get(decl.name)
     const declaresIn = declaresInParameter(fold)
 
-    for (const clause of fold.contractClauses) {
-        // A clause body is an expression like any other, so a constructor may
-        // appear in it and must be resolved there. Its scope is the head it
-        // wrote — `demands: self old p | …` binds `self`, `old` and `p` — plus
-        // `in` when the fold declares one, which is machinery-supplied rather
-        // than written. A clause's `self` is the declaration's receiver, not a
-        // fold arm's subterm, so the body kind is `other`.
-        const scope = new Set(clause.bindings)
-        const clauseBindings = new Set<string>()
-        for (const binding of clause.bindings) {
-            declareBinding(
-                binding,
-                clauseBindings,
-                "duplicate-binding",
-                `the \`${clause.kind}:\` clause of \`fold ${fold.name}\` binds "${binding}" more ` +
-                    `than once — a clause head binds one name per parameter, so the ` +
-                    `second would shadow the first`,
-                errors,
-            )
-            rejectReservedBinding(
-                binding,
-                `the \`${clause.kind}:\` clause of \`fold ${fold.name}\``,
-                errors,
-            )
-        }
-        if (declaresIn) scope.add("in")
-        validateExpression(clause.body, table, errors, scope, "other")
-    }
+    // A clause body is an expression like any other, so a constructor may appear
+    // in it and must be resolved there. Its scope is the head it wrote — `demands
+    // self old p -> …` binds `self`, `old` and `p` — plus `in` when the fold
+    // declares one, which is machinery-supplied rather than written. A clause's
+    // `self` is the declaration's receiver, not a fold arm's subterm, so the body
+    // kind is `other`.
+    validateContractClauses(
+        fold.contractClauses,
+        `fold ${fold.name}`,
+        declaresIn,
+        table,
+        errors,
+    )
 
     // One arm per variant. The core's handler list is a dispatch table keyed by
     // constructor (`lc.md` §3.1: `E-Fold` selects exactly one handler), and arm
@@ -699,6 +693,121 @@ function declaresInParameter(decl: FoldDecl | MapDecl): boolean {
 }
 
 /**
+ * The order the clause kinds are written in, which is the order the machinery
+ * runs them (`elaboration.md` §5.5: demands, then the body or its rescue, then
+ * ensures).
+ *
+ * A fixed order makes the block readable as that execution trace. It also
+ * removes a reading the language cannot mean: an `ensures` written above a
+ * `demands` looks like it applies first, and nothing in the semantics would
+ * agree.
+ *
+ * `invariant` is not here because it is not an operation clause: an invariant
+ * describes the instance, so it is declared once at the declaration level and
+ * runs around every operation (`elaboration.md` §5.4).
+ */
+const CLAUSE_ORDER: readonly ContractClause["kind"][] = [
+    "demands",
+    "rescue",
+    "ensures",
+]
+
+/**
+ * Validate an operation's contract clauses: each body walked in the scope a
+ * clause has, and the block in `CLAUSE_ORDER`.
+ *
+ * Shared by a fold and a map because a clause is a property of the operation, not
+ * of the case arm or transform beneath it (`elaboration.md` §5). `label` names
+ * the declaration in every message, so a diagnostic says `fold size` or `map
+ * bump` rather than guessing.
+ *
+ * **A kind may repeat, and repeats conjoin — except `rescue`, which is one
+ * handler.** Several `demands` are clauses of one precondition: Design by
+ * Contract composes them with `and`, and `ensures`/`invariant` are AND-composed
+ * the same way (`elaboration.md` §5). A rescue is not a condition but a handler,
+ * so there is nothing to conjoin: two of them would be two candidates for the
+ * same failure with no rule saying which runs, and a runtime that stores one
+ * handler per operation would keep the last and drop the rest silently. Recovery
+ * alternatives live *inside* one handler — a retry budget is a declaration on
+ * it, not a second handler beside it — so a second `rescue` adds nothing and is
+ * reported.
+ */
+function validateContractClauses(
+    clauses: readonly ContractClause[],
+    label: string,
+    declaresIn: boolean,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    let previous = -1
+    let rescueSeen = false
+    for (const clause of clauses) {
+        // The kinds have a fixed order, because their bodies run in it. A
+        // repeated kind is in order by construction — it sits with its own
+        // group — so the check compares the kind's position, not the clause's.
+        const position = CLAUSE_ORDER.indexOf(clause.kind)
+        if (position < previous) {
+            errors.push({
+                reason: "out-of-order-clause",
+                message: `\`${label}\` writes \`${clause.kind}\` after ` +
+                    `${
+                        CLAUSE_ORDER.slice(position + 1, previous + 1).join(" and ")
+                    } — the clauses are written in the order they run ` +
+                    `(${CLAUSE_ORDER.join(", ")}), so the block reads as the ` +
+                    `operation's execution`,
+            })
+        }
+        previous = Math.max(previous, position)
+        // The one kind a repeat cannot conjoin, for the reason in the docblock.
+        if (clause.kind === "rescue") {
+            if (rescueSeen) {
+                errors.push({
+                    reason: "duplicate-rescue",
+                    message: `\`${label}\` declares \`rescue\` more than once — a rescue is a ` +
+                        `single handler for a failure, not a condition to conjoin, so a ` +
+                        `second would be unreachable. State the alternatives inside one ` +
+                        `handler, since a retry budget belongs to it`,
+                })
+            }
+            rescueSeen = true
+        }
+        validateContractClause(clause, label, declaresIn, table, errors)
+    }
+}
+
+/**
+ * Validate one clause: its head's names, then its body.
+ */
+function validateContractClause(
+    clause: ContractClause,
+    label: string,
+    declaresIn: boolean,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    const scope = new Set(clause.bindings)
+    const clauseBindings = new Set<string>()
+    for (const binding of clause.bindings) {
+        declareBinding(
+            binding,
+            clauseBindings,
+            "duplicate-binding",
+            `the \`${clause.kind}\` clause of \`${label}\` binds "${binding}" more ` +
+                `than once — a clause head binds one name per parameter, so the ` +
+                `second would shadow the first`,
+            errors,
+        )
+        rejectReservedBinding(
+            binding,
+            `the \`${clause.kind}\` clause of \`${label}\``,
+            errors,
+        )
+    }
+    if (declaresIn) scope.add("in")
+    validateExpression(clause.body, table, errors, scope, "other")
+}
+
+/**
  * Validate one case arm: its head against the variant set, and its body's
  * constructor references.
  */
@@ -729,7 +838,7 @@ function validateArm(
                 `counterpart yet — name each variant, or wait for comb inheritance ` +
                 `to give \`_\` a semantics`,
         })
-        validateExpression(arm.body, table, errors, scope, "fold")
+        validateExpression(arm.body, table, errors, scope, "fold-arm")
         return
     }
 
@@ -745,7 +854,7 @@ function validateArm(
         validateArmBindings(fold, variant, arm, errors)
     }
 
-    validateExpression(arm.body, table, errors, scope, "fold")
+    validateExpression(arm.body, table, errors, scope, "fold-arm")
 }
 
 /**
@@ -879,7 +988,18 @@ function validateType(
  * constructs, so it denotes nothing inside a fold arm. Every other scope question
  * is answered by the bindings the body introduces, which the `scope` set carries.
  */
-type BodyOwner = "fold" | "map" | "other"
+/**
+ * Which body a reference occurs in, for the two names whose meaning depends on
+ * it (`requireConditionalReference`).
+ *
+ * - **`fold-arm`** — a fold's case arm. `self` names nothing here: the core binds
+ *   it only for an unfold generator.
+ * - **`map-transform`** — a map's transform. A transform receives ONE FIELD'S
+ *   value, never the instance being rebuilt, so `self` names nothing here either.
+ * - **`other`** — a clause body, a spec value, a field type. `self` is the
+ *   declaration's receiver and is legal (`surface-grammar.md` §4.2).
+ */
+type BodyOwner = "fold-arm" | "map-transform" | "other"
 
 /**
  * Validate an expression's names: its constructor references and its operation
@@ -1116,11 +1236,16 @@ function requireConditionalReference(
         })
         return
     }
-    if (name === "self" && owner === "fold") {
+    if (name === "self" && owner !== "other") {
         errors.push({
             reason: "unknown-operation",
-            message: `\`self\` denotes the codata value an \`unfold\` generator constructs, so a ` +
-                `fold arm has nothing to read it as — a fold's arm binds the variant's fields`,
+            message: owner === "map-transform"
+                ? `\`self\` denotes the instance an operation was sent to, and a map ` +
+                    `transform receives one field's value rather than the instance ` +
+                    `being rebuilt — name the transform's own parameter instead`
+                : `\`self\` denotes the codata value an \`unfold\` generator ` +
+                    `constructs, so a fold arm has nothing to read it as — a fold's ` +
+                    `arm binds the variant's fields`,
         })
     }
 }

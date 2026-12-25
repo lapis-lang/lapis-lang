@@ -216,15 +216,15 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
 /**
  * The contract clauses a declaration carries, in source order.
  *
- * A fold and a map are both operations, so both take the same contract set
- * (`elaboration.md` §5). A map has no clause production yet, so its answer is
- * always empty; reading the clauses off `source` keeps the reason an operation
- * failed in one place, so giving a map clauses adds no second copy here.
+ * A fold and a map are both operations, so both take the same contract set and
+ * both report it here (`elaboration.md` §5). Reading the clauses off `source`
+ * keeps the reason an operation failed in one place, so neither form adds a
+ * second copy of the verdict.
  */
 function contractClausesOf(
     source: FoldDecl | MapDecl,
 ): readonly ContractClause[] {
-    return source.kind === "foldDecl" ? source.contractClauses : []
+    return source.contractClauses
 }
 
 /**

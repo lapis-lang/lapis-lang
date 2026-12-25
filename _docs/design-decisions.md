@@ -901,6 +901,59 @@ of "is this well formed" is the defect, not the fix.
   (`Ω`) and the clause is not honoured (`ok`) — but a caller that reads `ok` as "every `Ω` entry
   passed" is now wrong, and this is the only reason for which that is so.
 
+## A contract clause is case-arm shaped, and its block is bounded
+
+Five decisions, made together because they are one form. Each removes a reading the language cannot
+mean rather than adding a rule to remember.
+
+- **A clause is `keyword names -> expression` — the arm's own arrow.** A clause and a case arm read
+  alike, which is what they are: a head, an arrow, a body. The separator matters because `|` is the
+  OR operator (`surface-grammar.md` §2.3): a clause written `demands: self | self size | self isNil`
+  would carry a structural `|` and an operator `|` on one line with nothing telling them apart.
+  Using the arrow leaves `|` with one meaning everywhere.
+- **`->` is not an operation name** (`surface-grammar.md` §2.3). It is the separator in two
+  productions, so a symbolic operation spelled the same way could not be told from one. `-`, `>`,
+  `<-` and `<->` are all legal, because the exclusion is that one sequence rather than either
+  character.
+- **Clauses come first, as one block, separated from the arms by a gap.** A clause set describes the
+  operation, so it may not sit between two arms: `Empty -> … / ensures … / Push -> …` reads as
+  though the postcondition governed the second arm, and nothing in the semantics would agree. The
+  gap — at least one blank or comment-only line — is what makes the block visibly one block. That is
+  a layout rule doing the work a comment could only ask for.
+- **The clause set is `demands`, `ensures`, `rescue` — `invariant` is not an operation clause.** An
+  invariant describes the _instance_: "a `Stack` never has negative size" holds of the type, not of
+  one operation, so it is declared once and checked around every operation (`elaboration.md` §5.4).
+  A clause belongs to the operation it sits in, so an invariant there would have to be restated per
+  operation and the copies would drift. Both reference points agree: `decorator-contracts` places
+  `@invariant` on the class and asserts `context.kind === 'class'`, while `@demands`/`@ensures`/
+  `@rescue` are feature-level, and §5.4's own example writes the invariant inside the variant
+  declaration rather than in a `fold` body.
+- **Their order is fixed: `demands`, `rescue`, `ensures`; a kind may repeat.** The order is
+  `elaboration.md` §5.5's firing order, so the block reads as the operation's execution trace — the
+  one reason to impose an order at all. **Repeats conjoin rather than conflict**: several `demands`
+  are clauses of ONE precondition and every one must hold, which is what Design by Contract says an
+  assertion built from several clauses is. So for those two the rule constrains where a clause goes,
+  never how many may declare it; `rescue` is the exception, stated below.
+
+`demands`/`ensures`/`rescue` are consequently **keywords**, and the reason is `map` specifically. A
+fold does not need it — an arm head is a `pascalIdent`, so no arm can collide with a clause kind. A
+map does: a transform is `ident param -> expr` and a clause is `clauseKind names -> expr`, so the
+two productions accept byte-identical token sequences (`demands self -> f`) whenever `demands` is a
+legal `ident`. No lookahead separates them, because there is nothing to look ahead _at_ — the
+distinction is the entire token sequence, so preferring one reading would silently reinterpret a
+transform named `demands` as a clause. Reserving the four names is the only remedy that leaves both
+forms unambiguous, and the cost is that a field, operation, or declaration may not be called
+`demands`, exactly as none may be called `fold`.
+
+**`rescue` is one handler, not a repeatable claim.** `demands` and `ensures` state a claim, and
+Design by Contract composes several clauses of one claim with `and`, so a repeat there is a
+narrowing. A rescue is a handler: `elaboration.md` §5.3 elaborates exactly one — the `Error` branch
+of a single `case` applying `rescue_handler(self, err, args, retry_fn)` — so a second has no place
+to occupy and would be discarded. Alternatives belong inside the one handler, which is where
+`retry_fn` and its counter already are. `duplicate-rescue`, enforced at resolution rather than
+deferred to the contracts stage: a rejection is the only outcome that cannot be mistaken for a
+working declaration.
+
 ## Citing the specification
 
 A section number is not a citation unless it names its document. `_docs/theory/` has **six** `§2.4`

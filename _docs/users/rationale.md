@@ -502,14 +502,16 @@ function does_, declare _what it requires and guarantees_.
 data Stack
     Empty
     Push
-        invariant: self | self size >= 0
+        invariant self -> self size >= 0
+
         value: Any
         rest: Family
 
     fold pop <out: List>
-        demands: self | self size > 0
-        ensures: self old result | result size = 2
-        rescue:  self err args retry | retry value: 0
+        demands self -> self size > 0
+        ensures self old result -> result size = 2
+        rescue self err args retry -> retry value: 0
+
         Empty -> Error signal: "Cannot pop empty stack"
         Push value rest -> value , old rest
 ```

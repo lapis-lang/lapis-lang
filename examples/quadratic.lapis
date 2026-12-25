@@ -53,7 +53,8 @@ data Quadratic
      * than on a fold result, and belongs with the prelude's numeric story (#93).
      */
     fold roots <aux: #discriminant, out: QuadraticRoots>
-        demands: self | self hasRealRoots
+        demands self -> self hasRealRoots
+
         Coeffs a b c -> Roots
             plus: (((b negate) + ((aux discriminant) sqrt)) / (2 * a))
             minus: (((b negate) - ((aux discriminant) sqrt)) / (2 * a))

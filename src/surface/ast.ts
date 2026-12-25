@@ -218,11 +218,17 @@ export interface FoldDecl {
  * binds its own parameter, so only the named fields change. Recursion through
  * `Family` descends automatically — that is what makes it a map rather than a
  * fold that happens to rebuild.
+ *
+ * A map is an operation, so it carries the same contract set a fold does, in
+ * the same shape: `contractClauses` holds the block that precedes the
+ * transforms, and each clause describes the map as a whole rather than one
+ * transform (`elaboration.md` §5).
  */
 export interface MapDecl {
     readonly kind: "mapDecl"
     readonly name: string
     readonly spec?: SpecRecord
+    readonly contractClauses: readonly ContractClause[]
     readonly transforms: readonly FieldTransform[]
 }
 
@@ -237,8 +243,17 @@ export interface FieldTransform {
 }
 
 /** `demands: self | expr` — a clause kind, its bindable names, its body. */
+/**
+ * A contract clause on an operation: `demands`, `ensures`, or `rescue`.
+ *
+ * `invariant` is deliberately absent. An invariant describes the **instance**,
+ * not one operation — `self size >= 0` holds of a `Stack` however many
+ * operations it has — so it belongs at the declaration level, where it holds
+ * around every operation rather than being restated on each (`elaboration.md`
+ * §5.4). A clause belongs to an operation, which is why only these three do.
+ */
 export interface ContractClause {
-    readonly kind: "demands" | "ensures" | "invariant" | "rescue"
+    readonly kind: "demands" | "ensures" | "rescue"
     readonly bindings: readonly string[]
     readonly body: Expr
 }

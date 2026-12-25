@@ -1052,6 +1052,10 @@ array has n+1 elements (the last is the fold of the base case).
 
 ## 5. Contract Elaboration
 
+A clause belongs to the **operation**, not to one case of it, so everything in this section applies
+to a `fold` and a `map` alike: both are operations, both declare the same four clause kinds, and
+both write them as one block ahead of their arms or transforms.
+
 **A clause body's scope.** A clause is not inside an arm: it is checked where the declaration is, so
 the names visible to its body are
 
@@ -1072,11 +1076,28 @@ the names visible to its body are
 - **not** an arm head's bindings. A clause belongs to the declaration, not to one case of it, so a
   field name an arm binds names nothing here.
 
+**How several clauses of one kind combine.** A kind may be declared more than once, and the clauses
+of one kind are **conjoined**: every `demands` must hold before the body runs and every `ensures`
+after it. This is Design by Contract's rule for an assertion built from several clauses — they are
+`and`-ed into one requirement — and it is what the invariant's own composition says as well. So a
+second clause narrows its group rather than competing with the first, and the emitted guard is the
+conjunction, not a choice among them.
+
+**`rescue` is one handler, not a repeatable claim.** `demands` and `ensures` state a claim, and
+conjoining composes several clauses of one. A rescue is a _handler_: §5.3 elaborates it as the
+`Error` branch of one `case`, a single term `rescue_handler(self, err, args, retry_fn)` applied to
+the failure. That elaboration has no place for a second handler — two would be two terms for one
+branch with no rule selecting between them, so a conjunction has nothing to mean and one would be
+discarded silently. Recovery alternatives are expressed _inside_ one handler: §5.3's `retry_fn`
+re-invokes the body, and its retry counter is the budget for trying again, so N-Version strategies
+are the handler's business rather than a second declaration's. So a second `rescue` is
+`duplicate-rescue`, while a second `demands` is a narrowing.
+
 **No clause elaborates yet.** §5.1–§5.5 state the firing order this section is named for, and none
 of it runs: a clause body is resolved and then dropped, so the emitted definition is byte-identical
 with and without the clause. Elaboration reports that rather than accepting it
-(`unevaluated-contract`), because a `demands:` clause reads as a check and one that nothing runs is
-a comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.1.
+(`unevaluated-contract`), because a `demands` clause reads as a check and one that nothing runs is a
+comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.1.
 
 ### 5.1 Demands (Precondition)
 
@@ -1084,7 +1105,8 @@ a comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.
 
 ```lapis
 fold pop <out: List>
-    demands: self | self size > 0
+    demands self -> self size > 0
+
     Empty -> Error signal: 'Cannot pop empty stack'
     Push value rest -> value , old rest
 ```
@@ -1115,7 +1137,8 @@ rescue wrapper.
 
 ```lapis
 fold append <in: Any, out: Family>
-    ensures: self old result | result size = old size + 1
+    ensures self old result -> result size = old size + 1
+
     ...
 ```
 
@@ -1142,7 +1165,8 @@ to `(old, result)` with `self` bound. EnsuresError _is_ caught by rescue.
 
 ```lapis
 fold pop <out: List>
-    rescue: self err args retry | retry value: 0
+    rescue self err args retry -> retry value: 0
+
     ...
 ```
 
@@ -1167,13 +1191,20 @@ or `Error(err)` on failure. The core remains effect-free.
 
 ### 5.4 Invariant
 
+**An invariant is not an operation clause.** It describes the _instance_ — "a `Stack` never has
+negative size" holds of the type however many operations it has — so it belongs at the declaration
+level and is checked around **every** operation, once per declaration. Restating it on each
+operation would duplicate one claim N times, and the copies would drift; the clause block is
+`demands`, `ensures`, `rescue` only.
+
 **Surface:**
 
 ```lapis
 data Stack
     Empty
     Push
-        invariant: self | self size >= 0
+        invariant self -> self size >= 0
+
         value: Any
         rest: Family
 ```
