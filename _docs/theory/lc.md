@@ -84,6 +84,11 @@ carrier is unambiguous, and what a reader (a law instantiation, a derivation fra
 it only knows the constructor's name. What the bare form cannot do is distinguish two carriers that
 declare one variant name; that is the case the qualified form exists for.
 
+**Nothing the surface language emits uses the bare form.** Elaboration always names the carrier,
+because a construction written in a declaration's body belongs to a type the emitter already knows
+(`elaboration.md` §2.7). The bare form is therefore a convenience for hand-written terms and the
+by-name resolution it performs is never the answer a surface program depends on.
+
 `#op(t₁, ..., tₙ)` is the application of a _named operation_ — the symbolic identity of a fold
 declared in the surface language. It is _definitional_ sugar: `Ω` maps each operation name to its
 defining LC term, so `#op(t₁, ..., tₙ)` computes by applying the definition. The form exists so that

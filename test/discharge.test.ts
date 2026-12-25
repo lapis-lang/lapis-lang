@@ -609,10 +609,11 @@ Deno.test("discharge: a position no schema variable lands on is never enumerated
     )
     // A counting evaluator: every `N2(...)` construction goes through it, so
     // the count is exactly the number of inhabitants the engine enumerated.
+    // The sample names its carrier, so the count matches the qualified form.
     let n2Constructions = 0
     const realEval = evalOfHarness(h.registry, h.opRegistry)
     const countingEval = (source: string, rho: ValueEnv): readonly Value[] => {
-        if (source.startsWith("N2(")) n2Constructions++
+        if (source.includes("N2(")) n2Constructions++
         return realEval(source, rho)
     }
     const { law, instances, regime } = declareCheckedLaw(
@@ -1606,52 +1607,38 @@ Deno.test("certified screen: exhaustion counts and provenance are UNCHANGED (the
     assertEquals(coverage, undefined, "no coverage report on the exhaustion path")
 })
 
-Deno.test("certified screen: a construction yielding a foreign carrier's variant is rejected", () => {
-    // The certificate validates WHAT the evaluator returned, not just THAT
-    // it returned a value: a registry collision (two carriers register the
-    // same variant name) makes the evaluator resolve the constructor form
-    // to the WRONG carrier's variant — a foreign value in the certified
-    // prefix would pass a count-only check. The loud rejection keeps the
-    // prefix honest (the carrier, variant, and field shape must all match).
+Deno.test("certified screen: a carrier's sweep samples its OWN variant under a name collision", () => {
+    // Two carriers register a variant named `Tag`. A bare constructor source
+    // would resolve through the registry's name-keyed index and hand back the
+    // other carrier's value, and the sweep's carrier check would then report a
+    // hole in a legitimate carrier. Sampling names the type instead, so each
+    // carrier's space is built from its own declaration.
     const h = boolHarness()
-    // Two distinct carriers, both registering a variant named `Tag`:
     const victim = DataType.define("Victim")
         .addVariant(
             new Variant("Tag", [new Field("b", h.bool)]),
         )
         .build()
     const impostor = DataType.define("Impostor")
-        .addVariant(new Variant("Tag", [new Field("n", DataType.define("Unused").build())]))
+        .addVariant(new Variant("Tag", [new Field("b", h.bool)]))
         .build()
     h.registry.register(victim)
     h.registry.register(impostor)
     const eval_ = evalOfHarness(h.registry, h.opRegistry)
-    // Which carrier wins the collision depends on the evaluator's registry
-    // resolution; either way, ONE of the two carriers' certified sweeps
-    // must reject loudly rather than sweep a foreign value.
-    const impostorError = (() => {
-        try {
-            inhabitantsUpToSize(victim, 2, eval_)
-            return undefined
-        } catch (e) {
-            return e as LawDeclarationError
+    // Both sweeps complete, and every value each returns belongs to the
+    // carrier that was swept — not to whichever registered last.
+    for (const carrier of [victim, impostor]) {
+        const space = inhabitantsUpToSize(carrier, 2, eval_)
+        assert(space.length > 0, `${carrier.name}: expected a non-empty space`)
+        for (const value of space) {
+            assert(value instanceof VariantVal, `${carrier.name}: not a variant`)
+            assertEquals(
+                value.dataType.name,
+                carrier.name,
+                `${carrier.name}'s sweep yielded a foreign carrier's value`,
+            )
         }
-    })()
-    const victimError = (() => {
-        try {
-            inhabitantsUpToSize(impostor, 2, eval_)
-            return undefined
-        } catch (e) {
-            return e as LawDeclarationError
-        }
-    })()
-    // At least one side must reject (the collision resolves to one
-    // carrier's variant for both constructor forms); neither side may
-    // silently sweep a foreign value.
-    assert(
-        impostorError !== undefined || victimError !== undefined,
-        "a registry collision must surface as a loud rejection, not a foreign prefix",
-    )
+    }
 })
 
 // ── Sub-space discharge (the machineFinite regime) ───────────────

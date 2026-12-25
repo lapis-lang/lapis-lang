@@ -685,7 +685,39 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   through even after the carrier was carried: with `A = Wrap(x, y)` and `B = Wrap(y, x)` both in
   scope, `A Wrap y: … x: …` produced the value in `B`'s slot order. There is one authority for both
   halves, and it is the type the author wrote.
-- **A term-level representation that names its carrier must keep the name.** The core's construction
+- **Elaboration names the carrier in every construction it emits.** The core's bare form resolves a
+  constructor by name alone, so the carrier it picks is whichever registered last — which is the
+  fold's own carrier only when that type happens to be declared last. Since a construction inside an
+  arm or a transform always _has_ a carrier in scope, emitting the bare spelling discards an answer
+  the emitter already holds. The owner is therefore decided, not deferred: the written qualifier
+  when there is one; otherwise the declaring type whose body is emitting the construction (a fold's
+  carrier, or a map's result carrier); otherwise the single declarer. When none of those names the
+  variant, the emission is **rejected** rather than guessed — a bare spelling would let declaration
+  order answer a question the program left open, and the remedy is the qualifier the author can
+  write (`List Nil`). Uniformity is also why the rule is unconditional: one spelling leaves no
+  second path a reader has to reason about, and it retires elaboration's use of the core's
+  name-keyed fallback entirely. The bare form stays in `lc.md` for hand-written terms and fixtures
+  (overview §12.78, §12.94).
+- **A carrier's values are constructed through the same rule that emits them.** The law machinery
+  samples a carrier's inhabitants by evaluating constructor text, so a sample names the carrier it
+  samples: a bare sample source is the same discarding move in a second place, and with two carriers
+  declaring one variant name it returns the _other_ carrier's value, which the exhaustion sweep then
+  reports as a hole in a legitimate law (overview §12.93).- **A `map`'s result type answers both
+  halves of a rebuild, and it must be a data type.** A map copies structure onto its `out:`, so the
+  emitted term names that type **and** places the arguments in its variant's declaration order — one
+  authority for the carrier and the slot, exactly as for a construction the author wrote. Reading
+  the order from the declaring variant instead put each argument in the other type's slot whenever
+  the two declared their fields differently (overview §12.96). Because a rebuild needs variants to
+  copy, `out:` must name a data type: `Any`, `Nothing`, and `Family` have none, and substituting the
+  declaring type for one of them emitted a term of a type the declaration never named — which `Ω`
+  then accepted, since `T <: Any` (overview §12.95).
+- **A construction belongs to the type whose value it produces, not to the body it is written in.**
+  Three positions, three answers: a fold arm's construction is the fold's carrier's, a `map`
+  transform's construction is the **field's declared type's** (a transform produces one field's
+  value), and a rebuild the map emits is the **result** type's. `RenderCtx` therefore carries the
+  body's carrier and, separately, the type constructions in that body belong to — one field could
+  not answer both without attributing a transform's value to a type the field cannot hold.- **A
+  term-level representation that names its carrier must keep the name.** The core's construction
   carries its type in the term (`lc.md` §2.2), so any representation that holds a construction holds
   the type too. The derivation fragment's node keeps the carrier's name for two reasons that are the
   same reason: `renderTerm` is what produces the text a reader — an obligation key, an open-case

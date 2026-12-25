@@ -85,12 +85,13 @@ Deno.test("operators: a named fold still declares", () => {
 
 Deno.test("operators: an infix body elaborates to an operation application", () => {
     // The core has no infix level, so the operator is applied: `A1 + A2`
-    // becomes `#+(A1(), A2())` — the sigil plus the operands as arguments.
+    // becomes `#+(A1(), A2())` — the sigil plus the operands as arguments. Both
+    // operands name their carrier, so neither is resolved by declaration order.
     const { operations } = pipeline(SYMBOLIC_PLUS)
     const viaInfix = operations.find((o) => o.name === "viaInfix")
     assertEquals(
         viaInfix?.definition,
-        "\\e:A. fold [A] e { A1() -> #+(A1(), A2()), A2() -> A2() }",
+        "\\e:A. fold [A] e { A1() -> #+(#A A1(), #A A2()), A2() -> #A A2() }",
     )
 })
 
@@ -110,7 +111,10 @@ Deno.test("operators: a postfix send elaborates to an application", () => {
         A2 -> A2
 `)
     const flip = operations.find((o) => o.name === "flip")
-    assertEquals(flip?.definition, "\\e:A. fold [A] e { A1() -> #negate(A1()), A2() -> A2() }")
+    assertEquals(
+        flip?.definition,
+        "\\e:A. fold [A] e { A1() -> #negate(#A A1()), A2() -> #A A2() }",
+    )
 })
 
 // ── The property that matters: it runs ──────────────────────────────────────
