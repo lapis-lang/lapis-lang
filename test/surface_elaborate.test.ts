@@ -3152,17 +3152,6 @@ Deno.test("resolve: the field remedy's fold satisfies the send it was offered fo
     assert(f.definition.includes("#size("), f.definition)
 })
 
-Deno.test("resolve: two keyword parts are `selector-arity`, not an arm arity", () => {
-    // The arm-head rule already owns `arity-mismatch` (`surface-grammar.md` §4.1:
-    // a head binds exactly the variant's fields). A selector's part count is a
-    // different judgment, so it carries its own reason and the two cannot be
-    // confused in a diagnostic stream.
-    assertEquals(
-        reasonsOf(SELECTOR_POSITION("pred plus: Zero plus: Zero")),
-        ["selector-arity"],
-    )
-})
-
 Deno.test("resolve: a legal keyword send to a binding is accepted", () => {
     // The control for the three above: the receiver is a binding and the key is a
     // declared operation, which is exactly the shape they must not reject.
@@ -3190,10 +3179,13 @@ Deno.test("elaborate: a keyword send to a binding applies the named operation", 
     )
 })
 
-Deno.test("resolve: two keyword parts are an arity error, whatever they name", () => {
+Deno.test("resolve: several keyword parts are `selector-arity`, whatever they name", () => {
     // `elaboration.md` §2.3: a selector has one keyword part at most, because an
-    // operation takes the receiver and at most one `in:` value. A two-part
+    // operation takes the receiver and at most one `in:` value. A multi-part
     // selector therefore names no operation at all — one reason, not one per key.
+    // The reason is its own, not `arity-mismatch`, which is the arm-head rule
+    // against a variant's field count (`surface-grammar.md` §4.1): two different
+    // judgments must not be confusable in a diagnostic stream.
     assertEquals(
         reasonsOf(SELECTOR_POSITION("pred plus: Zero plus: Zero")),
         ["selector-arity"],
