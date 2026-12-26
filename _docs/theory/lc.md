@@ -404,15 +404,34 @@ Since `~` admits the declaration chain, a child's member set already contains th
 (`allVariants()` walks the chain), so `T <:ₚ T'` implies `T <: T'` by width. Depth narrows a shared
 member set; it never relates two families.
 
-**Depth is judged at α, not at the two carriers.** A field written `Family` is the μ-bound
+**Depth is judged at α, and α is instantiated at `T'`.** A field written `Family` is the μ-bound
 occurrence, so on the `T` side it denotes α of `T` and on the `T'` side α of `T'` — two binders, not
 two types, and comparing them directly relates nothing. The premise `α <: T'` is what makes the
-comparison meaningful: it fixes α at `T'`, so a subtype's open `Family` field and a supertype's
-closed recursive field denote the same thing, which is exactly what makes covariant field narrowing
-(`surface-syntax.md` §4.1) a narrowing rather than a rejection. An implementation therefore resolves
-each field against the carrier the judgment is stated at (`T'`) before comparing structurally; it
-does not carry a separate rule for `Family`, because `Family` is not a second conclusion — it is how
-α is spelled.
+comparison meaningful: it fixes α at `T'`, so an **open** field on either side reads as `T'` there.
+
+The instantiation is one-directional, and that asymmetry is the rule rather than a shortcut. A field
+that already names a concrete carrier is not α, so it keeps that name and is compared as itself:
+
+| `T`'s field   | `T'`'s field   | compared as | verdict                           |
+| ------------- | -------------- | ----------- | --------------------------------- |
+| `Family`      | `Family`       | `T' <: T'`  | holds — the premise at itself     |
+| a carrier `S` | `Family`       | `S <: T'`   | holds only when `S` is below `T'` |
+| `Family`      | a carrier `S`  | `T' <: S`   | holds only when `T'` is below `S` |
+| a carrier `S` | a carrier `S'` | `S <: S'`   | the ordinary structural check     |
+
+If every field were instantiated at `T'` regardless of what it names, a child could re-specify a
+field as any unrelated carrier and still relate — which is the opposite of a narrowing. This is why
+covariant field narrowing (`surface-syntax.md` §4.1) is a narrowing: the child may move a field
+_down_ toward `T'`, never sideways.
+
+An implementation therefore resolves a field against the carrier the judgment is stated at (`T'`)
+before comparing structurally, and stops there: it carries no separate rule for `Family`, because
+`Family` is not a second conclusion — it is how α is spelled. The premise is also an **assumption**,
+not an obligation to expand: a nested pair whose first member is a carrier already under analysis is
+discharged, which is what keeps the judgment total. Two declarations naming each other's recursive
+field are legal (two children of one parent, each narrowing `rest` to its sibling is the ordinary
+comb-inheritance shape), and an implementation that re-proves the assumption rather than assuming it
+does not terminate on them.
 
 ### 4.3 Codata subtyping (ν-types)
 

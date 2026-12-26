@@ -954,7 +954,15 @@ same question answered two ways (`overview.md` §12.79).
   field and a supertype's closed recursive field denote the same type. A declared `<:` child is
   therefore a subtype of its parent under covariant field narrowing, and the pair is _mutually_ a
   subtype (each `List` rest is a `BoundedList` rest, and the reverse), which is why `join`/`meet`
-  return an operand rather than `Any`/`Nothing`.
+  return an operand rather than `Any`/`Nothing`. Two properties of that resolution are load-bearing
+  and were decided with it. It is **one-directional**: only a μ-bound field is instantiated at `T'`,
+  so a field already naming a concrete carrier keeps that name and an unrelated carrier at a closed
+  position is still rejected — instantiating both sides would admit any carrier and invert what
+  narrowing means. And it is **coinductive**: `α <: T'` is an assumption, so a nested pair whose
+  first member is a carrier already under analysis is discharged rather than re-proved. Without the
+  guard, two children of one parent that each narrow `rest` to the other — legal, and the ordinary
+  comb-inheritance shape — expand forever; the fix would have replaced a wrong `false` with a stack
+  overflow.
 
 ## A comb-inheritance parent is resolved inside the build group, in topological order
 

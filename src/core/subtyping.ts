@@ -100,6 +100,81 @@ export function isSubtype(
     super_: Type,
     delta: TypeVarEnv = new TypeVarEnv(),
 ): boolean {
+    return subtypeUnder(sub, super_, delta, new Map())
+}
+
+/**
+ * The carrier pairs a μ/ν depth check is **currently assuming**, so a relation
+ * that is defined coinductively terminates.
+ *
+ * `S-Data-Depth` (`lc.md` §4.2) and `S-Codata-Depth` (§4.3) conclude `T <: T'`
+ * from `α <: T' ⊢ Fᵢ(α) <: F'ᵢ(α)` — the premise is an **assumption**, not an
+ * obligation to expand. A recursive position inside `Fᵢ` therefore does not
+ * have to be re-proved: it is exactly the assumption being discharged. Without
+ * the memo the expansion diverges, because two declarations may name each
+ * other's recursive field (two children of one parent, each narrowing `rest` to
+ * its sibling, is the ordinary comb-inheritance shape and is legal):
+ *
+ * ```
+ * isSubtype(A, P) → A.rest = B vs P.rest = Family → B <: P
+ *                 → B.rest = A vs P.rest = Family → A <: P → …
+ * ```
+ *
+ * Keyed by **instance identity** (the `Map`'s key semantics), not by name: a
+ * relation between two distinct builds of one declaration is `S-Refl`'s, which
+ * runs before any depth check and never reaches here, so name keying would
+ * merge unrelated pairs. Both members of a key are carriers in one declaration
+ * chain (the family premise ran first), so the key is a pair of published
+ * instances and is stable for the duration of one top-level query.
+ *
+ * A fresh map is created per public `isSubtype` call and threaded through every
+ * recursive one, so one query's assumptions never leak into the next.
+ */
+type Assumptions = Map<DataType | CodataType, Set<DataType | CodataType>>
+
+/** Whether `sub <: super_` is already being assumed further up this query. */
+function isAssumed(
+    assumed: Assumptions,
+    sub: DataType | CodataType,
+    super_: DataType | CodataType,
+): boolean {
+    return assumed.get(sub)?.has(super_) ?? false
+}
+
+/**
+ * Record `sub <: super_` as assumed for the duration of `body`, then restore.
+ *
+ * The pair is removed afterwards rather than left in place, so a *sibling*
+ * branch of the same query still has to prove it — the assumption belongs to
+ * the sub-derivation that needed it, not to the whole query. Callers check
+ * `isAssumed` first and return early on a hit, so the pair is never already
+ * present here.
+ */
+function assuming<T>(
+    assumed: Assumptions,
+    sub: DataType | CodataType,
+    super_: DataType | CodataType,
+    body: () => T,
+): T {
+    const inner = assumed.get(sub)
+    if (inner === undefined) assumed.set(sub, new Set([super_]))
+    else inner.add(super_)
+    try {
+        return body()
+    } finally {
+        const set = assumed.get(sub)!
+        set.delete(super_)
+        if (set.size === 0) assumed.delete(sub)
+    }
+}
+
+/** `isSubtype`'s implementation, carrying the coinductive assumption set. */
+function subtypeUnder(
+    sub: Type,
+    super_: Type,
+    delta: TypeVarEnv,
+    assumed: Assumptions,
+): boolean {
     // The parameters are typed `Type` (strict null checks forbid undefined)
     // and the grammar edge enforces the invariant: every production-path
     // override rejects a failed premise with `empty<Type>()` BEFORE any
@@ -122,7 +197,7 @@ export function isSubtype(
     // S-Var: α <: σ (where σ is α's bound in Δ)
     if (sub instanceof TypeVar) {
         const bound = delta.lookup(sub.name)
-        if (bound && isSubtype(bound, super_, delta)) return true
+        if (bound && subtypeUnder(bound, super_, delta, assumed)) return true
         // Same-name variables in the same Δ slot are THE binder: name identity
         // is the promotion rule, not S-Refl's structural equality. This is
         // deliberately name-only, unlike `TypeVar.equals` (which includes the
@@ -137,19 +212,19 @@ export function isSubtype(
 
     // S-Fun: τ₁ <: σ₁ ∧ σ₂ <: τ₂ ⟹ σ₁→σ₂ <: τ₁→τ₂
     if (sub instanceof FunType && super_ instanceof FunType) {
-        return isSubtype(super_.param, sub.param, delta) && // contravariant domain
-            isSubtype(sub.result, super_.result, delta) // covariant codomain
+        return subtypeUnder(super_.param, sub.param, delta, assumed) && // contravariant domain
+            subtypeUnder(sub.result, super_.result, delta, assumed) // covariant codomain
     }
 
     // S-All: ∀α<:σ₁.τ₁ <: ∀α<:σ₂.τ₂  iff  σ₁ <: σ₂ ∧ σ₂ <: σ₁ ∧ τ₁ <: τ₂
     // (bounds must be equal, body is covariant under the bound)
     if (sub instanceof PolymorphicType && super_ instanceof PolymorphicType) {
         // Bounds must be equivalent (both directions)
-        if (!isSubtype(sub.bound, super_.bound, delta)) return false
-        if (!isSubtype(super_.bound, sub.bound, delta)) return false
+        if (!subtypeUnder(sub.bound, super_.bound, delta, assumed)) return false
+        if (!subtypeUnder(super_.bound, sub.bound, delta, assumed)) return false
         // Body is covariant, with α bound to super_'s bound in both contexts
         const delta1 = delta.extend(super_.typeVarName, super_.bound)
-        return isSubtype(sub.body, super_.body, delta1)
+        return subtypeUnder(sub.body, super_.body, delta1, assumed)
     }
 
     // S-Data-Width + S-Data-Depth: μ-type subtyping. ONE branch — the
@@ -157,12 +232,12 @@ export function isSubtype(
     // (`isDataTypeSubtype`'s member clause), so a second reflexive-only
     // DataType branch here would be unreachable.
     if (sub instanceof DataType && super_ instanceof DataType) {
-        return isDataTypeSubtype(sub, super_, delta)
+        return isDataTypeSubtype(sub, super_, delta, assumed)
     }
 
     // S-Codata-Width + S-Codata-Depth: ν-type subtyping
     if (sub instanceof CodataType && super_ instanceof CodataType) {
-        return isCodataTypeSubtype(sub, super_, delta)
+        return isCodataTypeSubtype(sub, super_, delta, assumed)
     }
 
     // Token: only reflexive and <: Any (already handled by S-Top)
@@ -171,14 +246,14 @@ export function isSubtype(
     // S-And-Intro / S-And-Elim: intersection subtyping
     if (sub instanceof IntersectionType) {
         // S-And-Elim: σ ∧ τ <: σ (and σ ∧ τ <: τ)
-        if (isSubtype(sub.left, super_, delta)) return true
-        if (isSubtype(sub.right, super_, delta)) return true
+        if (subtypeUnder(sub.left, super_, delta, assumed)) return true
+        if (subtypeUnder(sub.right, super_, delta, assumed)) return true
     }
     if (super_ instanceof IntersectionType) {
         // S-And-Intro: σ <: τ₁ ∧ σ <: τ₂ ⟹ σ <: τ₁ ∧ τ₂
         if (
-            isSubtype(sub, super_.left, delta) &&
-            isSubtype(sub, super_.right, delta)
+            subtypeUnder(sub, super_.left, delta, assumed) &&
+            subtypeUnder(sub, super_.right, delta, assumed)
         ) {
             return true
         }
@@ -202,64 +277,81 @@ export function isSubtype(
  * parent's, so the premise only ever *rejects*: every case width should admit
  * still reaches the walk below.
  *
- * The guarded assumption `α <: T'` is handled by checking field types
- * recursively with the assumption that the recursive position is already
- * a subtype. In practice, we check field types structurally, which is
- * correct for non-mutually-recursive types. For deeply recursive types,
- * a coinductive check would be needed (future work).
+ * Depth is discharged **coinductively**. `lc.md` §4.2 states it as
+ * `Δ, α <: T' ⊢ Fᵢ(α) <: F'ᵢ(α)`: the recursive position arrives bound to `T'`,
+ * so a nested carrier pair whose first member is the one being analyzed is the
+ * assumption itself and is admitted without further proof. `assumed` records
+ * which pairs are in scope for exactly that reason, and without it a pair of
+ * declarations that name each other's recursive field expands forever (see
+ * `Assumptions`).
  */
 function isDataTypeSubtype(
     sub: DataType,
     super_: DataType,
     delta: TypeVarEnv,
+    assumed: Assumptions,
 ): boolean {
     if (!inSameFamily(sub, super_)) return false
 
-    const subVariants = sub.allVariants()
-    const superVariants = super_.allVariants()
+    // The premise, discharged: this pair is already being proved further up, so
+    // re-entering is the assumption itself rather than a new obligation.
+    if (isAssumed(assumed, sub, super_)) return true
 
-    // S-Data-Width: every variant in super_ must be in sub
-    for (const sv of superVariants) {
-        const subVariant = subVariants.find((v) => v.name === sv.name)
-        if (!subVariant) return false
+    return assuming(assumed, sub, super_, () => {
+        const subVariants = sub.allVariants()
+        const superVariants = super_.allVariants()
 
-        // S-Data-Depth: field types must be subtypes (covariant), under the
-        // rule's premise (`lc.md` §4.2: `Δ, α <: T'`). Each field is resolved
-        // against the SUPERTYPE before comparing. A `Family` field is α of the
-        // carrier it belongs to, and the premise fixes α at `T'` — so a
-        // subtype's open field and a supertype's closed one denote the same
-        // type, which is what covariant narrowing means. Comparing the raw
-        // types instead made `Family` against a `DataType` fall through every
-        // arm of `isSubtype` to `false`, so a declared `<:` child was not a
-        // subtype of its own parent.
-        if (subVariant.fields.length !== sv.fields.length) return false
-        for (let i = 0; i < subVariant.fields.length; i++) {
-            const subField = subVariant.fields[i]!
-            const superField = sv.fields[i]!
-            if (
-                !isSubtype(
-                    subField.type.resolveFamily(super_),
-                    superField.type.resolveFamily(super_),
-                    delta,
-                )
-            ) {
-                return false
+        // S-Data-Width: every variant in super_ must be in sub
+        for (const sv of superVariants) {
+            const subVariant = subVariants.find((v) => v.name === sv.name)
+            if (!subVariant) return false
+
+            // S-Data-Depth: field types must be subtypes (covariant), under the
+            // rule's premise (`lc.md` §4.2: `Δ, α <: T'`). Each field is
+            // resolved against the SUPERTYPE before comparing. A field typed
+            // `Family` is α of the carrier it belongs to and the premise fixes α
+            // at `T'`, so an open recursive field reads as `T'` here; a field
+            // already naming a concrete carrier keeps that name, and is compared
+            // as itself — which is why the pair below is not `O <: O`:
+            //
+            //   subtype(F', P) where F'.rest = O, P.rest = Family
+            //   => O <: P   => false, and correctly so
+            //
+            // The asymmetry is the rule: narrowing is one-directional, so only
+            // the μ-bound side is instantiated. Comparing the raw types instead
+            // made `Family` against a `DataType` fall through every arm of
+            // `isSubtype` to `false`, so a declared `<:` child was not a
+            // subtype of its own parent.
+            if (subVariant.fields.length !== sv.fields.length) return false
+            for (let i = 0; i < subVariant.fields.length; i++) {
+                const subField = subVariant.fields[i]!
+                const superField = sv.fields[i]!
+                if (
+                    !subtypeUnder(
+                        subField.type.resolveFamily(super_),
+                        superField.type.resolveFamily(super_),
+                        delta,
+                        assumed,
+                    )
+                ) {
+                    return false
+                }
             }
         }
-    }
 
-    // S-Data-Width (pattern members): every pattern member the SUPER's
-    // lineage declares must be declared in the SUB's lineage by canonical
-    // source — a pattern member's width contribution is its declared
-    // CONSTRUCTOR identity (a pattern the sub's lineage lacks is an
-    // inhabitant the sub cannot produce). Depth does not apply: patterns
-    // bind no fields.
-    for (const superPattern of super_.allPatterns()) {
-        const source = patternToString(superPattern)
-        if (sub.findPattern(source) === undefined) return false
-    }
+        // S-Data-Width (pattern members): every pattern member the SUPER's
+        // lineage declares must be declared in the SUB's lineage by canonical
+        // source — a pattern member's width contribution is its declared
+        // CONSTRUCTOR identity (a pattern the sub's lineage lacks is an
+        // inhabitant the sub cannot produce). Depth does not apply: patterns
+        // bind no fields.
+        for (const superPattern of super_.allPatterns()) {
+            const source = patternToString(superPattern)
+            if (sub.findPattern(source) === undefined) return false
+        }
 
-    return true
+        return true
+    })
 }
 
 /**
@@ -278,26 +370,32 @@ function isCodataTypeSubtype(
     sub: CodataType,
     super_: CodataType,
     delta: TypeVarEnv,
+    assumed: Assumptions,
 ): boolean {
     if (!inSameFamily(sub, super_)) return false
 
-    const subObservers = sub.allObservers()
-    const superObservers = super_.allObservers()
+    // The premise, discharged — see `isDataTypeSubtype`'s guard.
+    if (isAssumed(assumed, sub, super_)) return true
 
-    // S-Codata-Width: every observer in super_ must be in sub
-    for (const so of superObservers) {
-        const subObs = subObservers.find((o) => o.name === so.name)
-        if (!subObs) return false
+    return assuming(assumed, sub, super_, () => {
+        const subObservers = sub.allObservers()
+        const superObservers = super_.allObservers()
 
-        // S-Codata-Depth: observer types contravariant
-        // T's observer type <: T's observer type means:
-        // super_'s type <: sub's type (contravariant)
-        if (!isSubtype(so.type, subObs.type, delta)) {
-            return false
+        // S-Codata-Width: every observer in super_ must be in sub
+        for (const so of superObservers) {
+            const subObs = subObservers.find((o) => o.name === so.name)
+            if (!subObs) return false
+
+            // S-Codata-Depth: observer types contravariant
+            // T's observer type <: T's observer type means:
+            // super_'s type <: sub's type (contravariant)
+            if (!subtypeUnder(so.type, subObs.type, delta, assumed)) {
+                return false
+            }
         }
-    }
 
-    return true
+        return true
+    })
 }
 
 // ── Type equality ─────────────────────────────────────────────────────────────
