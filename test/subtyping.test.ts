@@ -5,8 +5,19 @@
  * (fullfsub) and the Nothing (Bot) propagation from TAPL §15.3 (rcdsubbot).
  */
 
-import { isSubtype, join, meet, typeEquals } from "../src/index.ts"
-import { Any, FunType, Nothing, type Type } from "../src/core/types.ts"
+import { inSameFamily, isSubtype, join, meet, typeEquals } from "../src/index.ts"
+import {
+    Any,
+    CodataType,
+    DataType,
+    Family,
+    Field,
+    FunType,
+    Nothing,
+    Observer,
+    type Type,
+    Variant,
+} from "../src/core/types.ts"
 import { createQueueType, createStackType } from "./fixtures.ts"
 
 import { assert, assertEquals, assertThrows } from "@std/assert"
@@ -105,6 +116,190 @@ Deno.test("meet: meet(σ₁→σ₂, τ₁→τ₂) = join(σ₁,τ₁) → meet
     assert(result instanceof FunType)
     assertEquals(result.param, Any) // join(Any, Any) = Any
     assertEquals(result.result, StackType) // meet(Stack, Any) = Stack
+})
+
+// ── Family-scoped data/codata subtyping (#162, `lc.md` §4.2–§4.3) ────────────
+//
+// Width and depth relate carriers *within* one declaration family and never
+// relate two declarations, however alike their member sets are. Before this
+// rule the relation was structural, so unrelated same-shaped carriers were
+// mutual subtypes while `equals` called them different — the same question
+// answered two ways.
+
+/** `Nil | Cons head: Any rest: Family`, under a chosen name. */
+function listCarrier(name: string): DataType {
+    return DataType.define(name)
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", Family)]),
+        )
+        .build()
+}
+
+/** One observer, `head: Any`, under a chosen name — the codata analogue. */
+function streamCarrier(name: string): CodataType {
+    return CodataType.define(name)
+        .addObserver(new Observer("head", Any, false))
+        .build()
+}
+
+Deno.test("family: unrelated same-shaped carriers are not mutual subtypes", () => {
+    const alpha = listCarrier("Alpha")
+    const beta = listCarrier("Beta")
+    // Every member matches by name, arity, and field order — shape alone used
+    // to admit both directions. It no longer does: the declaration decides.
+    assertEquals(alpha.equals(beta), false)
+    assertEquals(isSubtype(alpha, beta), false)
+    assertEquals(isSubtype(beta, alpha), false)
+})
+
+Deno.test("family: reflection and a declared chain are still admitted", () => {
+    const parent = DataType.define("Point2")
+        .addVariant(new Variant("Cartesian2", [new Field("x", Any), new Field("y", Any)]))
+        .build()
+    const child = DataType.define("Point3", parent)
+        .addVariant(
+            new Variant("Cartesian3", [
+                new Field("x", Any),
+                new Field("y", Any),
+                new Field("z", Any),
+            ]),
+        )
+        .build()
+    // The premise only ever rejects: `allVariants()` walks the chain, so the
+    // child's member set already contains the parent's and width admits it.
+    assertEquals(isSubtype(parent, parent), true)
+    assertEquals(isSubtype(child, parent), true)
+    assertEquals(isSubtype(parent, child), false)
+})
+
+Deno.test("family: subtypes and equals agree in both directions", () => {
+    // The defect was two predicates answering one question differently. The
+    // fix is not "both say false on an unrelated pair" — that is the easy half,
+    // and any rule that rejects too much would pass it. The claim is that they
+    // agree on *both* sides of the family line: an unrelated pair is
+    // false/false, and a same-type pair is true/true.
+    //
+    // This cannot distinguish name-equality from instance-identity, and that is
+    // the finding rather than a gap in the test: `S-Refl` decides the reflexive
+    // case before the family premise is consulted, so the two readings agree on
+    // every pair that reaches the premise (see the `inSameFamily` docblock).
+    for (
+        const [label, x, y] of [
+            ["unrelated", listCarrier("Alpha"), listCarrier("Beta")],
+            ["same type", listCarrier("Twin"), listCarrier("Twin")],
+        ] as const
+    ) {
+        const mutual = isSubtype(x, y) && isSubtype(y, x)
+        assertEquals(mutual, x.equals(y), `${label}: isSubtype and equals disagree`)
+    }
+})
+
+Deno.test("family: the premise is the chain, not a restatement of S-Refl", () => {
+    // `inSameFamily` must NOT report two same-named builds as one family: that
+    // case belongs to `S-Refl`, and restating it here would be a second
+    // definition of "the same type" that no caller reaches. Asserted directly,
+    // because `isSubtype` cannot show the difference — it admits the pair
+    // earlier.
+    const a = listCarrier("Twin")
+    const b = listCarrier("Twin")
+    assertEquals(a.equals(b), true, "same declaration")
+    assertEquals(a === b, false, "distinct instances")
+    assertEquals(inSameFamily(a, b), false, "the premise is the chain alone")
+    // ...while `isSubtype` still admits them, via S-Refl.
+    assertEquals(isSubtype(a, b), true)
+    assertEquals(isSubtype(b, a), true)
+})
+
+Deno.test("family: join of unrelated carriers is Any, and the lattice is order-free", () => {
+    const alpha = listCarrier("Alpha")
+    const beta = listCarrier("Beta")
+    // Structural subtyping made `join` return an operand, so it was
+    // order-dependent: join(Alpha,Beta) = Beta but join(Beta,Alpha) = Alpha.
+    assertEquals(join(alpha, beta), Any)
+    assertEquals(join(beta, alpha), Any)
+    assertEquals(meet(alpha, beta), Nothing)
+    assertEquals(meet(beta, alpha), Nothing)
+})
+
+Deno.test("family: a declared chain joins to its parent", () => {
+    const parent = DataType.define("P2")
+        .addVariant(new Variant("Base", [new Field("x", Any)]))
+        .build()
+    const child = DataType.define("P3", parent)
+        .addVariant(new Variant("Extra", [new Field("x", Any)]))
+        .build()
+    assertEquals(join(child, parent), parent)
+    assertEquals(join(parent, child), parent)
+    assertEquals(meet(child, parent), child)
+})
+
+Deno.test("family: a same-named pair is one family, and a nested comparison agrees", () => {
+    // The reading of `~` that has to be pinned: a *shared declaration* is
+    // `equals` (the name), not instance identity. Two builds with one name are
+    // one declaration, so they are one family — and this is the case that
+    // distinguishes the two readings, since instance identity would reject it.
+    const a = listCarrier("Twin")
+    const b = listCarrier("Twin")
+    assertEquals(a === b, false, "the two builds are distinct instances")
+    assertEquals(isSubtype(a, b), true)
+    assertEquals(isSubtype(b, a), true)
+    assertEquals(typeEquals(a, b), true)
+
+    // The same verdict must hold where the pair is reached as a *field* rather
+    // than at the top of the judgment — a top-level pair is admitted by S-Refl
+    // whatever the premise says, so only the nested position proves the premise
+    // agrees with `equals`.
+    //
+    // The outer pair must itself be one family or the field comparison is never
+    // reached: two children of one parent are siblings, not family members. So
+    // the parent declares the field one way and the child narrows it to the
+    // other twin.
+    const parent = DataType.define("Box")
+        .addVariant(new Variant("B", [new Field("v", a)]))
+        .build()
+    const child = DataType.define("Box2", parent)
+        .addVariant(new Variant("B", [new Field("v", b)]))
+        .build()
+    // `child <: parent` walks `B` and asks `b <: a`. That is admitted only
+    // because the two twins are one family; under instance identity the pair
+    // would be rejected here while S-Refl still admitted it at the top, which is
+    // the inconsistency this pins shut.
+    assertEquals(isSubtype(child, parent), true)
+})
+
+Deno.test("family: codata is scoped the same way", () => {
+    const a = streamCarrier("StreamA")
+    const b = streamCarrier("StreamB")
+    assertEquals(a.equals(b), false)
+    assertEquals(isSubtype(a, b), false)
+    assertEquals(isSubtype(b, a), false)
+
+    // A declared codata chain is admitted, as for data.
+    const parent = CodataType.define("S1")
+        .addObserver(new Observer("head", Any, false))
+        .build()
+    const child = CodataType.define("S2", parent)
+        .addObserver(new Observer("peek", Any, false))
+        .build()
+    assertEquals(isSubtype(child, parent), true)
+    assertEquals(isSubtype(parent, child), false)
+
+    // The shared-declaration reading must not leak into the premise, for codata
+    // as for data: `inSameFamily` is the chain alone, and S-Refl covers the rest.
+    const c = streamCarrier("Twin")
+    const d = streamCarrier("Twin")
+    assertEquals(c === d, false)
+    assertEquals(inSameFamily(c, d), false)
+    assertEquals(isSubtype(c, d), true)
+})
+
+Deno.test("family: Nothing and Any still relate to every carrier", () => {
+    const alpha = listCarrier("Alpha")
+    // S-Bot and S-Top run before the family premise, so the premise cannot
+    // narrow them.
+    assert(isSubtype(Nothing, alpha))
+    assert(isSubtype(alpha, Any))
 })
 
 // ── Nothing propagation tests ─────────────────────────────────────────────────

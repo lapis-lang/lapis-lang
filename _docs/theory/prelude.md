@@ -198,7 +198,7 @@ grammar, rejected by elaboration" is the accurate statement; the name is not uns
 **`Self` has one meaning per scope, and all of them are a carrier.** In a `data` declaration it is
 the declaring type; in a `behavior` it is the codata self-reference; in a `protocol` member it is
 the conforming type, which the protocol cannot name (`elaboration.md` §3.3). No scope makes it the
-recursive field, so `Self` never does `Family`'s job (overview §12.108).
+recursive field, so `Self` never does `Family`'s job (overview §12.109).
 
 **A `data` declaration is read bottom-up, and that is what `Family` marks.** The declaration is an
 inductive definition — the variant with no recursive field is the base, and every other is built
