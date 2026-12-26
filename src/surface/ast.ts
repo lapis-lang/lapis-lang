@@ -283,8 +283,23 @@ export interface FieldTransform {
  */
 export interface ContractClause {
     readonly kind: "demands" | "ensures" | "rescue"
-    readonly bindings: readonly string[]
+    readonly bindings: readonly Binding[]
     readonly body: Expr
+}
+
+/**
+ * One name a head introduces.
+ *
+ * `name` carries the namespace (`@` or `:`), and `label` says **which field**
+ * an author binding fills. An arm head is label-keyed — `Cons :rest :value` and
+ * `Cons :value :rest` denote the same handler — so a binding without a label
+ * (`@old`, `_`) names no field: a machine parameter is extra to the variant's
+ * fields, and a bare `_` stands for the field in the position it is written.
+ */
+export interface Binding {
+    readonly name: Name
+    /** The field this binding names, when it names one. */
+    readonly label?: string
 }
 
 /**
@@ -300,5 +315,5 @@ export interface CaseArm {
 export interface ArmHead {
     /** `undefined` for the wildcard arm `_`. */
     readonly variant?: string
-    readonly bindings: readonly string[]
+    readonly bindings: readonly Binding[]
 }

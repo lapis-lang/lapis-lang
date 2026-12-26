@@ -33,6 +33,7 @@
 export type {
     ArmHead,
     AtomType,
+    Binding,
     BinOp,
     Call,
     CaseArm,

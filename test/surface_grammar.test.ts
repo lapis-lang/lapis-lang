@@ -8,6 +8,7 @@
 
 import { assertEquals } from "@std/assert"
 import {
+    type Binding,
     type CaseArm,
     type DataDecl,
     type Expr,
@@ -29,6 +30,16 @@ function parse(source: string) {
 function parses(source: string): boolean {
     return new SurfaceParse().parseProgram(source) !== undefined
 }
+
+/**
+ * The names a head wrote, in order.
+ *
+ * Assertions about *which* names a head bound do not care about the namespace,
+ * and `Binding` carries it, so this flattens rather than making every assertion
+ * spell a `Name`. A test that DOES care compares the whole `Binding`.
+ */
+const boundNames = (bindings: readonly Binding[] | undefined) =>
+    (bindings ?? []).map((binding) => binding.name.text)
 
 /** The single `data` declaration of a program. */
 function dataOf(source: string): DataDecl {
@@ -357,7 +368,7 @@ Deno.test("foldDecl: arms sit at column 8, not 4 or 12", () => {
 Deno.test("foldDecl: an arm head's wildcard binding is recorded", () => {
     const fold = foldOf(dataOf(STACK))
     const push = fold.arms.find((a) => a.head.variant === "Push")
-    assertEquals(push?.head.bindings, ["_", "rest"])
+    assertEquals(boundNames(push?.head.bindings), ["_", "rest"])
 })
 
 Deno.test("foldDecl: a discard is one derivation of the binding production", () => {
@@ -647,7 +658,7 @@ Deno.test("foldDecl: a contract clause parses with its bindings and body", () =>
 `))
     assertEquals(fold.contractClauses.length, 1)
     assertEquals(fold.contractClauses[0]?.kind, "ensures")
-    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old", "result"])
+    assertEquals(boundNames(fold.contractClauses[0]?.bindings), ["self", "old", "result"])
 })
 
 Deno.test("foldDecl: a contract clause body may be indented at column 12", () => {
@@ -660,7 +671,7 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
         Empty -> Empty
 `))
     assertEquals(fold.contractClauses.length, 1)
-    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old", "result"])
+    assertEquals(boundNames(fold.contractClauses[0]?.bindings), ["self", "old", "result"])
 })
 
 Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
@@ -690,7 +701,7 @@ Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
         assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
         const fold = foldOf(dataOf(source))
         assertEquals(fold.contractClauses.length, 1)
-        assertEquals(fold.contractClauses[0]?.bindings, [])
+        assertEquals(boundNames(fold.contractClauses[0]?.bindings), [])
     }
 })
 
@@ -704,7 +715,7 @@ Deno.test("foldDecl: a named clause head stops at the arrow", () => {
 
         Empty -> Empty
 `))
-    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old"])
+    assertEquals(boundNames(fold.contractClauses[0]?.bindings), ["self", "old"])
 })
 
 Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
@@ -733,7 +744,7 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
         assertEquals(forest.size, 1, `expected one derivation for head: ${head}`)
         const fold = foldOf(dataOf(source))
         assertEquals(
-            fold.contractClauses[0]?.bindings,
+            boundNames(fold.contractClauses[0]?.bindings),
             head.split(" ").map((slot) => slot === "_" ? "_" : slot.slice(1)),
             `expected the head's slots in order: ${head}`,
         )
@@ -939,11 +950,11 @@ Deno.test("expr: a unary postfix send records messages", () => {
 })
 
 Deno.test("expr: `self` is a reference, not an operation", () => {
-    assertEquals(exprOf("self"), { kind: "ref", name: machineName("self") })
+    assertEquals(exprOf("@self"), { kind: "ref", name: machineName("self") })
 })
 
 Deno.test("expr: `aux name` records the reference form", () => {
-    assertEquals(exprOf("aux depth"), { kind: "ref", name: machineName("aux depth") })
+    assertEquals(exprOf("@aux depth"), { kind: "ref", name: machineName("aux depth") })
 })
 
 // ── Program shape (§4) ──────────────────────────────────────────────────────

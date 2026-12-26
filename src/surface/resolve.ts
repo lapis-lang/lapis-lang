@@ -503,41 +503,30 @@ function declareBinding(
 }
 
 /**
- * Reject a name the language defines where an **author chooses** a binding's
- * name.
+ * Reject a **type** name the language defines where an author chooses a
+ * binding's name.
  *
- * A `map` transform's parameter is chosen by the author and read only inside
- * that transform, so no machinery name may take it — `fieldTransformProd` admits
- * every name after the `:` marker (`grammar.ts`), which means `in`, `self`,
- * `old`, `prev` and `aux` all reach resolution as ordinary parameters and would
- * shadow the meaning each has everywhere else.
+ * Only `Family` and `Self` reach this check: they are *type* references
+ * (`RESERVED_DECLARATION_NAMES` forbids both as declaration names), and no
+ * binding may shadow one for a body beneath it.
  *
- * `Family` and `Self` are rejected at *every* site that admits a name, including
- * the clause head: `RESERVED_DECLARATION_NAMES` forbids both as declaration
- * names, and a clause head is the same kind of introduction. The rest of a
- * clause head's set is a different question — `demands:` legitimately binds
- * `self` and `old` because the machinery supplies them — and pinning that closed
- * set is the clause-head rule's job, not this one's
- * (`surface-grammar.md` §4.2). An arm head reaches this check too: its binders
- * are `:`-marked author names, so `in`/`self`/`old`/`prev`/`aux` are spellable
- * there and would shadow the machinery for the whole arm.
+ * The five machinery names are **not** reserved. `@` is the machine's namespace
+ * (`surface-grammar.md` §2.2.1), so `in`, `self`, `old`, `prev` and `aux` are
+ * ordinary identifiers: a field, an operation, a declaration or an arm binder
+ * may be named any of them, and the machine's value is reached as `@name`.
+ * Reserving them was what made `Bar in: Any` unspellable.
  */
 function rejectReservedBinding(
     name: string,
     context: string,
     errors: ResolutionError[],
-    machineryNames = false,
 ): void {
-    const reserved = machineryNames
-        ? [...RESERVED_DECLARATION_NAMES, ...MACHINERY_BINDING_NAMES]
-        : RESERVED_DECLARATION_NAMES
-    if (!reserved.includes(name)) return
+    if (!RESERVED_DECLARATION_NAMES.includes(name)) return
     errors.push({
         reason: "reserved-binding-name",
         message: `${context} binds "${name}", which the language defines — ` +
-            `\`Family\` is the carrier's μ-bound, \`Self\` the declaring type, and ` +
-            `\`in\`/\`self\`/\`old\`/\`prev\`/\`aux\` are supplied by the machinery, ` +
-            `so none may name a binding`,
+            `\`Family\` is the carrier's μ-bound and \`Self\` the declaring type, ` +
+            `so neither may name a binding`,
     })
 }
 
@@ -804,12 +793,16 @@ function validateBodyItem(
                     transform.param,
                     `a transform of \`map ${item.name}\``,
                     errors,
-                    true,
                 )
                 // A transform's scope is its own parameter plus, when the map
                 // declares one, `in` — the extra argument the declaration says
                 // the transform takes. Reading `in` without it is an
                 // `unknown-operation` naming the missing key.
+                // A map transform has no head, so its `in:` argument is not
+                // declared the way an arm's is: the spec record's `in:` key IS
+                // the declaration (`surface-grammar.md` §4.3), and the body
+                // reads it as `@in`. Its own parameter is an author name, so it
+                // enters the scope bare.
                 validateExpression(
                     transform.body,
                     table,
@@ -1052,7 +1045,9 @@ function requireClauseHead(
         // honest set to compare against.
         return
     }
-    const bound = new Set(clause.bindings.filter((name) => name !== "_"))
+    const bound = new Set(
+        clause.bindings.filter((b) => b.name.text !== "_").map((b) => b.name.text),
+    )
     const unknown = [...bound].filter((name) => !slots.includes(name))
     // `_` discards the slot **in its own position**, so it covers that slot
     // without naming it: it is the way to say "this argument exists and I do not
@@ -1060,11 +1055,11 @@ function requireClauseHead(
     const covered = new Set<string>()
     for (const [position, binding] of clause.bindings.entries()) {
         const slot = slots[position]
-        if (binding === "_") {
+        if (binding.name.text === "_") {
             if (slot !== undefined) covered.add(slot)
             continue
         }
-        covered.add(binding)
+        covered.add(binding.name.text)
     }
     const uncovered = slots.filter((slot) => !covered.has(slot))
     if (unknown.length === 0 && uncovered.length === 0) return
@@ -1168,12 +1163,14 @@ function validateContractClause(
     // The head IS the scope: a clause name denotes the argument the machinery
     // passes in that position and nothing is ambient, so `self` is readable
     // exactly when the head wrote it.
-    const scope = new Set(clause.bindings.filter((name) => name !== "_"))
+    const scope = new Set(
+        clause.bindings.filter((b) => b.name.text !== "_").map((b) => b.name.text),
+    )
     const clauseBindings = new Set<string>()
     for (const binding of clause.bindings) {
-        if (binding === "_") continue
+        if (binding.name.text === "_") continue
         declareBinding(
-            binding,
+            binding.name.text,
             clauseBindings,
             "duplicate-binding",
             `the \`${clause.kind}\` clause of \`${label}\` binds "${binding}" more ` +
@@ -1182,7 +1179,7 @@ function validateContractClause(
             errors,
         )
         rejectReservedBinding(
-            binding,
+            binding.name.text,
             `the \`${clause.kind}\` clause of \`${label}\``,
             errors,
         )
@@ -1211,7 +1208,7 @@ function validateArm(
     // parameter. `self` is deliberately absent: a fold arm has no codata value to
     // name (`rejectUnintroducedReference`), unlike an unfold generator. Another
     // arm's bindings are NOT in scope — each arm is a separate clause.
-    const scope = new Set(arm.head.bindings)
+    const scope = new Set(arm.head.bindings.map((b) => b.name.text))
     if (declaresIn) scope.add("in")
     // The prefixed reads are only meaningful in the scheme their fold declares,
     // which the fold's own spec record states (`surface-grammar.md` §2.9).
@@ -1298,7 +1295,11 @@ function validateArmBindings(
     arm: CaseArm,
     errors: ResolutionError[],
 ): void {
-    const bound = arm.head.bindings.length
+    // A `@name` binding is a **machine parameter**, not a field, so the field
+    // arity counts author bindings only: `Succ :pred @in` binds one field and a
+    // parameter, and the parameter is not a second field.
+    const fieldBindings = arm.head.bindings.filter((b) => b.name.space === "author")
+    const bound = fieldBindings.length
     const fields = variant.fields.length
     if (bound !== fields) {
         errors.push({
@@ -1318,20 +1319,20 @@ function validateArmBindings(
     // possible when the names stopped being the fields': field names are
     // distinct by construction, an author's need not be.
     const seen = new Set<string>()
-    for (const binding of arm.head.bindings) {
-        if (binding === "_") continue
+    for (const binding of fieldBindings) {
+        if (binding.name.text === "_") continue
         declareBinding(
-            binding,
+            binding.name.text,
             seen,
             "duplicate-binding",
-            `the arm for "${variant.name}" binds "${binding}" more than once — an arm head ` +
+            `the arm for "${variant.name}" binds "${binding.name.text}" more than once — an arm head ` +
                 `binds one name per field, so the second would shadow the first`,
             errors,
         )
         // A binder is now an author's name, so the machinery's names are
         // reachable here for the first time: `M :in` would shadow the fold's own
         // argument for the whole arm.
-        rejectReservedBinding(binding, `the arm for "${variant.name}"`, errors, true)
+        rejectReservedBinding(binding.name.text, `the arm for "${variant.name}"`, errors)
     }
 }
 

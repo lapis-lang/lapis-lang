@@ -39,8 +39,8 @@ const SYMBOLIC_PLUS = `data A
     A2
 
     fold + <in: Self, out: Self>
-        A1 -> in
-        A2 -> A1
+        A1 @in -> @in
+        A2 @in -> A1
 
     fold viaInfix <out: Self>
         A1 -> A1 + A2
@@ -64,8 +64,8 @@ Deno.test("operators: a multi-character symbolic name is one name", () => {
     A2
 
     fold <+> <in: Self, out: Self>
-        A1 -> in
-        A2 -> in
+        A1 @in -> @in
+        A2 @in -> @in
 `)
     assertEquals(operations.map((o) => o.name), ["<+>"])
 })

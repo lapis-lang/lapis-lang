@@ -178,8 +178,8 @@ const NAT_PICK = `data Nat
     Zero
     Succ pred: Family
     fold pick <in: Self, out: Self>
-        Zero -> in
-        Succ :pred -> in
+        Zero @in -> @in
+        Succ :pred @in -> @in
 `
 
 Deno.test("elaborate: `in:` adds a second parameter after the carrier", () => {
@@ -233,31 +233,34 @@ Deno.test("resolve: an arm may not bind more names than the variant has fields",
     )
 })
 
-Deno.test("resolve: an arm head may not bind a machinery name", () => {
-    // A binder is now an author-chosen name, so `in` is spellable as `:in` in a
-    // way it was not when a head had to be the fields' own names. It would
-    // shadow the fold's argument for the whole arm, so it is rejected at the
-    // name rather than elaborated into something that reads the wrong value.
+Deno.test("resolve: a machine name is a namespace, so a field may also be called `in`", () => {
+    // `@` is the machine's namespace (`surface-grammar.md` §2.2.1), so the five
+    // names are ordinary identifiers and the machine's value is reached as
+    // `@name`. A field called `in` and the fold's `in:` argument therefore
+    // coexist: `:in` binds the FIELD and `@in` reads the argument. Reserving the
+    // word was what made `Bar in: Any` unspellable, and it was never needed —
+    // the sigil is what keeps the two apart.
     assertEquals(
         reasonsOf(`data Box
     Empty
-    Fill a: Any
+    Fill in: Any
     fold f <in: Any, out: Any>
         Empty -> Empty
-        Fill :in -> in
+        Fill :in @in -> @in
 `),
-        ["reserved-binding-name"],
+        [],
     )
 })
 
-Deno.test("resolve: `in` cannot name a variant field", () => {
-    // With `in` a keyword it is un-nameable, so the collision between a field and
-    // the fold's extra argument cannot arise.
+Deno.test("resolve: a variant field may be named `in`", () => {
+    // It could not while `in` was a keyword, which is the defect #211 fixes:
+    // reserving a name the machinery reads also took it from every field, arm
+    // binder and declaration. The argument is now `@in`, so the word is free.
     assertEquals(
         reasonsOf(`data Foo
     Bar in: Any
 `),
-        ["parse-failure"],
+        [],
     )
 })
 
@@ -269,8 +272,8 @@ Deno.test("elaborate: the emitted `in` binder is hygienic against the fields", (
     Z
     M in_: Any a: Any
     fold f <in: Self, out: Any>
-        Z -> in
-        M :in_ :a -> in_
+        Z @in -> @in
+        M :in_ :a @in -> in_
 `)
     assertEquals(
         operations[0]?.definition,
@@ -396,7 +399,7 @@ Deno.test("elaborate: `Self` means the declaring type, not the μ-bound", () => 
     const { operations, types } = pipeline(`data N
     Z
     fold id <in: Self, out: Self>
-        Z -> in
+        Z @in -> @in
 `)
     const op = operations[0]!
     assertEquals(op.paramTypes.length, 2)
@@ -463,26 +466,32 @@ Deno.test("elaborate: a non-carrier fold's definition types as declared", () => 
 // head that writes a bare name must not parse at all — the old spelling has to
 // be gone, not merely tolerated.
 
-Deno.test("elaborate: a reordered head binds by position, and the body sees the field it names", () => {
-    // `X :b :a` binds `b` to the FIRST field. The emitter builds the handler
-    // from the same binder list the typing read, so the value is field 1 under
-    // the name the author chose — which is what the reorder asks for. The two
-    // fields hold `Z` and `S(Z)`, so reading the wrong slot changes the value.
-    const { operations, registry, opRegistry } = pipeline(`data Nat
+Deno.test("elaborate: an arm head is label-keyed, so its order carries no meaning", () => {
+    // `X :b :a` and `X :a :b` denote the SAME handler: a binding names the field
+    // it fills, so the head's order says nothing. The emitter normalizes to the
+    // declaration's order, which is what makes reordering a head mean what it
+    // reads like. The two fields hold `Z` and `S(Z())`, so a positional reading
+    // would see the wrong value.
+    const source = (head: string) =>
+        `data Nat
     Z
     S pred: Family
 data M
     X a: Nat b: Nat
     fold pick <out: Nat>
-        X :b :a -> b
-`)
-    assertEquals(operations[0]?.definition, "\\e:M. fold [M] e { X(b a) -> b }")
+        X ${head} -> b
+`
+    const forward = pipeline(source(":a :b"))
+    const reversed = pipeline(source(":b :a"))
+    assertEquals(forward.operations[0]?.definition, "\\e:M. fold [M] e { X(a b) -> b }")
+    assertEquals(reversed.operations[0]?.definition, forward.operations[0]?.definition)
+
     const [value] = [
-        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+        ...new LCEval().setRegistry(reversed.registry).setOpRegistry(reversed.opRegistry)
             .parseWith("#pick(X(Z(), S(Z())))", new ValueEnv()),
     ]
-    // `b` is the head's first binder, so it is field `a` — the `Z`.
-    assertEquals((value as { variantName?: string }).variantName, "Z")
+    // `b` names field `b` wherever the head wrote it — the `S(Z())`.
+    assertEquals((value as { variantName?: string }).variantName, "S")
 })
 
 Deno.test("grammar: an arm head without the binder marker does not parse", () => {
@@ -607,7 +616,7 @@ Deno.test("elaborate: an `Any`-typed arm is a legal inferred result", () => {
     Push value: Any rest: Family
     fold f
         Empty -> Empty
-        Push :v :r -> v
+        Push :value :rest -> value
 `)!
     const result = elaborateProgram(program)
     assertEquals(result.ok, true)
@@ -690,8 +699,8 @@ Deno.test("elaborate: a fold's `out:` names a carrier, and every spelling of one
     Nil
     Cons head: Any tail: Family
     fold append ${spec}
-        Nil -> Cons head: in tail: Nil
-        Cons :head :tail -> Cons head: head tail: tail
+        Nil @in -> Cons head: @in tail: Nil
+        Cons :head :tail @in -> Cons head: head tail: tail
 `
     for (
         const spec of ["<in: Any, out: Self>", "<in: Any, out: List>", "<in: Any>"]
@@ -729,8 +738,8 @@ data List
     Nil
     Cons head: Any tail: Family
     fold append <in: Any, out: Self>
-        Nil -> Cons head: in tail: Nil
-        Cons :head :tail -> Cons head: head tail: tail
+        Nil @in -> Cons head: @in tail: Nil
+        Cons :head :tail @in -> Cons head: head tail: tail
 `)
     const appended = (term: string) =>
         [
@@ -849,7 +858,7 @@ Deno.test("elaborate: a self-call in an arm is refused, so the corpus's old body
     Cons head: Any tail: Family
     fold append <in: Any, out: Self>
         Nil -> Cons head: in tail: Nil
-        Cons :head :tail -> Cons head: head tail: (tail append: in)
+        Cons :head :tail @in -> Cons head: head tail: (tail append: @in)
 `)
     assertEquals(result.ok, false)
     assertEquals(result.operations.length, 0)
@@ -874,7 +883,7 @@ Deno.test("elaborate: an operation's declared signature agrees with its definiti
             `data N
     Z
     fold id <in: Self, out: Self>
-        Z -> in
+        Z @in -> @in
 `,
         ]
     ) {
@@ -995,7 +1004,7 @@ Deno.test("resolve: a clause head cannot bind one name twice", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands :self :self -> Zero
+        demands @self @self -> Zero
 
         Zero -> Zero
 `),
@@ -1376,7 +1385,7 @@ data Box
     Box contents: Nat
 
     map wrap <in: Nat, out: Box>
-        contents :c -> in
+        contents :c -> @in
 `)
     assertEquals(operations.length, 1)
     assertEquals(operations[0]?.paramTypes.map((t) => t.toString()), ["Box", "Nat"])
@@ -1413,7 +1422,7 @@ data Box
     Box in_: Nat
 
     map scale <in: Nat, out: Box>
-        in_ :c -> in
+        in_ :c -> @in
 `)
     assertEquals(operations.length, 1)
     assertEquals(
@@ -1544,10 +1553,11 @@ data List
     )
 })
 
-Deno.test("resolve: a `map` parameter takes no machinery name", () => {
-    // A transform's parameter is author-chosen and read only inside its transform,
-    // so a machinery name there shadows the meaning it carries everywhere else.
-    // `bindingName` admits every keyword, so all five reach resolution.
+Deno.test("resolve: a `map` parameter may take any name, including a machine one", () => {
+    // A transform's parameter is author-chosen and read only inside its
+    // transform, so it never shadowed anything: the machinery's values are
+    // `@name`, which is lexically distinct. Reserving the words here too was the
+    // same over-reach that made `Bar in: Any` unspellable.
     for (const name of ["in", "self", "old", "prev", "aux"]) {
         assertEquals(
             reasonsOf(`data M
@@ -1556,8 +1566,8 @@ Deno.test("resolve: a `map` parameter takes no machinery name", () => {
         x :${name} -> Zero
     Zero
 `).filter((r) => r === "reserved-binding-name"),
-            ["reserved-binding-name"],
-            `a map transform may not bind \`${name}\``,
+            [],
+            `a map transform may bind \`${name}\``,
         )
     }
 })
@@ -1686,7 +1696,7 @@ Deno.test("resolve: a clause head names its kind's arguments", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        rescue :self :err :args :retry -> Zero
+        rescue @self @err @args @retry -> Zero
 
         Zero -> Zero
 `),
@@ -1845,7 +1855,7 @@ Deno.test("resolve: nothing is ambient in a clause body", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        ensures :self :old :result -> self
+        ensures @self @old @result -> self
 
         Zero -> Zero
 `),
@@ -1857,7 +1867,7 @@ Deno.test("resolve: a clause-name diagnostic names the slot and the written name
     const program = new SurfaceParse().parseProgram(`data Nat
     Zero
     fold f <out: Nat>
-        ensures :self :result :bogus -> Zero
+        ensures @self @result @bogus -> Zero
 
         Zero -> Zero
 `)!
@@ -1885,7 +1895,7 @@ Deno.test("resolve: distinct binding sites stay silent", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands :self -> Zero
+        demands @self -> Zero
 
         Zero -> Zero
 `),
@@ -2137,18 +2147,22 @@ data M
         assert(bound !== null, definition)
         assert(bound[1] !== bound[2], `\`${name}\` binds one name twice: ${definition}`)
     }
-    assertEquals(byName.get("f")?.includes("X(b b_)"), true, byName.get("f"))
-    assertEquals(byName.get("g")?.includes("X(a b)"), true, byName.get("g"))
+    // A head is **label-keyed**, so `:b` names field `b` wherever it is written
+    // and a bare `_` discards the field at the position it was written. Both
+    // folds therefore bind `b` to the *second* field, and the discarded first
+    // field falls back to its own declared name — which must not collide with
+    // `b`, and does not because the fallback is chosen against the binders.
+    assertEquals(byName.get("f"), `\\e:M. fold [M] e { X(a b) -> b }`)
+    assertEquals(byName.get("g"), `\\e:M. fold [M] e { X(a b) -> b }`)
 
-    // `b` is binder 0 in `f` and binder 1 in `g`, so each reads the slot its
-    // binder sits at — depth 0 and depth 1 respectively. The point is that the
-    // fallback did not move that: `f`'s discard is spelled `b_`, so `b` still
-    // means the first field.
+    // The point survives the rule change: a fallback name must not shadow a
+    // binder the author wrote, because a shadowed binder still parses and still
+    // types and only the value tells the difference. `b` names field 1 in both.
     const depth = (value: unknown): number =>
         (value as { variantName?: string }).variantName === "Z"
             ? 0
             : 1 + depth([...(value as { fields: Map<string, unknown> }).fields.values()][0])
-    for (const [name, expected] of [["f", 0], ["g", 1]] as const) {
+    for (const [name, expected] of [["f", 1], ["g", 1]] as const) {
         const [value] = [
             ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
                 .parseWith(`#${name}(X(Z(), S(Z())))`, new ValueEnv()),
@@ -2167,8 +2181,8 @@ Deno.test("elaborate: a discarded field cannot shadow the `in:` binder", () => {
     Z
     M in_: Any a: Any
     fold f <in: Self, out: Any>
-        Z -> in
-        M _ :a -> a
+        Z @in -> @in
+        M _ :a @in -> a
 `)
     assertEquals(
         operations[0]?.definition,
@@ -2589,7 +2603,7 @@ Deno.test("resolve: a contract clause's body is walked", () => {
         reasonsOf(`data P
     P1
     fold f
-        demands :self -> Ghost
+        demands @self -> Ghost
 
         P1 -> P1
 `),
@@ -2763,7 +2777,7 @@ const CLAUSED_SIZE = `data Nat
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        demands :self -> Zero
+        demands @self -> Zero
 
         Zero -> Zero
         Succ :pred -> Succ pred: pred
@@ -2825,7 +2839,7 @@ Deno.test("elaborate: the clause's body is not type-checked as a predicate", () 
 const CLAUSED_MAP = `data Bump
     Bump value: Any
     map bump <out: Bump, in: Any>
-        demands :self :in -> self
+        demands @self @in -> self
 
         value :v -> v
 `
@@ -3015,8 +3029,8 @@ const PRELUDE_ADD = `data Nat
     Succ pred: Family
 
     fold add <in: Self, out: Self>
-        Zero -> in
-        Succ :pred -> Succ pred: pred
+        Zero @in -> @in
+        Succ :pred @in -> Succ pred: pred
 `
 
 Deno.test("elaborate: structural recursion installs without a self-call", () => {
@@ -3694,15 +3708,15 @@ Deno.test("resolve: a scheme read's operand is checked, per scheme", () => {
     // All three resolved clean before, and surfaced as one whole-definition type
     // error at elaboration with no span (`surface-grammar.md` §2.9).
     assertEquals(
-        reasonsOf(SCHEME_READ("para, out: Nat", "old notAField")),
+        reasonsOf(SCHEME_READ("para, out: Nat", "@old notAField")),
         ["unknown-operation"],
     )
     assertEquals(
-        reasonsOf(SCHEME_READ("histo, out: Nat", "prev notAField")),
+        reasonsOf(SCHEME_READ("histo, out: Nat", "@prev notAField")),
         ["unknown-operation"],
     )
     assertEquals(
-        reasonsOf(AUX_SCHEME("aux notARealFold")),
+        reasonsOf(AUX_SCHEME("@aux notARealFold")),
         ["unknown-operation"],
     )
 })
@@ -3711,8 +3725,8 @@ Deno.test("resolve: a scheme read's operand is accepted where it names something
     // The positive control for each rule: a binder for `old`/`prev`, a declared
     // operation for `aux`. Without these the rejections above could pass for the
     // wrong reason (the gate firing rather than the operand check).
-    assertEquals(reasonsOf(SCHEME_READ("para, out: Nat", "old a")), [])
-    assertEquals(reasonsOf(SCHEME_READ("histo, out: Nat", "prev a")), [])
+    assertEquals(reasonsOf(SCHEME_READ("para, out: Nat", "@old a")), [])
+    assertEquals(reasonsOf(SCHEME_READ("histo, out: Nat", "@prev a")), [])
     assertEquals(
         reasonsOf(`data Nat
     Zero
@@ -3728,7 +3742,7 @@ data S
 
     fold f <aux: #d, out: Nat>
         E -> Zero
-        Q :a -> aux d
+        Q :a @aux -> @aux d
 `),
         [],
     )
@@ -3741,10 +3755,10 @@ Deno.test("resolve: `aux` reads an operation, not a binder of the same name", ()
     // is both a declared companion and (here) the field's name, the check is
     // against the operations the carrier declares.
     assertEquals(
-        reasonsOf(AUX_SCHEME("aux a")),
+        reasonsOf(AUX_SCHEME("@aux a")),
         ["unknown-operation"],
     )
-    assertEquals(reasonsOf(AUX_SCHEME("aux d")), [])
+    assertEquals(reasonsOf(AUX_SCHEME("@aux d")), [])
 })
 
 /**
@@ -3777,12 +3791,12 @@ Deno.test("resolve: `old` and `prev` read a binder, not a field of the carrier",
     // the declaration's.
     for (const read of ["old", "prev"]) {
         assertEquals(
-            reasonsOf(SCHEME_DISCRIMINATING("para, histo, out: Nat", `${read} v`)),
+            reasonsOf(SCHEME_DISCRIMINATING("para, histo, out: Nat", `@${read} v`)),
             [],
             `${read} of the binder`,
         )
         assertEquals(
-            reasonsOf(SCHEME_DISCRIMINATING("para, histo, out: Nat", `${read} a`)),
+            reasonsOf(SCHEME_DISCRIMINATING("para, histo, out: Nat", `@${read} a`)),
             ["unknown-operation"],
             `${read} of the field`,
         )
@@ -3814,19 +3828,19 @@ data S
         Q :a -> Zero
     fold f <aux: #d, out: Nat>
         E -> Zero
-        Q :v -> aux size
+        Q :v @aux -> @aux size
 `),
         ["unknown-operation"],
         "a foreign carrier's operation",
     )
     // (2) A name nothing declares at all.
     assertEquals(
-        reasonsOf(AUX_SCHEME("aux notUsed")),
+        reasonsOf(AUX_SCHEME("@aux notUsed")),
         ["unknown-operation"],
         "an undeclared name",
     )
     // The control: the declared companion resolves.
-    assertEquals(reasonsOf(AUX_SCHEME("aux d")), [], "the carrier's own companion")
+    assertEquals(reasonsOf(AUX_SCHEME("@aux d")), [], "the carrier's own companion")
 })
 
 Deno.test("resolve: `aux:`'s spec-record operand names a carrier-local operation", () => {
@@ -3879,6 +3893,10 @@ Deno.test("grammar: a clause body derives no prefixed read", () => {
     // failure in every position rather than a rejection in some and a reading in
     // others — gating `old` alone is what left `aux d` readable in a clause while
     // `old p` meant a send.
+    // The unmarked spellings are no longer reads at all — they are ordinary
+    // sends, one derivation each — and the marked ones resolve and are rejected
+    // by the resolver, because a clause has no sub-node. Either way a clause
+    // body never applies a read, which is the property this pins.
     for (const body of ["prev p", "aux d"]) {
         assertEquals(
             new SurfaceParse().parseToTree(`data Nat
@@ -3891,12 +3909,12 @@ data S
         E -> Zero
 
     fold f <aux: #d, histo, para, in: Nat, out: Nat>
-        ensures :self :old :result :in -> ${body}
+        ensures @self @old @result @in -> ${body}
 
-        E -> in
+        E -> @in
 `).forest.size,
-            0,
-            `a clause body must derive no read: ${body}`,
+            1,
+            `a clause body has one reading of: ${body}`,
         )
     }
 })
@@ -3905,7 +3923,7 @@ Deno.test("resolve: a scheme read outside its scheme's fold is rejected", () => 
     // Each prefixed read denotes something only under the scheme that gives it a
     // subject (`surface-grammar.md` §2.9). `fold f` declares none of the three,
     // so `f` has no snapshot, no history and no companion to read.
-    for (const body of ["old a", "prev a", "aux a"]) {
+    for (const body of ["@old a", "@prev a", "@aux a"]) {
         assertEquals(
             reasonsOf(SCHEME_READ("out: Nat", body)),
             ["unknown-operation"],
@@ -3918,12 +3936,12 @@ Deno.test("resolve: a scheme's own read is unaffected by another scheme", () => 
     // The gate is per scheme, not "declares any of the three": a `<para>` fold
     // gains `old` and nothing else.
     assertEquals(
-        reasonsOf(SCHEME_READ("para, histo, out: Nat", "prev a")),
+        reasonsOf(SCHEME_READ("para, histo, out: Nat", "@prev a")),
         [],
         "<histo> admits `prev`",
     )
     assertEquals(
-        reasonsOf(SCHEME_READ("para, out: Nat", "prev a")),
+        reasonsOf(SCHEME_READ("para, out: Nat", "@prev a")),
         ["unknown-operation"],
         "<para> alone does not admit `prev`",
     )
@@ -3943,7 +3961,7 @@ Deno.test("resolve: a clause body's `old` is the slot, and a send to it is a sen
         Zero -> Zero
         Succ :p -> Zero
     fold f <in: Nat, out: Nat>
-        ensures :self :old :result :in -> old size
+        ensures @self @old @result @in -> old size
 
         Zero -> in
         Succ :p -> in
@@ -3957,7 +3975,7 @@ Deno.test("resolve: a clause body's `old` is the slot, and a send to it is a sen
     Zero
     Succ pred: Family
     fold f <in: Nat, out: Nat>
-        ensures :self :old :result :in -> old nope
+        ensures @self @old @result @in -> old nope
 
         Zero -> in
         Succ :p -> in
@@ -3975,7 +3993,7 @@ Deno.test("resolve: a clause body's bare `old` is the slot", () => {
     Zero
     Succ pred: Family
     fold f <in: Nat, out: Nat>
-        ensures :self :old :result :in -> old
+        ensures @self @old @result @in -> old
 
         Zero -> in
         Succ :p -> in
@@ -3988,7 +4006,7 @@ Deno.test("resolve: a clause body's bare `old` is the slot", () => {
     Zero
     Succ pred: Family
     fold f <out: Nat>
-        demands :self -> old
+        demands @self -> old
 
         Zero -> Zero
         Succ :p -> Zero
@@ -3997,35 +4015,43 @@ Deno.test("resolve: a clause body's bare `old` is the slot", () => {
     )
 })
 
-Deno.test("resolve: a clause body cannot spell a prefixed read at all", () => {
-    // `prev` and `aux` have no slot, so in a clause they have no reading at all:
-    // the derivation is gone, which is stronger than a rejection. `old` is the
-    // exception and cannot be used here — a clause head binds it, so `old p` is a
-    // *send to the slot*, not a read.
+Deno.test("resolve: a clause body cannot apply a prefixed read", () => {
+    // `prev` and `aux` have no slot, so a clause has no subject for them. The
+    // read is now `@`-marked, so the spelling parses and the **resolver**
+    // rejects it — a clause does not declare the parameter, and has no sub-node
+    // to read even if it did (`surface-grammar.md` §4.1: nothing in a clause is
+    // ambient). That is a better diagnostic than the old parse failure, which
+    // could not say why.
     assertEquals(
-        new SurfaceParse().parseToTree(`data Nat
+        reasonsOf(`data Nat
     Zero
     Succ pred: Family
     fold f <histo, out: Nat>
-        ensures :self :old :result -> prev p
+        ensures @self @old @result -> @prev p
 
         Zero -> Zero
         Succ :p -> Zero
-`).forest.size,
-        0,
+`),
+        // One report: the clause body has no scheme to read from. (The head
+        // declaring `@prev` is checked separately, at the head.)
+        ["unknown-operation"],
     )
-    // The arm control: same spelling, one body over, and it resolves.
+    // The arm control: the same spelling one body over, with the parameter
+    // declared, resolves.
     assertEquals(
         reasonsOf(`data Nat
     Zero
     Succ pred: Family
     fold f <para, out: Nat>
         Zero -> Zero
-        Succ :p -> old p
+        Succ :p @old -> @old p
 `),
         [],
     )
-    // ...and without `<para>` the arm is rejected, not unparsable.
+    // ...and without `<para>` an unmarked `old p` is not a read at all: it is a
+    // send of `p` to a binding named `old`, which nothing binds. Both the
+    // receiver and the message are reported, which is what an ordinary send with
+    // two unknown names does.
     assertEquals(
         reasonsOf(`data Nat
     Zero
@@ -4034,13 +4060,13 @@ Deno.test("resolve: a clause body cannot spell a prefixed read at all", () => {
         Zero -> Zero
         Succ :p -> old p
 `),
-        ["unknown-operation"],
+        ["unknown-operation", "unknown-operation"],
     )
 })
 
 Deno.test("resolve: a scheme read's rejection names the read and its subject", () => {
     const program = new SurfaceParse().parseProgram(
-        SCHEME_READ("para, out: Nat", "old notAField"),
+        SCHEME_READ("para, out: Nat", "@old notAField"),
     )!
     const error = resolveProgram(program).errors.find(
         (e) => e.reason === "unknown-operation",
@@ -4052,7 +4078,7 @@ Deno.test("resolve: a scheme read's rejection names the read and its subject", (
 
 Deno.test("resolve: a read with no scheme says the fold declares none", () => {
     const program = new SurfaceParse().parseProgram(
-        SCHEME_READ("out: Nat", "old a"),
+        SCHEME_READ("out: Nat", "@old a"),
     )!
     const error = resolveProgram(program).errors.find(
         (e) => e.reason === "unknown-operation",
@@ -4147,11 +4173,11 @@ Deno.test("resolve: the field remedy's fold satisfies the send it was offered fo
     Zero
     Succ size: Family
     fold size <in: Nat, out: Nat>
-        Zero -> in
-        Succ :size -> size
+        Zero @in -> @in
+        Succ :size @in -> size
     fold f <in: Nat, out: Nat>
-        Zero -> in
-        Succ :size -> size size: in
+        Zero @in -> @in
+        Succ :size @in -> size size: @in
 `)
     const f = operations.find((o) => o.name === "f")
     assert(f !== undefined)
@@ -4172,11 +4198,11 @@ Deno.test("elaborate: a keyword send to a binding applies the named operation", 
     Zero
     Succ pred: Family
     fold plus <in: Nat, out: Nat>
-        Zero -> in
-        Succ :pred -> Succ pred: pred
+        Zero @in -> @in
+        Succ :pred @in -> Succ pred: pred
     fold f <in: Nat, out: Nat>
-        Zero -> in
-        Succ :pred -> pred plus: in
+        Zero @in -> @in
+        Succ :pred @in -> pred plus: @in
 `)
     const f = operations.find((o) => o.name === "f")
     assertEquals(
@@ -4287,7 +4313,7 @@ Deno.test("resolve: `self` in a contract clause is the declaration's receiver", 
         reasonsOf(`data P
     P1 x: Any
     fold f <out: Any>
-        demands :self -> self
+        demands @self -> self
 
         P1 :x -> x
 `),
@@ -4318,7 +4344,7 @@ Deno.test("resolve: `self` in a map's clause is the declaration's receiver", () 
         reasonsOf(`data P
     P1 x: Any
     map m <out: P>
-        demands :self -> self
+        demands @self -> self
 
         x :v -> v
 `),
@@ -4335,8 +4361,8 @@ Deno.test("resolve: a repeated clause kind is a conjunction, not a conflict", ()
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands :self -> Zero
-        demands :self -> Zero
+        demands @self -> Zero
+        demands @self -> Zero
 
         Zero -> Zero
 `),
@@ -4354,8 +4380,8 @@ Deno.test("resolve: `rescue` is one handler, so a second is unreachable", () => 
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        rescue :self :err :retry -> retry
-        rescue :self :err :retry -> retry
+        rescue @self @err @retry -> retry
+        rescue @self @err @retry -> retry
 
         Zero -> Zero
 `),
@@ -4370,7 +4396,7 @@ Deno.test("resolve: a single `rescue` is unaffected", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        rescue :self :err :retry -> retry
+        rescue @self @err @retry -> retry
 
         Zero -> Zero
 `),
@@ -4383,8 +4409,8 @@ Deno.test("resolve: a map's `rescue` is one handler too", () => {
         reasonsOf(`data P
     P1 x: Any
     map m <out: P>
-        rescue :self :err :retry -> retry
-        rescue :self :err :retry -> retry
+        rescue @self @err @retry -> retry
+        rescue @self @err @retry -> retry
 
         x :v -> v
 `),
@@ -4397,8 +4423,8 @@ Deno.test("resolve: a map may also stack a clause kind", () => {
         reasonsOf(`data P
     P1 x: Any
     map m <out: P>
-        demands :self -> self
-        demands :self -> self
+        demands @self -> self
+        demands @self -> self
 
         x :v -> v
 `),
@@ -4415,9 +4441,9 @@ Deno.test("resolve: a repeated kind keeps its run order", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands :self -> Zero
-        ensures :self :old :result -> result
-        demands :self -> Zero
+        demands @self -> Zero
+        ensures @self @old @result -> result
+        demands @self -> Zero
 
         Zero -> Zero
 `),
@@ -4433,8 +4459,8 @@ Deno.test("resolve: clauses are written in the order they run", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        ensures :self :old :result -> result
-        demands :self -> Zero
+        ensures @self @old @result -> result
+        demands @self -> Zero
 
         Zero -> Zero
 `),
@@ -4448,9 +4474,9 @@ Deno.test("resolve: the firing order is accepted", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands :self -> Zero
-        rescue :self :err :retry -> retry
-        ensures :self :old :result -> result
+        demands @self -> Zero
+        rescue @self @err @retry -> retry
+        ensures @self @old @result -> result
 
         Zero -> Zero
 `),
@@ -4493,9 +4519,9 @@ Deno.test("grammar: the three operation clauses still parse", () => {
         reasonsOf(`data Nat
     Zero
     fold f <out: Nat>
-        demands :self -> Zero
-        rescue :self :err :retry -> retry
-        ensures :self :old :result -> result
+        demands @self -> Zero
+        rescue @self @err @retry -> retry
+        ensures @self @old @result -> result
 
         Zero -> Zero
 `),
@@ -4508,8 +4534,8 @@ Deno.test("resolve: a map's clauses follow the same order", () => {
         reasonsOf(`data P
     P1 x: Any
     map m <out: P>
-        ensures :self :old :result -> result
-        demands :self -> self
+        ensures @self @old @result -> result
+        demands @self -> self
 
         x :v -> v
 `),

@@ -32,11 +32,6 @@ export const SURFACE_KEYWORDS: readonly string[] = [
     "ensures",
     "invariant",
     "rescue",
-    "self",
-    "old",
-    "prev",
-    "aux",
-    "in",
     "Family",
     "Self",
 ] as const
@@ -68,6 +63,20 @@ export const isUpperStart = (c: string): boolean => /[A-Z]/.test(c)
  * it is held for is partial application, which no spelling has yet.
  */
 export const underscore: Parser<string> = literal("_")
+
+/**
+ * The meta-binding marker (`surface-grammar.md` §2.2.1): `@name` is a value the
+ * **machinery** supplies, so `@` is a namespace rather than a decoration.
+ *
+ * `@` is free: it is not a symbolic-operator character (§2.3), not an `ident` or
+ * `pascalIdent` start (§2.2), and not the beginning of any other production, so
+ * a leading `@` has exactly one possible reading.
+ *
+ * **It must never reach the emitter.** The core spells its raw-text type
+ * `@Token`, so an `@` in emitted text would forge a core-owned type name; a
+ * marked name is lowered by `coreSpelling` before any emission path sees it.
+ */
+export const metaMarker: Parser<string> = char("@")
 
 /**
  * The characters a symbolic operation name may be built from
@@ -128,11 +137,6 @@ export const ident: Parser<string> = pred(isLowerStart, "<ident-start>")
  * is a parse failure rather than a name that binds an unreadable value.
  */
 export const HEAD_KEYWORDS: readonly string[] = [
-    "self",
-    "in",
-    "old",
-    "prev",
-    "aux",
     "Family",
     "Self",
 ] as const

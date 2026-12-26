@@ -1188,7 +1188,9 @@ function emittedInBinding(fold: FoldDecl, carrier: DataType): string {
         // so a collision in any arm would shadow it there. An arm whose variant
         // is unresolvable contributes its written names, which is the
         // conservative reading for a name that must not collide.
-        const names = variant === undefined ? arm.head.bindings : armBinderNames(arm, variant)
+        const names = variant === undefined
+            ? arm.head.bindings.map((b) => b.name.text)
+            : armBinderNames(arm, variant)
         for (const name of names) taken.add(name)
     }
     return freeBinderName(taken, ["in_"])
@@ -1399,10 +1401,24 @@ function armBinderNames(arm: CaseArm, variant: Variant): string[] {
     const written = arm.head.bindings
     // The author-chosen names first: they are what the body reads, so they are
     // the ones a fallback must avoid, never the other way round.
-    const taken = new Set(written.filter((name) => name !== "_"))
+    const taken = new Set(
+        written.filter((b) => b.name.text !== "_").map((b) => b.name.text),
+    )
+    // **Label-keyed**: a binding names the field it fills, so the head's order
+    // carries no meaning. `Cons :rest :value` and `Cons :value :rest` denote the
+    // same handler, and the emitted argument list is always the declaration's
+    // order — which is what makes reordering a head mean what it reads like.
     return variant.fields.map((field, position) => {
-        const binder = written[position]
-        if (binder !== undefined && binder !== "_") return binder
+        // A binding with a label names its field; a bare `_` has none, so it
+        // discards the field **in the position it was written** — the one place
+        // position still means something, because a discard carries no name to
+        // be keyed by (`label: _` is the unambiguous spelling, §4.1).
+        const binder = written.find((b) =>
+            b.label === field.name ||
+            (b.label === undefined && b.name.text === "_" &&
+                written.indexOf(b) === position)
+        )
+        if (binder !== undefined && binder.name.text !== "_") return binder.name.text
         const name = freeBinderName(taken, [field.name])
         taken.add(name)
         return name
