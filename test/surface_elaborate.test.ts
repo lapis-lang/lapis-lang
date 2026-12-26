@@ -955,7 +955,7 @@ Deno.test("resolve: an arm's head and the variant's fields may disagree in name"
         reasonsOf(`data P1
     X x: Any x: Any
     fold f <out: Any>
-        X :x :y -> x
+        X x: p x: q -> p
 `),
         ["duplicate-field"],
     )
@@ -1596,7 +1596,8 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
     // An arm head reaches the same check now that a binder is `:`-marked: the
     // field-name rule used to make both names unspellable, since no field could
     // be either. `Self` is a `reference`, so it still parses; the resolver is
-    // what names it.
+    // what names it. It is also not a field, so `unknown-field` fires beside it:
+    // two independent facts about one binder, both true.
     assertEquals(
         reasonsOf(`data A
     Y
@@ -1604,7 +1605,7 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
     fold f <out: Any>
         X :Self -> Y
 `),
-        ["reserved-binding-name"],
+        ["unknown-field", "reserved-binding-name"],
     )
 })
 
@@ -2019,18 +2020,29 @@ Deno.test("resolve: an arm binding fewer names than the variant has fields is re
     )
 })
 
-Deno.test("resolve: an arm head names its binders freely", () => {
-    // A `:`-marked binder is the author's own name, so a head need not spell the
-    // declaration's field names. Position alone ties a binder to its field, and
-    // the emitter builds the handler from the same binders the typing read, so
-    // no rule can disagree about which slot a name denotes.
+Deno.test("resolve: an arm head names its binders freely, by label", () => {
+    // A binding's name is the author's, but the **label** is what says which
+    // field it fills — so a head that wants another name writes the label
+    // (`a: x b: y`), and the shorthand `:x` means field `x` must exist. Free
+    // naming and free ordering therefore coexist, which the older positional
+    // rule could not give.
+    assertEquals(
+        reasonsOf(`data A
+    X a: Any b: Any
+    fold f <out: Any>
+        X a: x b: y -> x
+`),
+        [],
+    )
+    // The shorthand is a claim: `:x` names no field here, so it is reported
+    // rather than silently renamed.
     assertEquals(
         reasonsOf(`data A
     X a: Any b: Any
     fold f <out: Any>
         X :x :y -> x
 `),
-        [],
+        ["unknown-field", "unknown-field"],
     )
 })
 
@@ -2076,10 +2088,12 @@ data M
     assertEquals(reversed.operations[0]?.definition, operations[0]?.definition)
 })
 
-Deno.test("resolve: a labelled binding must name a declared field", () => {
-    // The label is a claim, so a name the variant does not declare is a typo.
-    // The shorthand makes no claim — its name IS the field's — which is why
-    // this fires for `nope: y` and not for `:x`.
+Deno.test("resolve: every binding must land on a declared field", () => {
+    // A binding names the field it fills, and that is true of the shorthand too:
+    // `:x` says field `x`, so a variant without one leaves a field uncovered and
+    // a body reading a name no handler binds. Reporting it here is what keeps
+    // that from surfacing as one whole-definition `not-well-formed` with no span
+    // — the defect class §12.115 records.
     const labelled = `data A
     X a: Any b: Any
     fold f <out: Any>
@@ -2091,7 +2105,7 @@ Deno.test("resolve: a labelled binding must name a declared field", () => {
     fold f <out: Any>
         X :x :y -> x
 `
-    assertEquals(reasonsOf(shorthand), [])
+    assertEquals(reasonsOf(shorthand), ["unknown-field", "unknown-field"])
 })
 
 Deno.test("resolve: an arm head may reorder its binders", () => {
@@ -2160,11 +2174,11 @@ const DISCARD = `data Nat
 data M
     X a: Nat b: Nat
     fold fst <out: Nat>
-        X :a _ -> a
+        X :a b: _ -> a
     fold snd <out: Nat>
-        X _ :b -> b
+        X a: _ :b -> b
     fold none <out: Nat>
-        X _ _ -> Z
+        X a: _ b: _ -> Z
 `
 
 Deno.test("elaborate: a discard emits the field's declared name, not `_`", () => {
@@ -2194,9 +2208,9 @@ Deno.test("elaborate: a discard's fallback avoids the binders it lands beside", 
 data M
     X a: Nat b: Nat
     fold f <out: Nat>
-        X :b _ -> b
+        X a: _ :b -> b
     fold g <out: Nat>
-        X _ :b -> b
+        X a: _ :b -> b
 `
     const { operations, registry, opRegistry } = pipeline(source)
     const byName = new Map(operations.map((op) => [op.name, op.definition]))
@@ -2593,8 +2607,8 @@ Deno.test("resolve: `Self` in a signature still resolves", () => {
     Zero
     Succ pred: Family
     fold add <in: Self, out: Self>
-        Zero -> in
-        Succ :p -> p
+        Zero @in -> @in
+        Succ pred: p @in -> p
 `),
         [],
     )
@@ -3853,7 +3867,7 @@ data S
 
     fold f <${spec}>
         E -> Zero
-        Q :v${declaring(body)} -> ${body}
+        Q a: v${declaring(body)} -> ${body}
 `
 
 Deno.test("resolve: `old` and `prev` read a binder, not a field of the carrier", () => {
@@ -3900,7 +3914,7 @@ data S
         Q :a -> Zero
     fold f <aux: #d, out: Nat>
         E -> Zero
-        Q :v @aux -> @aux size
+        Q a: v @aux -> @aux size
 `),
         ["unknown-operation"],
         "a foreign carrier's operation",
@@ -4031,26 +4045,26 @@ Deno.test("resolve: a clause body's `old` is the slot, and a send to it is a sen
     Succ pred: Family
     fold size <out: Nat>
         Zero -> Zero
-        Succ :p -> Zero
+        Succ :pred -> Zero
     fold f <in: Nat, out: Nat>
-        ensures @self @old @result @in -> old size
+        ensures @self @old @result @in -> @old size
 
-        Zero -> in
-        Succ :p -> in
+        Zero @in -> @in
+        Succ :pred @in -> @in
 `),
         [],
     )
     // The same body, with the message naming nothing: the slot reads, so the
-    // failure is the *send*, never the `old`.
+    // failure is the *send*, never the `@old`.
     assertEquals(
         reasonsOf(`data Nat
     Zero
     Succ pred: Family
     fold f <in: Nat, out: Nat>
-        ensures @self @old @result @in -> old nope
+        ensures @self @old @result @in -> @old nope
 
-        Zero -> in
-        Succ :p -> in
+        Zero @in -> @in
+        Succ :pred @in -> @in
 `),
         ["unknown-operation"],
     )
@@ -4065,10 +4079,10 @@ Deno.test("resolve: a clause body's bare `old` is the slot", () => {
     Zero
     Succ pred: Family
     fold f <in: Nat, out: Nat>
-        ensures @self @old @result @in -> old
+        ensures @self @old @result @in -> @old
 
-        Zero -> in
-        Succ :p -> in
+        Zero @in -> @in
+        Succ :pred @in -> @in
 `),
         [],
     )
@@ -4081,7 +4095,7 @@ Deno.test("resolve: a clause body's bare `old` is the slot", () => {
         demands @self -> old
 
         Zero -> Zero
-        Succ :p -> Zero
+        Succ :pred -> Zero
 `),
         ["unknown-operation"],
     )
@@ -4102,11 +4116,12 @@ Deno.test("resolve: a clause body cannot apply a prefixed read", () => {
         ensures @self @old @result -> @prev p
 
         Zero -> Zero
-        Succ :p -> Zero
+        Succ :pred -> Zero
 `),
-        // One report: the clause body has no scheme to read from. (The head
-        // declaring `@prev` is checked separately, at the head.)
-        ["unknown-operation"],
+        // `@prev` has no derivation in a clause at all: the grammar admits the
+        // bare `@old` slot there and no prefixed read, because a clause has no
+        // sub-node, no prior result and no companion for one to name.
+        ["parse-failure"],
     )
     // The arm control: the same spelling one body over, with the parameter
     // declared, resolves.
@@ -4116,7 +4131,7 @@ Deno.test("resolve: a clause body cannot apply a prefixed read", () => {
     Succ pred: Family
     fold f <para, out: Nat>
         Zero -> Zero
-        Succ :p @old -> @old p
+        Succ pred: p @old -> @old p
 `),
         [],
     )
@@ -4130,7 +4145,7 @@ Deno.test("resolve: a clause body cannot apply a prefixed read", () => {
     Succ pred: Family
     fold f <out: Nat>
         Zero -> Zero
-        Succ :p -> old p
+        Succ :pred -> old p
 `),
         ["unknown-operation", "unknown-operation"],
     )

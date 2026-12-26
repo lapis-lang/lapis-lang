@@ -1336,17 +1336,23 @@ function validateArmBindings(
     // `label:` in the same head occupies the labelled one. A head is therefore
     // ambiguous only where a shorthand follows a labelled binding without saying
     // which slot it takes, and that is what `unknown-field` below catches.
-    const labelled = new Set(
-        fieldBindings
-            .filter((b) => b.label !== undefined && b.label !== b.name.text)
-            .map((b) => b.label as string),
-    )
-    for (const label of labelled) {
+    // Every field must be covered exactly once, and **the label is what covers
+    // it** — the emitter matches `label` to the field's name, so a shorthand
+    // whose name is not a field name covers nothing and the body then reads a
+    // name no handler binds. That failure used to be invisible here and surfaced
+    // at elaboration as one whole-definition `not-well-formed` with no span,
+    // which is the defect class this pass exists to remove.
+    for (const binding of fieldBindings) {
+        // A bare `_` names no field, so it covers none by label: it discards the
+        // field at the position it was written, which is the one place position
+        // still means something (`label: _` is the form that names its field).
+        if (binding.label === undefined && binding.name.text === "_") continue
+        const label = binding.label ?? binding.name.text
         if (variant.fields.some((declared) => declared.name === label)) continue
         errors.push({
             reason: "unknown-field",
             message: `the arm for "${variant.name}" binds a field "${label}", which the variant ` +
-                `does not declare — a labelled binding names its field, and this one declares ` +
+                `does not declare — a binding names its field, and this one declares ` +
                 `${variant.fields.map((f) => `\`${f.name}\``).join(", ")}`,
         })
     }

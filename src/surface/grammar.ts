@@ -952,7 +952,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         return or(
             this.parenOrRecord(clause),
             this.constructionOrVariantRef(continuation, clause),
-            this.referenceProd(),
+            this.referenceProd(clause),
             this.literalProd(),
             ident.map((name) => opRef(name)),
         )
@@ -1082,7 +1082,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * A head's `:` is what says the body's `old` is a *name*; this is where that
      * name gets a reading.
      */
-    private referenceProd(): Parser<Primary> {
+    private referenceProd(clause = false): Parser<Primary> {
         // `Family`/`Self` are **type** references and stay keywords; a machine
         // *value* is written `@name` (`surface-grammar.md` §2.2.1), so nothing
         // here admits a bare `self`, `in` or `old` any more. A bare one is an
@@ -1102,7 +1102,17 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             keyword("Self").map(() => ({ kind: "ref", name: machineName("Self") }) as Primary),
             marked("in"),
             marked("self"),
-            this.prefixedReadProd(),
+            // A clause derives no read, and that is the one place the two forms
+            // meet. A clause has no sub-node, no prior result and no companion,
+            // so a read there names nothing (`surface-grammar.md` §4.1); what a
+            // clause body *does* want from `@old` is a **send to the snapshot** —
+            // `@old size` — which is why a clause admits the bare slot and no
+            // prefixed read, and an arm the reverse.
+            clause
+                ? seq(metaMarker, keyword("old")).map(() =>
+                    ({ kind: "ref", name: machineName("old") }) as Primary
+                )
+                : this.prefixedReadProd(),
         )
     }
 
