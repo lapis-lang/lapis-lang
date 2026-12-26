@@ -1105,7 +1105,7 @@ comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.1.
 **Surface:**
 
 ```lapis
-fold pop <out: List>
+fold pop <para, out: List>
     demands self -> self size > 0
 
     Empty -> Error signal: 'Cannot pop empty stack'

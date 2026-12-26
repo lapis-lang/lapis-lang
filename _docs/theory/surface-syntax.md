@@ -740,7 +740,7 @@ block**, separated from them by at least one blank or comment-only line. A claus
 needs no colon and no other separator:
 
 ```lapis
-fold pop <out: List>
+fold pop <para, out: List>
     demands self -> self size > 0
     ensures self old result -> result size = old size - 1
 
