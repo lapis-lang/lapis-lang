@@ -24,7 +24,7 @@ import {
     Variant,
     VariantVal,
 } from "../src/index.ts"
-import { Any, Family, isSubtype, ValueEnv } from "../src/index.ts"
+import { Any, Family, finiteInhabitants, isSubtype, ValueEnv } from "../src/index.ts"
 
 /** Run the pipeline over a source string, throwing on any stage's failure. */
 function pipeline(source: string) {
@@ -4439,6 +4439,33 @@ data Derived <: Base
     )
 })
 
+Deno.test("elaborate: fold dispatch over the chain is not implemented yet", () => {
+    // The test above proves *resolution* accepts an inherited arm. It does not
+    // prove the fold elaborates, and it does not: §4.1's fold inheritance is
+    // override mode — a child declares arms only for its new variants and the
+    // inherited ones dispatch through the parent's handlers — and that
+    // delegation is absent. Exhaustiveness is still all-or-nothing over the
+    // combined set, so this source resolves clean and then reports
+    // `not-well-formed`.
+    //
+    // Asserted as a fact rather than left implicit so that implementing
+    // dispatch (the open half of #86) turns this test red and the change is
+    // forced to say so.
+    const program = new SurfaceParse().parseProgram(`data Base
+    A
+    B
+data Derived <: Base
+    C
+    fold show <out: Any>
+        A -> A
+        C -> C
+`)!
+    assertEquals(resolveProgram(program).errors.map((e) => e.reason), [])
+    const { ok, errors } = elaborateProgram(program)
+    assertEquals(ok, false)
+    assertEquals(errors.map((e) => e.reason), ["not-well-formed"])
+})
+
 Deno.test("resolve: `[<: Any]` and `[<: Nothing]` are rejected", () => {
     // §4.1 rejects both, and each adds no relation a declaration can state:
     // every data type is already a subtype of `Any`, and `Nothing` has none.
@@ -4488,6 +4515,71 @@ Deno.test("resolve: a restated `Family` field is a narrowing, not a no-op", () =
     Cons head: Any rest: Family
 data IntList <: List
     Cons head: Any rest: Family
+`),
+        [],
+    )
+})
+
+Deno.test("elaborate: a re-declared variant is one union member, not two", () => {
+    // §4.1: "the child's variant set is the parent's variant set plus its own."
+    // A re-declared variant is the child's *narrowing* of the inherited one, so
+    // it replaces that entry. Concatenating the slots made the union a multiset,
+    // and every consumer reads it as a sum — `finiteInhabitants` counted one
+    // inhabitant too many per re-declaration.
+    const { types } = pipeline(`data P
+    A
+    B
+data C <: P
+    B
+`)
+    const parent = types.find((t) => t.name === "P")!
+    const child = types.find((t) => t.name === "C")!
+    assertEquals(finiteInhabitants(parent), 2)
+    assertEquals(child.allVariants().map((v) => v.name).sort(), ["A", "B"])
+    assertEquals(finiteInhabitants(child), 2)
+})
+
+Deno.test("elaborate: a re-declared variant keeps the child's narrowed field", () => {
+    // Replacing rather than appending must not lose the narrowing: the child's
+    // entry is the one the union carries, so a field read sees the narrower type.
+    const { types } = pipeline(`data W
+    Wv
+data X <: W
+    Xv
+data P
+    Box v: W
+data C <: P
+    Box v: X
+`)
+    const child = types.find((t) => t.name === "C")!
+    assertEquals(child.allVariants().map((v) => v.name), ["Box"])
+    assertEquals(child.findVariant("Box")?.fields[0]?.type.toString(), "X")
+})
+
+Deno.test("resolve: a field does not narrow to `Any`", () => {
+    // `Any` is the lattice's top, so restating a field as `Any` *widens* it: the
+    // child's value would hold something the parent's field forbids. Accepting
+    // it built a `C` whose field was `Any` over a parent field of `W`, so
+    // `#C Box(<any value>)` constructed and `isSubtype(C, P)` was false — a
+    // declared subtype no value respects.
+    assertEquals(
+        reasonsOf(`data W
+    Wv
+data P
+    Box v: W
+data C <: P
+    Box v: Any
+`),
+        ["invalid-narrowing"],
+    )
+    // The bottom narrows every field, and is not a widening.
+    assertEquals(
+        reasonsOf(`data W
+    Wv
+data P
+    Box v: W
+data C <: P
+    Box v: Nothing
 `),
         [],
     )

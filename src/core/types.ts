@@ -646,10 +646,30 @@ export class DataType extends Type {
         return cases.data?.(this) ?? this
     }
 
-    /** All variants from this type and its parent chain (comb inheritance). */
+    /**
+     * All variants from this type and its parent chain (comb inheritance) — a
+     * **set**, own slot first.
+     *
+     * `surface-syntax.md` §4.1: "The child's variant set is the parent's variant
+     * set plus its own." A re-declared variant is therefore ONE member, not two:
+     * the child's declaration is the parent's narrowed (§4.1 "Field narrowing"),
+     * so it *replaces* the inherited entry at that name. Returning both would
+     * make the union a multiset, and every consumer that treats it as a sum
+     * double-counts the variant — `finiteInhabitants` reports one inhabitant too
+     * many per re-declaration, and `samplesFor`/`enumerateValues` draw the same
+     * value twice.
+     *
+     * Order is the child's declarations first, then each ancestor's in chain
+     * order, so a `.find` still answers with the most specific declaration.
+     */
     allVariants(): Variant[] {
         const result = [...this.variants]
-        if (this.parent) result.push(...this.parent.allVariants())
+        if (this.parent) {
+            const own = new Set(result.map((v) => v.name))
+            for (const inherited of this.parent.allVariants()) {
+                if (!own.has(inherited.name)) result.push(inherited)
+            }
+        }
         return result
     }
 
@@ -752,7 +772,7 @@ export class DataTypeBuilder {
      * has ordered the group so the parent is built first (the parent's pattern
      * cache must already be primed — see `DataType`'s constructor).
      */
-    withParent(parent: DataTypeBuilder | CodataBuilder): DataTypeBuilder {
+    withParent(parent: DataTypeBuilder): DataTypeBuilder {
         return new DataTypeBuilder(
             this.name,
             this.parent,
@@ -926,10 +946,20 @@ export class CodataType extends Type {
         return cases.codata?.(this) ?? this
     }
 
-    /** All observers from this type and its parent chain. */
+    /**
+     * All observers from this type and its parent chain — a **set**, own slot
+     * first, mirroring `allVariants`. A re-declared observer replaces the
+     * inherited entry at that name rather than appearing twice, so a consumer
+     * treating the result as a product does not count the slot twice.
+     */
     allObservers(): Observer[] {
         const result = [...this.observers]
-        if (this.parent) result.push(...this.parent.allObservers())
+        if (this.parent) {
+            const own = new Set(result.map((o) => o.name))
+            for (const inherited of this.parent.allObservers()) {
+                if (!own.has(inherited.name)) result.push(inherited)
+            }
+        }
         return result
     }
 

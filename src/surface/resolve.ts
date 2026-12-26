@@ -685,11 +685,20 @@ function validateNarrowing(
 /**
  * Whether a re-specified field type narrows its inherited type.
  *
- * Deliberately permissive in one direction only: an unknown relation is treated
- * as *not* a widening (the type-level check decides), so a narrowing the lattice
- * would accept is never rejected at resolution. What is rejected is the pair
- * resolution can decide with certainty — a primitive-shaped mismatch, where
- * neither name is the other and neither is a declared descendant.
+ * The rule is §4.1's: each restated field type must be a subtype of the parent's.
+ * Resolution runs before any type is built, so it can decide two cases with
+ * certainty and must not overreach on the rest:
+ *
+ * - **Decided here.** A declared name pair is related exactly when one is the
+ *   other or a declared ancestor; a mismatch is `invalid-narrowing`. `Any` and
+ *   `Nothing` are decided too, because they are the lattice's bounds rather than
+ *   declarations: `Any` is the *widest* type, so no field narrows to it, and
+ *   `Nothing` narrows every field (S-Bot) — including this one.
+ * - **Deferred.** `Family` and `Self` are structural and resolve per carrier, so
+ *   a pair involving either cannot be judged from names alone; a `Family` on both
+ *   sides is the `IntList <: List` shape and must stay legal. An undeclared name
+ *   never reaches here (`unknown-type` fires first), so "not a declared type"
+ *   means one of the structural names and is admitted.
  */
 function isNarrowingType(
     child: AtomType,
@@ -697,8 +706,16 @@ function isNarrowingType(
     types: ReadonlyMap<string, ResolvedData>,
 ): boolean {
     if (child.name === parent.name) return true
-    // `Family`/`Self` are structural, not declared, so the name walk below
-    // cannot relate them; treat any pair involving them as undecidable here.
+    // `Any` is the top: no field type is a subtype of it but itself, so a
+    // restatement to `Any` widens — the child would then hold a value the
+    // parent's field forbids, and `isSubtype(child, parent)` would be false
+    // while the value remained constructible.
+    if (child.name === "Any") return false
+    // `Nothing` is the bottom: it is a subtype of every field type (S-Bot).
+    if (child.name === "Nothing") return true
+    // `Family`/`Self` resolve per carrier and cannot be related by name. A
+    // `Nothing` child is already handled above; anything else here is undecidable
+    // from the declaration table, so admit it and let the type-level check decide.
     if (isStructuralTypeName(child.name) || isStructuralTypeName(parent.name)) return true
     if (!types.has(parent.name)) return true
     return isAncestorOf(parent.name, child.name, types)
