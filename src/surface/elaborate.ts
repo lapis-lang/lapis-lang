@@ -34,7 +34,7 @@ import {
     type Type,
 } from "../core/index.ts"
 
-import { TypeRegistry } from "../core/grammar.ts"
+import { LC_RESERVED_WORDS, TypeRegistry } from "../core/grammar.ts"
 
 import type {
     AtomType,
@@ -1418,8 +1418,8 @@ function armBinderNames(arm: CaseArm, variant: Variant): string[] {
             (b.label === undefined && b.name.text === "_" &&
                 written.indexOf(b) === position)
         )
-        if (binder !== undefined && binder.name.text !== "_") return binder.name.text
-        const name = freeBinderName(taken, [field.name])
+        if (binder !== undefined && binder.name.text !== "_") return coreLegalName(binder.name.text)
+        const name = coreLegalName(freeBinderName(taken, [field.name]))
         taken.add(name)
         return name
     })
@@ -1526,12 +1526,32 @@ function renderCall(
 function coreSpelling(name: Name, ctx: RenderCtx, qualifier?: string): string {
     if (qualifier !== undefined) return `${qualifier} ${name.text}`
     if (name.space === "machine") {
+        // The fold's extra argument, renamed because the **core** reserves `in`
+        // (`LC_RESERVED_WORDS`, its `let … in` delimiter).
         if (name.text === "in") return ctx.inBinding
         return name.text
     }
     if (name.text === "Family" || name.text === "Self") return ctx.decl.name
     if (ctx.alias !== undefined && name.text === ctx.alias.name) return ctx.alias.as
-    return name.text
+    return coreLegalName(name.text)
+}
+
+/**
+ * A user name made legal in the core, by appending `_` while the core reserves
+ * the spelling.
+ *
+ * `in` became an ordinary surface identifier when `@` took over the machine's
+ * namespace, so a field, an operation or an arm binder may be called `in` — and
+ * emitting it verbatim produces text the core cannot parse (`LC_RESERVED_WORDS`
+ * holds `in`, its `let … in` delimiter), which surfaced as one whole-definition
+ * `not-well-formed` with no span. Every site that emits a user-chosen name calls
+ * this, so the escape cannot exist at one site and not another; that is the same
+ * reason `coreSpelling` exists at all.
+ */
+function coreLegalName(text: string): string {
+    let legal = text
+    while (LC_RESERVED_WORDS.includes(legal)) legal = `${legal}_`
+    return legal
 }
 
 /** Render a primary as core concrete syntax. */

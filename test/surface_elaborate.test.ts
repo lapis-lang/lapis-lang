@@ -252,6 +252,27 @@ Deno.test("resolve: a machine name is a namespace, so a field may also be called
     )
 })
 
+Deno.test("elaborate: a field named `in` is emitted under a core-legal spelling", () => {
+    // The surface frees the word, the **core** still reserves it (`LC_RESERVED_WORDS`
+    // holds `in` for its `let … in` delimiter). So a field, an operation or a
+    // binder called `in` has to be renamed on the way out, and the rename has to
+    // reach the handler's *binding list* as well as its body: renaming only the
+    // body emitted `Cons(in tail) -> in_`, a handler that binds one name and reads
+    // another, which failed as one whole-definition `not-well-formed` with no
+    // span. Both come from `coreLegalName` so they cannot disagree.
+    const { operations } = pipeline(`data L
+    Nil
+    Cons in: Any tail: Family
+    fold f <out: Any>
+        Nil -> Nil
+        Cons :in :tail -> in
+`)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:L. fold [L] e { Nil() -> #L Nil(), Cons(in_ tail) -> in_ }",
+    )
+})
+
 Deno.test("resolve: a variant field may be named `in`", () => {
     // It could not while `in` was a keyword, which is the defect #211 fixes:
     // reserving a name the machinery reads also took it from every field, arm
