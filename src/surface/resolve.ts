@@ -179,24 +179,6 @@ export interface ResolutionResult {
 export const RESERVED_DECLARATION_NAMES: readonly string[] = ["Family", "Self"] as const
 
 /**
- * The names the machinery supplies to a body, which an author may read but
- * never introduce.
- *
- * `in` is the fold's extra argument, `self` the codata value an `unfold`
- * generator constructs, and `old`/`prev`/`aux` the paramorphism, histomorphism
- * and zygomorphism references (`elaboration.md` §4). Each is bound by the
- * surrounding form rather than by the author, so a binding that took one would
- * shadow it for every read beneath.
- */
-export const MACHINERY_BINDING_NAMES: readonly string[] = [
-    "in",
-    "self",
-    "old",
-    "prev",
-    "aux",
-] as const
-
-/**
  * The type names that resolve without a declaration (§3.8).
  *
  * `Any` and `Nothing` are the lattice bounds; `Family` and `Self` are the
@@ -1323,19 +1305,15 @@ function validateArmBindings(
         return
     }
 
-    // **Every binding must land on a field.** An arm head binds each field once,
-    // so the slots its bindings fill have to be exactly the variant's — which is
-    // what the arity check above already guarantees for a head that binds only
-    // labelled or shorthand binders.
+    // **Every binding must land on a declared field.** The emitter matches a
+    // binding's label to the variant's field names, so a label the variant does
+    // not declare leaves a field uncovered and the body reading a name no
+    // handler binds — which surfaces as one whole-definition `not-well-formed`
+    // with no span unless it is reported here (§12.115).
     //
-    // A binding reaches its slot two ways, and only one of them carries a claim
-    // to verify. `label: name` names a field outright, so a label the variant
-    // does not declare is a typo and is reported. `:name` is the shorthand — the
-    // name IS the field's, and a head may therefore rename by writing
-    // `label: name` instead — so it fills slots by position, and an explicit
-    // `label:` in the same head occupies the labelled one. A head is therefore
-    // ambiguous only where a shorthand follows a labelled binding without saying
-    // which slot it takes, and that is what `unknown-field` below catches.
+    // The shorthand makes the same claim as `label: name`, not a weaker one:
+    // `:x` says field `x` exists. Renaming is `label: name` and nothing else,
+    // which is why there is no positional fallback to appeal to.
     // Every field must be covered exactly once, and **the label is what covers
     // it** — the emitter matches `label` to the field's name, so a shorthand
     // whose name is not a field name covers nothing and the body then reads a

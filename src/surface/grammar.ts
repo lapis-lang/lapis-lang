@@ -1102,6 +1102,14 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             keyword("Self").map(() => ({ kind: "ref", name: machineName("Self") }) as Primary),
             marked("in"),
             marked("self"),
+            // The remaining clause slots. A clause body is applied to the
+            // machinery's arguments, so every slot the head may declare has to
+            // be readable in the body that names it — `ensures
+            // @self @old @result -> @result` is the canonical use
+            // (`surface-grammar.md` §4.5).
+            marked("result"),
+            marked("err"),
+            marked("retry"),
             // A clause derives no read, and that is the one place the two forms
             // meet. A clause has no sub-node, no prior result and no companion,
             // so a read there names nothing (`surface-grammar.md` §4.1); what a

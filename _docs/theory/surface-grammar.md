@@ -1086,19 +1086,23 @@ in the body is a **send to the snapshot** — the same shape as `@result size` �
 `elaboration.md` §5.2's application to `(old, result, val)` requires. A slot the head does not
 declare is `unknown-operation`: `demands @self -> @old` has no snapshot to read.
 
-**A body's `old` is the slot, and a clause derives no prefixed read at all.** The distinction is
-shape, not position: a clause head binds `old`, so a bare `old` is a value and `old p` **sends `p`
-to it** — the same shape as `result p` — because a bare reference followed by a name is a unary send
-(§2.9). A clause body therefore has no `old f`, `prev f` or `aux d` derivation: a clause runs once
-per call rather than once per subterm, so there is no raw sub-node, no prior results and no
-companion for it to name. Those reads belong to an arm, which is where a scheme has a subject.
+**A clause body reads its slots and derives no prefixed read.** Every slot the head declares is
+readable by the same `@name` it was declared with — `ensures @self @old @result -> @result` is the
+canonical use — and a slot the head omitted is `unknown-operation`: `demands @self -> @old` has no
+snapshot to read.
+
+The three prefixed reads are the other half, and a clause has none. A read is a _value_ production
+here, so `@old p` in a clause body would be the paramorphism read by its spelling; a clause runs
+once per call rather than once per subterm, so it has no raw sub-node, no prior results and no
+companion for one to name. The grammar therefore admits the bare `@old` slot in a clause and the
+prefixed read in an arm, and each has exactly one derivation.
 
 **A wrong head is reported, not reinterpreted.** The count is exact, because a head that is one
 short leaves a slot unnamed and one that is over names an argument nothing passes. The **set** is
-what a head is checked against, not the order: a slot's name is the machinery's, so `old` identifies
-the pre-call snapshot wherever it is written. `ensures self result old` is therefore the same clause
-as `ensures self old result`, not a swap that reads the wrong argument — name to argument is a total
-function and never consults position.
+what a head is checked against, not the order: a slot's name is the machinery's, so `@old`
+identifies the pre-call snapshot wherever it is written. `ensures @self @result @old` is therefore
+the same clause as `ensures @self @old @result`, not a swap that reads the wrong argument — name to
+argument is a total function and never consults position.
 
 **What a clause head may declare is closed by kind; an arm head declares what its scheme provides.**
 `ensures @self @old @result` is legal and `@extra` is `unknown-operation`; an arm head declares

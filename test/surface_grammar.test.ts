@@ -1041,6 +1041,33 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
  * it asserts only the one fact it can decide, over every ```` ```lapis ````
  * fence and `.lapis` fixture under `_docs/` and `examples/`.
  */
+Deno.test("expr: every clause slot is readable in the body that declares it", () => {
+    // A clause body is applied to the machinery's arguments (`surface-grammar.md`
+    // §4.5), so each slot the head may declare must have a production in the
+    // body. `@result` did not: the canonical `ensures @self @old @result ->
+    // @result` parsed its head and then failed on its body, and no fixture caught
+    // it because every one wrote a predicate over another slot.
+    for (
+        const [kind, slots] of [
+            ["demands", ["@self"]],
+            ["ensures", ["@self", "@old", "@result"]],
+            ["rescue", ["@self", "@err", "@retry"]],
+        ] as const
+    ) {
+        for (const slot of slots) {
+            const source = `data Nat
+    Zero
+    fold f <out: Nat>
+        ${kind} ${slots.join(" ")} -> ${slot}
+
+        Zero -> Zero
+`
+            const { forest } = new SurfaceParse().parseToTree(source)
+            assertEquals(forest.size, 1, `${slot} must be readable in a ${kind} body`)
+        }
+    }
+})
+
 Deno.test("corpus: no doc teaches an unmarked machinery read or clause slot", () => {
     // `old f` / `prev f` / `aux d` are the reads and `@old f` is the only spelling
     // now; a clause head's slots are `@self`/`@old`/`@result`. Both are cheap to
@@ -1060,7 +1087,6 @@ Deno.test("corpus: no doc teaches an unmarked machinery read or clause slot", ()
         }
         for (const name of names) {
             if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
-            if (name === "issue211-plan.md") continue
             const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
             if (!bareRead.test(text) && !colonSlot.test(text)) continue
             offenders.push(`${root}/${name}`.replace("../", ""))
