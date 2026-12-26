@@ -574,11 +574,29 @@ flowchart TD
   every child value is a parent value (wherever the parent is expected, the child may appear), but a
   parent value is _not_ a child value. Declaring a variant name that exists in the parent (or any
   ancestor) is an error unless the declaration is a valid field narrowing (below).
-- **Fold inheritance.** An operation declared on the parent works on the child: the inherited
-  variants dispatch to the parent's handlers via the delegation chain. The child re-declares the
-  operation with arms only for its new variants (override-mode extension — polymorphic recursion;
-  recursive positions dispatch through the extended operation). The child may also override an
-  inherited arm outright.
+- **Fold inheritance.** An operation declared on the parent works on the child. The child
+  re-declares the operation with arms only for its new variants (override-mode extension —
+  polymorphic recursion; recursive positions dispatch through the extended operation). The child may
+  also override an inherited arm outright — one variant, one handler, and the child's wins.
+
+  The dispatch is resolved **at elaboration**, not at run time (`elaboration.md` §9.1): the emitted
+  handler list is total over the combined variant set, so the core keeps its static, variant-keyed
+  `fold` and exhaustiveness remains a typing premise. An inherited arm is re-rendered against the
+  child, so `Family` and `Self` in it mean the child — a recursive field arrives as the child, not
+  as the parent.
+
+  A child fold inherits only from an ancestor that declares a fold **of the same name**, and the two
+  must agree on the `in:` parameter's presence and on a declared `out:` — an inherited arm is typed
+  against the parent's signature, so a child that changes either must declare every arm itself. A
+  variant introduced by an ancestor that declares no such fold therefore has no handler anywhere and
+  is reported as an uncovered variant.
+
+- **The wildcard arm.** An arm whose head is `_` covers every variant the fold's named arms do not,
+  sharing one body. It is a **fallback**, so a variant any named arm covers keeps that arm —
+  including one inherited from an ancestor. It binds nothing: it matches variants whose field lists
+  differ, so it has no fields to destructure, and a head naming one is an error. The expansion is
+  part of elaboration rather than a run-time test, so exhaustiveness stays a static premise
+  (`elaboration.md` §9.1's choice, applied here).
 - **Field narrowing (covariant re-specification).** A child may re-declare an inherited variant,
   specifying a (possibly partial) field record:
   - Each re-specified field's type must be a subtype of the parent's field type (covariant);

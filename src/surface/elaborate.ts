@@ -99,6 +99,13 @@ export interface ElaborationError {
      * claim the emitted term does not make. It is reported rather than dropped
      * because a `demands:` clause reads as a check, and accepting one that
      * nothing runs makes the language's own precondition syntax a comment.
+     *
+     * Fold inheritance's two failures — an inherited fold whose signature
+     * disagrees with its parent's, and a combined arm set that misses a variant —
+     * are `not-well-formed` too. They are decided before any term is emitted, so
+     * nothing is installed, but the *reason* stays this one because the message
+     * already carries the distinction and widening the vocabulary is
+     * `overview.md`'s diagnostics work, not this pass's.
      */
     readonly reason: "not-well-formed" | "unevaluated-contract"
     /** The operation whose elaboration failed. */
@@ -172,8 +179,9 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
     // the program's. A fold whose definition references an earlier fold checks
     // against it; a self-reference or forward reference is still rejected by
     // `declare`'s acyclicity check, and surfaces here as `not-well-formed`.
+    const declsByName = new Map(dataDecls.map((d) => [d.name, d] as const))
     for (const decl of dataDecls) {
-        for (const operation of elaborateFolds(decl, types, registry)) {
+        for (const operation of elaborateFolds(decl, types, registry, declsByName)) {
             const verdict = operation.error ?? installOperation(operation, registry, opRegistry)
             if (verdict !== undefined) {
                 errors.push({
@@ -389,13 +397,14 @@ function elaborateFolds(
     decl: DataDecl,
     types: readonly DataType[],
     registry: TypeRegistry,
+    decls: ReadonlyMap<string, DataDecl>,
 ): ElaboratedOperation[] {
     const self = types.find((t) => t.name === decl.name)
     if (self === undefined) return []
     const published = publishedHandles(types)
     return decl.items.flatMap((item) => {
         if (item.kind === "foldDecl") {
-            return [elaborateFold(item, decl, self, published, registry)]
+            return [elaborateFold(item, decl, self, published, registry, decls)]
         }
         if (item.kind === "mapDecl") {
             const operation = elaborateMap(item, decl, self, published)
@@ -424,6 +433,129 @@ function publishedHandles(types: readonly DataType[]): ReadonlyMap<string, Type>
 }
 
 /**
+ * The diagnostic for a fold whose combined arms miss a variant.
+ *
+ * The case this exists for is an ancestor that *adds a variant* without
+ * declaring the fold: the fold's nearest declaration above it is a grandparent,
+ * whose arms cannot mention a variant it never had, so nothing supplies that
+ * handler. Saying which variant and which declaration is what turns the core's
+ * whole-definition `not-well-formed` into an actionable message.
+ */
+function uncoveredVariantsMessage(
+    fold: FoldDecl,
+    carrier: string,
+    uncovered: readonly string[],
+): string {
+    const list = uncovered.map((name) => `"${name}"`).join(", ")
+    return `\`fold ${fold.name}\` on "${carrier}" has no arm for ${list} — a fold is a ` +
+        `dispatch table over every variant its type has (lc.md §5.2), and an arm can ` +
+        `arrive only by being written here or inherited from an ancestor that declares ` +
+        `this fold; a variant introduced by an ancestor in between has neither`
+}
+
+/**
+ * The arms a fold inherits from its ancestors' same-named folds.
+ *
+ * `surface-syntax.md` §4.1: "An operation declared on the parent works on the
+ * child: the inherited variants dispatch to the parent's handlers. The child
+ * re-declares the operation with arms only for its new variants … The child may
+ * also override an inherited arm outright." This computes which of the parent's
+ * arms survive the child's declarations.
+ *
+ * **The nearest declaration wins per variant.** Walking from the immediate
+ * ancestor outward, the first fold with this name that declares a variant's arm
+ * supplies it; a nearer declaration shadows a farther one, and the child's own
+ * arms shadow both. That is override semantics with no `super`: one variant, one
+ * handler.
+ *
+ * **The parent fold must agree on the signature.** Its arms were typed against
+ * the parent's `in:`/`out:`; splicing them under a child that changed either
+ * would emit handlers the child's signature rejects, and the whole-definition
+ * `not-well-formed` the core returns names neither the arm nor the mismatch. The
+ * declared `out:` is compared by emitted name, and the `in:` presence is
+ * compared as a boolean — both are what the arm bodies' typing actually depends
+ * on. An omitted `out:` on either side is not compared: it is inferred per fold,
+ * and the child's inference reads its own combined arm set.
+ */
+function resolveInheritedArms(
+    fold: FoldDecl,
+    decl: DataDecl,
+    decls: ReadonlyMap<string, DataDecl>,
+): { readonly kind: "ok"; readonly arms: readonly CaseArm[] } | {
+    readonly kind: "mismatch"
+    readonly message: string
+} {
+    const own = new Set(fold.arms.map((arm) => arm.head.variant))
+    const inherited: CaseArm[] = []
+    const seen = new Set<string>([decl.name])
+    let ancestor = decl.parent
+    while (ancestor !== undefined && !seen.has(ancestor)) {
+        seen.add(ancestor)
+        const ancestorDecl = decls.get(ancestor)
+        if (ancestorDecl === undefined) break
+        const parentFold = ancestorDecl.items.find(
+            (item): item is FoldDecl => item.kind === "foldDecl" && item.name === fold.name,
+        )
+        if (parentFold !== undefined) {
+            const mismatch = inheritedSignatureMismatch(fold, parentFold, decl.name, ancestor)
+            if (mismatch !== undefined) return { kind: "mismatch", message: mismatch }
+            for (const arm of parentFold.arms) {
+                const variant = arm.head.variant
+                // A `_` arm is the wildcard, which resolution already rejects;
+                // an arm for a variant this fold or a nearer ancestor already
+                // covers is shadowed rather than appended (one handler per
+                // variant — `E-Fold` selects exactly one, `lc.md` §3.1).
+                if (variant === undefined || own.has(variant)) continue
+                own.add(variant)
+                inherited.push(arm)
+            }
+        }
+        ancestor = ancestorDecl.parent
+    }
+    return { kind: "ok", arms: inherited }
+}
+
+/**
+ * Why a child fold cannot inherit a parent fold's arms, or `undefined` when it
+ * can. Both declarations' names and the ancestor are used only to point the
+ * diagnostic at the two folds.
+ */
+function inheritedSignatureMismatch(
+    fold: FoldDecl,
+    parentFold: FoldDecl,
+    childName: string,
+    ancestorName: string,
+): string | undefined {
+    const childIn = foldDeclaresIn(fold)
+    const parentIn = foldDeclaresIn(parentFold)
+    if (childIn !== parentIn) {
+        return `\`fold ${fold.name}\` on "${childName}" inherits the arms of the same-named fold on ` +
+            `"${ancestorName}", but the two disagree about \`in:\` — an inherited arm is typed ` +
+            `against its parent's signature, so both must declare the parameter or neither may`
+    }
+    const childOut = declaredSpecTypeName(fold)
+    const parentOut = declaredSpecTypeName(parentFold)
+    if (childOut !== undefined && parentOut !== undefined && childOut !== parentOut) {
+        return `\`fold ${fold.name}\` on "${childName}" inherits the arms of the same-named fold on ` +
+            `"${ancestorName}", but declares \`out: ${childOut}\` where the parent declares ` +
+            `\`out: ${parentOut}\` — an inherited arm produces the parent's result type, so a ` +
+            `child that changes \`out:\` must declare every arm itself`
+    }
+    return undefined
+}
+
+/** Whether a fold declares an `in:` parameter — the same test `elaborateFold` uses. */
+function foldDeclaresIn(fold: FoldDecl): boolean {
+    return fold.spec?.entries.some((e) => e.key === "in" && e.kind === "type") ?? false
+}
+
+/** The `out:` type name a fold declares, or `undefined` when it is inferred. */
+function declaredSpecTypeName(fold: FoldDecl): string | undefined {
+    const entry = fold.spec?.entries.find((e) => e.key === "out" && e.kind === "type")
+    return entry?.kind === "type" ? entry.type.name : undefined
+}
+
+/**
  * `fold size <in: S, out: T>` → an operation over the declaring type.
  *
  * The definition is a curried lambda chain whose body is the core fold. The
@@ -447,6 +579,7 @@ function elaborateFold(
     self: DataType,
     published: ReadonlyMap<string, Type>,
     registry: TypeRegistry,
+    decls: ReadonlyMap<string, DataDecl>,
 ): ElaboratedOperation {
     const hasParameter = fold.spec?.entries.some((e) => e.key === "in" && e.kind === "type") ??
         false
@@ -479,7 +612,62 @@ function elaborateFold(
         inBinding: emittedInBinding(fold, self),
         unresolvedConstructions: new Set(),
     }
-    const handlers = fold.arms.map((arm) => renderArm(arm, ctx))
+    // Fold inheritance (elaboration.md §7.1, §9.1 option (b)): a child that
+    // re-declares an ancestor's fold supplies arms for the variants it declares
+    // and inherits handlers for the rest. The inherited handlers are emitted
+    // HERE, against this declaration, because the core's dispatch is static and
+    // keyed by variant name (lc.md §3.1) — the handler list must therefore be
+    // total over the combined variant set, exactly as if the author had written
+    // every arm. Rendering them with this arm's `ctx` is what rebinds `Family`
+    // and `Self` from the ancestor's carrier to this one.
+    const dispatch = resolveInheritedArms(fold, decl, decls)
+    if (dispatch.kind === "mismatch") {
+        return {
+            name: fold.name,
+            paramTypes,
+            definition: "",
+            resultType: declaredSpecType(fold, "out", decl.name, published) ?? Any,
+            source: fold,
+            error: dispatch.message,
+        }
+    }
+    // A wildcard arm covers every variant the named arms do not
+    // (`surface-syntax.md` §4.1). It is expanded HERE rather than rejected,
+    // because the expansion needs the fold's variant set and the core has no
+    // open-wildcard handler: one body becomes one handler per uncovered variant.
+    // Inherited arms count as *named* for this purpose — a wildcard is a
+    // fallback, so a handler the parent already supplies is not shadowed.
+    const wildcard = fold.arms.find((arm) => arm.head.variant === undefined)
+    const named = [...fold.arms.filter((a) => a.head.variant !== undefined), ...dispatch.arms]
+    const namedVariants = named.map((arm) => arm.head.variant)
+    const expanded: CaseArm[] = wildcard === undefined ? [] : self.allVariants()
+        .map((variant) => variant.name)
+        .filter((name) => !namedVariants.includes(name))
+        .map((name) => ({ head: { variant: name, bindings: [] }, body: wildcard.body }))
+    const arms = [...named, ...expanded]
+    const handlers = arms.map((arm) => renderArm(arm, ctx))
+    // Read the covered set off the ARM HEADS, not the rendered text: a variant
+    // name is not a prefix of a handler string in any reliable sense.
+    const covered = arms.map((arm) => arm.head.variant)
+    // Exhaustiveness over the combined variant set, reported here rather than
+    // left to the core. `T-Fold` requires a handler per variant (`lc.md` §5.2),
+    // and an inherited arm can only come from an ancestor that declared this
+    // fold — so a variant introduced by an ancestor between two folds has no
+    // handler anywhere, and the core's verdict names neither the variant nor the
+    // declaration that omitted it. A wildcard arm can only leave this empty.
+    const uncovered = self.allVariants()
+        .map((variant) => variant.name)
+        .filter((name) => !covered.includes(name))
+    if (uncovered.length > 0) {
+        return {
+            name: fold.name,
+            paramTypes,
+            definition: "",
+            resultType: declaredSpecType(fold, "out", decl.name, published) ?? Any,
+            source: fold,
+            error: uncoveredVariantsMessage(fold, decl.name, uncovered),
+        }
+    }
     const parameters = hasParameter ? [ctx.inBinding] : []
     const definition = lambdaChain(decl.name, parameters, paramTypes.slice(1)) +
         `fold [${decl.name}] e { ${handlers.join(", ")} }`
@@ -1175,15 +1363,15 @@ interface RenderCtx {
  * the name here would rebind it inside the handler, and `E-Fold`'s walk over
  * `variant.fields` (`lc.md` §3.1) would never supply a value for it.
  *
- * A wildcard arm is rejected rather than expanded: `_` means exhaustiveness over an
- * *open* variant set, and expanding it against the current set would be wrong the
- * moment a subtype adds a variant. The resolver reports it, so this function is
- * only reached on the resolved path.
+ * `renderArm` is only ever handed a **named** arm. A wildcard `_` is expanded
+ * before this point (`elaborateFold`), into one named arm per variant the fold
+ * does not otherwise cover — because the core's `fold` has no open-wildcard
+ * handler, and the expansion is only sound with the fold's variant set in hand.
+ * Expanding it here, per arm, would give every enclosing fold the same meaning
+ * regardless of which variants it actually has.
  */
 function renderArm(arm: CaseArm, ctx: RenderCtx): string {
     const body = renderExpr(arm.body, ctx)
-    // The resolver guarantees a named variant; `_` is rejected there because the
-    // core's fold form cannot express an open wildcard.
     const variant = declaringVariant(arm, ctx)
     const binders = armBinderNames(arm, variant)
     return `${arm.head.variant}(${binders.join(" ")}) -> ${body}`

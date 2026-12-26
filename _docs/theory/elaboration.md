@@ -1400,9 +1400,12 @@ data ExtendedColor <: Color
    is asymmetric — every child value is a parent value, but a parent value is not a child value
    (μ-width subtyping adds constructors; it never widens).
 3. Fold inheritance: `toHex` on `ExtendedColor` = parent's `toHex` handlers for
-   `Red`/`Green`/`Blue` + child's handlers for `Yellow`/`Orange`/`Purple`. This is **polymorphic
-   recursion**: the fold dispatches to the appropriate handler based on the variant tag, and
-   inherited handlers are resolved via the comb-inheritance delegation chain.
+   `Red`/`Green`/`Blue` + child's handlers for `Yellow`/`Orange`/`Purple`. Resolution happens at
+   **elaboration**, not at run time: the emitted handler list is total over the combined variant
+   set, with each inherited handler re-rendered against the child so `Family` and `Self` mean the
+   child (§9.1, decided). The child's arm for a variant it re-declares replaces the parent's
+   outright — one variant, one handler. An inherited fold must agree with the parent's `in:`
+   presence and declared `out:`, because an inherited arm is typed against the parent's signature.
 4. `instanceof`: `ExtendedColor.Yellow instanceof Color` is true (the delegation chain connects
    them).
 
@@ -1455,13 +1458,14 @@ data IntList <: List
 
 ## 9. Open Questions
 
-1. **Fold dispatch in the core.** The surface uses dynamic dispatch (comb inheritance: the fold
-   handler is resolved via the delegation chain at runtime). The core calculus as written uses
-   static dispatch (handlers keyed on variant name). The elaboration must reconcile: either (a) the
-   core models fold as a method dispatch (adding an OO flavor to the core), or (b) the elaboration
-   resolves inherited handlers at compile time, producing a static match with all handlers inlined.
-   Option (b) is simpler for the soundness proof but may produce large code; option (a) is more
-   faithful to the runtime but complicates the core. _Decision needed._
+1. **Fold dispatch in the core — decided.** Option (b): the elaboration resolves inherited handlers
+   at compile time and emits a static handler list, so the core keeps variant-keyed dispatch
+   (`lc.md` §3.1) and exhaustiveness stays a typing premise. A child fold emits a handler for every
+   variant in its lineage: its own arms for the variants it declares, and the parent's arm
+   re-emitted with the child's carrier for each inherited variant it does not override. See
+   `design-decisions.md` §"Fold inheritance is resolved at elaboration, not in the core". The "may
+   produce large code" objection in the original version of this note does not bind: growth is one
+   handler per inherited variant, linear in a chain that a single-parent `<:` already bounds.
 
 2. **`old` in paramorphism — snapshot or reference?** The paramorphism's `old
    field` gives the
