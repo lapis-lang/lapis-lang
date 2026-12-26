@@ -1867,12 +1867,14 @@ Deno.test("resolve: distinct binding sites stay silent", () => {
 })
 
 Deno.test("resolve: a wildcard arm is not a duplicate arm", () => {
-    // `_` names no variant, so it cannot collide — and it is already rejected on
-    // its own terms (`wildcard-arm`). Reporting both would give one mistake two
-    // messages.
+    // `_` names no variant, so it cannot collide with a named arm, and two
+    // wildcards are not "two arms for one variant" either — the second is dead
+    // but no dispatch entry is duplicated. Resolution therefore reports neither;
+    // the first wildcard covers everything the named arms do not, so the second
+    // has nothing left to cover.
     assertEquals(
         reasonsOf("data A\n    X\n    fold f <out: Any>\n        _ -> X\n        _ -> X\n"),
-        ["wildcard-arm", "wildcard-arm"],
+        [],
     )
 })
 
@@ -2222,7 +2224,10 @@ Deno.test("resolve: an arm head's duplicate names a name and its site", () => {
     assert(error.message.includes(`"X"`), error.message)
 })
 
-Deno.test("resolve: a wildcard arm is reported until comb inheritance lands", () => {
+Deno.test("resolve: a wildcard arm is accepted now that comb inheritance lands", () => {
+    // Comb inheritance is what gives `_` a semantics: it is exhaustiveness over
+    // an open variant set, and elaboration expands it against the fold's own
+    // variants. It is no longer a rejection.
     assertEquals(
         reasonsOf(`data A
     X
@@ -2230,7 +2235,7 @@ Deno.test("resolve: a wildcard arm is reported until comb inheritance lands", ()
         X -> X
         _ -> X
 `),
-        ["wildcard-arm"],
+        [],
     )
 })
 
@@ -4736,5 +4741,82 @@ data C <: P
     Box v: Nothing
 `),
         [],
+    )
+})
+
+// ── The wildcard arm (`surface-syntax.md` §4.1, overview §12.46) ───────────────
+
+Deno.test("elaborate: a wildcard arm expands to every uncovered variant", () => {
+    // `_` is exhaustiveness over an open variant set. The core has no
+    // open-wildcard handler, so elaboration expands it — one named handler per
+    // variant the fold does not otherwise cover, all sharing the one body.
+    const { operations, registry, opRegistry } = pipeline(`data Base
+    A
+    B
+    fold show <out: Any>
+        A -> A
+        _ -> B
+`)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:Base. fold [Base] e { A() -> #Base A(), B() -> #Base B() }",
+    )
+    const run = (term: string) =>
+        [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ][0]
+    // The named arm wins where it applies; the wildcard covers the rest.
+    assertEquals((run("#show(#Base A())") as VariantVal).variantName, "A")
+    assertEquals((run("#show(#Base B())") as VariantVal).variantName, "B")
+})
+
+Deno.test("elaborate: a wildcard-only fold covers every variant", () => {
+    const { operations } = pipeline(`data Base
+    A
+    B
+    fold show <out: Any>
+        _ -> A
+`)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:Base. fold [Base] e { A() -> #Base A(), B() -> #Base A() }",
+    )
+})
+
+Deno.test("elaborate: a wildcard does not shadow an inherited handler", () => {
+    // A wildcard is a fallback, so a variant the parent already supplies a
+    // handler for must keep the parent's arm — otherwise adding `_` to a child
+    // would silently change what an inherited variant computes.
+    const { operations } = pipeline(`data Base
+    A
+    B
+    fold show <out: Any>
+        A -> A
+        B -> B
+data Derived <: Base
+    C
+    fold show <out: Any>
+        _ -> C
+`)
+    const derived = operations.find((op) => op.paramTypes[0]?.toString() === "Derived")!
+    assertEquals(
+        derived.definition,
+        "\\e:Derived. fold [Derived] e { A() -> #Derived A(), B() -> #Derived B(), " +
+            "C() -> #Derived C() }",
+    )
+})
+
+Deno.test("resolve: a wildcard arm binds nothing", () => {
+    // A wildcard matches variants with different field lists, so it has no fields
+    // to destructure; naming one would promise a value nothing supplies.
+    assertEquals(
+        reasonsOf(`data A
+    X
+    Y
+    fold f <out: Any>
+        _ :v -> v
+`),
+        ["arity-mismatch"],
     )
 })

@@ -590,6 +590,13 @@ flowchart TD
   against the parent's signature, so a child that changes either must declare every arm itself. A
   variant introduced by an ancestor that declares no such fold therefore has no handler anywhere and
   is reported as an uncovered variant.
+
+- **The wildcard arm.** An arm whose head is `_` covers every variant the fold's named arms do not,
+  sharing one body. It is a **fallback**, so a variant any named arm covers keeps that arm —
+  including one inherited from an ancestor. It binds nothing: it matches variants whose field lists
+  differ, so it has no fields to destructure, and a head naming one is an error. The expansion is
+  part of elaboration rather than a run-time test, so exhaustiveness stays a static premise
+  (`elaboration.md` §9.1's choice, applied here).
 - **Field narrowing (covariant re-specification).** A child may re-declare an inherited variant,
   specifying a (possibly partial) field record:
   - Each re-specified field's type must be a subtype of the parent's field type (covariant);

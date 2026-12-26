@@ -1220,16 +1220,29 @@ function validateArm(
     }
 
     if (arm.head.variant === undefined) {
-        // `_` is exhaustiveness over an *open* variant set, which is comb
-        // inheritance's business. The core's fold form has no open-wildcard
-        // handler, and expanding `_` against the current variant set would be
-        // wrong the moment a subtype adds one.
-        errors.push({
-            reason: "wildcard-arm",
-            message: `the wildcard arm \`_\` in \`fold ${fold.name}\` has no core ` +
-                `counterpart yet — name each variant, or wait for comb inheritance ` +
-                `to give \`_\` a semantics`,
-        })
+        // `_` is the wildcard arm: one body covering every variant this fold has
+        // not named. It is the surface's spelling of exhaustiveness over an open
+        // variant set (`surface-syntax.md` §4.1), which is exactly what comb
+        // inheritance creates.
+        //
+        // The core has no open-wildcard handler, so the expansion is the
+        // **elaboration's**: it has the fold's variant set in hand and emits one
+        // handler per uncovered variant. That placement is what makes the
+        // semantics stable — a subtype added later gets its own `_` expansion
+        // from its own fold, rather than silently changing what this one means.
+        //
+        // One arm, one body, so the body is resolved once. The head binds
+        // nothing: a wildcard has no variant, so it has no fields to destructure
+        // (`surface-grammar.md` §4.2 — the arm's scope is the head it wrote).
+        if (arm.head.bindings.length > 0) {
+            errors.push({
+                reason: "arity-mismatch",
+                message: `the wildcard arm \`_\` in \`fold ${fold.name}\` binds ` +
+                    `${arm.head.bindings.length} name(s), but a wildcard matches variants with ` +
+                    `different field lists and so binds none — name the variant whose fields ` +
+                    `the body reads`,
+            })
+        }
         validateExpression(arm.body, table, errors, scope, context)
         return
     }

@@ -631,7 +631,20 @@ function elaborateFold(
             error: dispatch.message,
         }
     }
-    const arms = [...fold.arms, ...dispatch.arms]
+    // A wildcard arm covers every variant the named arms do not
+    // (`surface-syntax.md` §4.1). It is expanded HERE rather than rejected,
+    // because the expansion needs the fold's variant set and the core has no
+    // open-wildcard handler: one body becomes one handler per uncovered variant.
+    // Inherited arms count as *named* for this purpose — a wildcard is a
+    // fallback, so a handler the parent already supplies is not shadowed.
+    const wildcard = fold.arms.find((arm) => arm.head.variant === undefined)
+    const named = [...fold.arms.filter((a) => a.head.variant !== undefined), ...dispatch.arms]
+    const namedVariants = named.map((arm) => arm.head.variant)
+    const expanded: CaseArm[] = wildcard === undefined ? [] : self.allVariants()
+        .map((variant) => variant.name)
+        .filter((name) => !namedVariants.includes(name))
+        .map((name) => ({ head: { variant: name, bindings: [] }, body: wildcard.body }))
+    const arms = [...named, ...expanded]
     const handlers = arms.map((arm) => renderArm(arm, ctx))
     // Read the covered set off the ARM HEADS, not the rendered text: a variant
     // name is not a prefix of a handler string in any reliable sense.
@@ -641,7 +654,7 @@ function elaborateFold(
     // and an inherited arm can only come from an ancestor that declared this
     // fold — so a variant introduced by an ancestor between two folds has no
     // handler anywhere, and the core's verdict names neither the variant nor the
-    // declaration that omitted it.
+    // declaration that omitted it. A wildcard arm can only leave this empty.
     const uncovered = self.allVariants()
         .map((variant) => variant.name)
         .filter((name) => !covered.includes(name))
@@ -1350,15 +1363,15 @@ interface RenderCtx {
  * the name here would rebind it inside the handler, and `E-Fold`'s walk over
  * `variant.fields` (`lc.md` §3.1) would never supply a value for it.
  *
- * A wildcard arm is rejected rather than expanded: `_` means exhaustiveness over an
- * *open* variant set, and expanding it against the current set would be wrong the
- * moment a subtype adds a variant. The resolver reports it, so this function is
- * only reached on the resolved path.
+ * `renderArm` is only ever handed a **named** arm. A wildcard `_` is expanded
+ * before this point (`elaborateFold`), into one named arm per variant the fold
+ * does not otherwise cover — because the core's `fold` has no open-wildcard
+ * handler, and the expansion is only sound with the fold's variant set in hand.
+ * Expanding it here, per arm, would give every enclosing fold the same meaning
+ * regardless of which variants it actually has.
  */
 function renderArm(arm: CaseArm, ctx: RenderCtx): string {
     const body = renderExpr(arm.body, ctx)
-    // The resolver guarantees a named variant; `_` is rejected there because the
-    // core's fold form cannot express an open wildcard.
     const variant = declaringVariant(arm, ctx)
     const binders = armBinderNames(arm, variant)
     return `${arm.head.variant}(${binders.join(" ")}) -> ${body}`

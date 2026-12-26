@@ -1010,6 +1010,32 @@ handlers at **elaboration** time, inlining the delegated body into a static hand
   be exhaustive on its own — a same-named parent fold is what supplies handlers, not the ancestry
   itself. A fold on a type whose ancestor declares a fold of another name is unaffected.
 
+## A wildcard arm is expanded at elaboration
+
+`overview.md` §12.46 left the wildcard arm open: `resolve.ts` rejected `_` with "has no core
+counterpart yet — name each variant, or wait for comb inheritance". Comb inheritance is now the
+answer, and the semantics the prototype worked out are adopted as written.
+
+- **`_` is a fallback, and expansion belongs to elaboration.** It covers every variant the fold's
+  named arms do not, sharing one body. The core's `fold` has no open-wildcard handler, so the
+  elaboration emits one named handler per uncovered variant — the only place that has the fold's
+  variant set in hand. Expanding per arm instead would give every fold the same meaning whatever
+  variants it has.
+- **A variant covered by any named arm keeps that arm — including an inherited one.** A wildcard is
+  a fallback, so it never shadows a handler a parent supplies; otherwise adding `_` to a child would
+  silently change what an inherited variant computes. Precedence, per variant: the child's own arm,
+  then each ancestor's (nearest first), then `_`.
+- **`_` binds nothing.** It matches variants with different field lists, so it has no fields to
+  destructure; a head that names one is `arity-mismatch`, because the name would promise a value
+  nothing supplies.
+- **Coverage is static, not dynamic.** The prototype resolved `_` at use time (a missing variant
+  threw). Here the expansion is part of elaboration, so `T-Fold`'s exhaustiveness premise still
+  holds statically and a `_`-bearing fold can never be stuck at run time. This is the same reasoning
+  that chose elaboration-time fold inheritance (above).
+- **Two wildcards are not a duplicate arm.** Neither names a variant, so the duplicate-arm rule (a
+  dispatch table keyed by constructor) does not apply; the second simply covers nothing the first
+  does not.
+
 ## Elaboration has a verdict
 
 Elaboration is not a text emitter that leaves correctness to a later stage. `elaborateProgram`
