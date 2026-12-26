@@ -84,6 +84,7 @@ export interface ResolutionError {
         | "invalid-parent"
         | "invalid-narrowing"
         | "parent-cycle"
+        | "invalid-field-type"
     readonly message: string
 }
 
@@ -738,6 +739,7 @@ function validateBodyItem(
         case "variantDecl":
             for (const field of item.fields) {
                 const context = `field "${field.name}" of "${item.name}"`
+                requireOpenFieldType(field.type, decl.name, context, errors)
                 validateType(field.type, context, table, errors)
             }
             return
@@ -1406,6 +1408,65 @@ function validateType(
     errors: ResolutionError[],
 ): void {
     requireTypeName(type.name, context, table, errors)
+}
+
+/**
+ * Require that a **data** variant field's type is the *recursive* position
+ * rather than a closed reference to the type being declared.
+ *
+ * A `data` declaration is read bottom-up, and `Family` is the marker for that
+ * orientation (`prelude.md` §3, `lc.md` §5.2): a field over it holds `α` of the
+ * μ-term, so a fold's arm receives the **already-folded** result and the
+ * recursion is the fold's own induction. Two spellings name the carrier instead,
+ * and both close the recursion silently — **`Self`**, and **the declaration's own
+ * name** (`overview.md` §12.109, §12.110).
+ *
+ * The consequence is not cosmetic and not local: a fold over such a type cannot
+ * recurse at all, and the arm that tries reports an inferred `Any` rather than
+ * the induction — or, once a declared `out:` disagrees, a whole-definition
+ * `not-well-formed` naming neither the field nor the declaration. Rejecting the
+ * field is the only place the author can be told which spelling was meant.
+ *
+ * **This is the `data` half of the rule, and the codata half is its mirror.** In
+ * a `behavior`, an observer typed `Self` is the *corecursive* reference — the
+ * ν-bound position, `surface-syntax.md` §7 — so it is the recursive spelling
+ * there rather than the carrier, and must not be rejected. `validateBodyItem`'s
+ * caller is the `data` variant arm, which is what scopes this check: a `behavior`
+ * observer is a different declaration form with the opposite premise
+ * (`overview.md` §12.111 puts the missing production out of reach for now).
+ *
+ * A field naming a **different** data declaration stays legal, and is
+ * load-bearing: two types may each hold the other, and `Family` cannot spell that
+ * — it is each type's *own* μ-bound. Only the self-reference is closed by mistake.
+ */
+function requireOpenFieldType(
+    type: AtomType,
+    carrier: string,
+    context: string,
+    errors: ResolutionError[],
+): void {
+    const isSelf = type.name === "Self"
+    // Every other name — `Family`, `Any`, a *different* declaration, a field's own
+    // type — resolves normally. Only the carrier's two spellings close the
+    // recursion, and `Self` is one of them because in a `data` it *is* the carrier.
+    if (!isSelf && type.name !== carrier) return
+    // One message shape for both spellings: each names the offending type, so the
+    // only difference is the aside correcting `Self`'s codata meaning — the one
+    // place a reader is likely to have got the rule from.
+    const spelled = isSelf
+        ? "`Self`, which in a `data` declaration is the carrier — the type being declared — and " +
+            "not the recursive field"
+        : `\`${carrier}\`, the type being declared — the carrier rather than the recursive position`
+    errors.push({
+        reason: "invalid-field-type",
+        message: `${context} is typed ${spelled}, so it closes the recursion and no fold ` +
+            `over "${carrier}" can recurse; write \`Family\` for the recursive position` +
+            // `Self`'s carve-out rides on the `Self` branch only: it is the one
+            // spelling whose correct meaning lives somewhere else.
+            (isSelf
+                ? " (`Self` is the recursive spelling for a `behavior` observer, which this is not)"
+                : ""),
+    })
 }
 
 // ── Expressions ──────────────────────────────────────────────────────────────

@@ -1036,6 +1036,37 @@ answer, and the semantics the prototype worked out are adopted as written.
   dispatch table keyed by constructor) does not apply; the second simply covers nothing the first
   does not.
 
+## A data field's type is the recursive position, and the other two spellings are rejected
+
+`overview.md` §12.109 and §12.110 recorded the same defect twice, from opposite directions: a
+variant field typed `Self`, and one typed with the enclosing declaration's own name. Both resolve
+and elaborate today, both denote the **carrier**, and both leave a declaration that reads as
+recursive while its folds cannot recurse at all. Resolution now rejects both as `invalid-field-type`
+and names `Family`.
+
+- **The two spellings are one behaviour, so they are one rule.** `elaborateType` maps `Family` to
+  the symbolic `FamilyType` and maps `Self` and the carrier's name to the _same_ `handleFor(owner)`
+  handle. A check covering only `Self` would leave the identical trap in the other spelling, and the
+  two are indistinguishable once elaborated — which is why neither can be allowed to mean "the
+  recursive field" by accident.
+- **Rejection, not a warning or a rewrite.** Elaborating `Self` to `Family` would be friendlier and
+  is what a newcomer probably meant, but it would hide the mistaken model rather than correct it,
+  and it would contradict `prelude.md` §3 ("No scope makes it the recursive field") and
+  `surface-grammar.md` §2.5 ("refused in a signature") — both of which already state the rule. A
+  warning was the third option and the weakest: the language has one diagnostic channel and no
+  warnings, and the declaration is unusable either way, so the author's only real choice is which
+  spelling to write.
+- **The rule is scoped to the declaring type.** Mutual recursion is load-bearing and has no other
+  spelling: `data A` with a `b: B` field and `data B` with an `a: A` field is a legal inductive
+  family, because a declaration is read bottom-up and each type's base case is built first. `Family`
+  cannot express it — it is each type's _own_ μ-bound — so a field naming a different declaration
+  stays legal. The premise is therefore "a field may not name the type it is declared in", not "a
+  field may not name a declared type".
+- **The failure this prevents is remote, which is why the field is the place to report it.** Nothing
+  goes wrong in the declaration. It goes wrong in the first fold over the type, as a
+  whole-definition `not-well-formed` or `self-reference` that names neither the field nor the
+  declaration — the diagnostic class this repository has spent `v0.4.0` removing.
+
 ## Elaboration has a verdict
 
 Elaboration is not a text emitter that leaves correctness to a later stage. `elaborateProgram`

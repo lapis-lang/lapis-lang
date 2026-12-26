@@ -21,10 +21,12 @@ import {
     SurfaceParse,
     type Type,
     TypeEnv,
+    TypeRegistry,
     Variant,
     VariantVal,
 } from "../src/index.ts"
 import { Any, Family, finiteInhabitants, isSubtype, ValueEnv } from "../src/index.ts"
+import { createBoolType } from "./fixtures.ts"
 
 /** Run the pipeline over a source string, throwing on any stage's failure. */
 function pipeline(source: string) {
@@ -43,6 +45,21 @@ function typesOf(source: string, registry: Parameters<LCTypeCheck["setRegistry"]
 /** Evaluate a core term against the elaborated registry. */
 function evalOf(source: string, registry: Parameters<LCEval["setRegistry"]>[0]) {
     return [...new LCEval().setRegistry(registry).parseWith(source, new ValueEnv())]
+}
+
+/**
+ * Resolve a source string and return its errors' `reason`s plus the first
+ * message.
+ *
+ * `reasonsOf` covers the verdict-only cases; a diagnostic whose *wording* is the
+ * subject (a remedy named, a position located) needs the text beside it, and a
+ * whole-definition failure of the kind those messages replace carries neither.
+ */
+function diagnosisOf(source: string): { reasons: string[]; message: string } {
+    const program = new SurfaceParse().parseProgram(source)
+    if (program === undefined) return { reasons: ["parse-failure"], message: "" }
+    const { errors } = resolveProgram(program)
+    return { reasons: errors.map((e) => e.reason), message: errors[0]?.message ?? "" }
 }
 
 const STACK = `data Stack
@@ -877,9 +894,7 @@ Deno.test("elaborate: an operation's declared signature agrees with its definiti
 
 /** The reasons resolution reports for a source string. */
 function reasonsOf(source: string): string[] {
-    const program = new SurfaceParse().parseProgram(source)
-    if (program === undefined) return ["parse-failure"]
-    return resolveProgram(program).errors.map((e) => e.reason)
+    return diagnosisOf(source).reasons
 }
 
 Deno.test("resolve: `Family` cannot name a declaration", () => {
@@ -1009,7 +1024,7 @@ Deno.test("resolve: a map transform's key names a field of the declaring type", 
     assertEquals(
         reasonsOf(`data Nat
     Zero
-    Succ pred: Nat
+    Succ pred: Family
 data M
     A x: Any
     map f <out: M>
@@ -1020,7 +1035,7 @@ data M
     assertEquals(
         reasonsOf(`data Nat
     Zero
-    Succ pred: Nat
+    Succ pred: Family
 data M
     A x: Any
     map f <out: M>
@@ -1036,6 +1051,20 @@ data M
         x :v -> v
 `),
         [],
+    )
+    // The field check does not mask a key check: a declaration with a closed
+    // self-reference reports the field *and* leaves the transform's own verdict
+    // to the key rule, so one mistake does not swallow the other.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Nat
+data M
+    A x: Any
+    map f <out: M>
+        nope :v -> v
+`),
+        ["invalid-field-type", "unknown-field"],
     )
 })
 
@@ -1096,13 +1125,18 @@ Deno.test("elaborate: a map to a different carrier names that carrier in every c
     // `toString`'s result is a different type with the same shape. A bare
     // construction would resolve its carrier by variant name and produce the
     // declaring type instead, so the emitted handler must name the result.
+    //
+    // `StrList`'s own field is `Family`, not `StrList`: a field naming the type
+    // being declared is the carrier rather than the recursive position, and
+    // resolution rejects it. The two spellings emit the same handle, so the
+    // operation below is what either would have produced.
     const { registry, operations, opRegistry } = pipeline(`data Nat
     Zero
     Succ pred: Family
 
 data StrList
     Nil
-    Cons head: Nat rest: StrList
+    Cons head: Nat rest: Family
 
 data IntList
     Nil
@@ -2401,6 +2435,148 @@ data Other
     Cons
 `)!
     assertEquals([...resolveProgram(program).table.ambiguousVariants], ["Cons"])
+})
+
+// ── The recursive field's spelling ──────────────────────────────────────────
+//
+// A field's type is one of exactly three things, and only one of them recurses.
+// `Family` is the μ-bound position, so the arm receives the **already-folded**
+// result and the recursion is the fold's own induction. `Self` and the declaring
+// type's own name both resolve to the *carrier*, which is a closed sub-value: a
+// fold over such a type cannot recurse at all, and the arm that reads the field
+// as its own result infers `Any` rather than the induction (overview §12.109,
+// §12.110). Rejecting the field is the only site that can name the spelling the
+// author meant.
+//
+// The rule is "a field may not name the type it is declared in", not "a field
+// may not name a declared type": two types may each hold the other, and `Family`
+// cannot spell that — it is each type's own μ-bound. That is mutual recursion,
+// and the control below pins it.
+
+/** `data List` with the recursive field spelled `fieldType` — the one variable. */
+const listWith = (fieldType: string) =>
+    `data List
+    Nil
+    Cons head: Any tail: ${fieldType}
+`
+
+Deno.test("resolve: a field cannot spell `Self`", () => {
+    // In a `data` declaration `Self` is the declaring type, so the field is the
+    // carrier and closes the recursion silently.
+    const { reasons, message } = diagnosisOf(listWith("Self"))
+    assertEquals(reasons, ["invalid-field-type"])
+    // The remedy is the whole point of the diagnostic: an author who wrote
+    // `Self` meant the recursive position.
+    assert(message.includes("`Family`"), `expected the remedy named: ${message}`)
+})
+
+Deno.test("resolve: a field cannot name its own declaration", () => {
+    // The same carrier by another spelling, so the same closed reference and the
+    // same verdict — `elaborateType` resolves both to the carrier's handle.
+    const { reasons, message } = diagnosisOf(listWith("List"))
+    assertEquals(reasons, ["invalid-field-type"])
+    assert(message.includes("`Family`"), `expected the remedy named: ${message}`)
+})
+
+Deno.test("resolve: a field naming another declaration is mutual recursion", () => {
+    // The control for the pair above, and the reason the rule is scoped to the
+    // declaring type. Neither field can spell `Family`: it means "this type", and
+    // here the field is the *other* type.
+    assertEquals(
+        reasonsOf(`data A
+    AX b: B
+data B
+    BX a: A
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: `Family` remains the recursive field spelling", () => {
+    // The control on the other side: the spelling the remedy names is accepted.
+    assertEquals(reasonsOf(listWith("Family")), [])
+})
+
+Deno.test("resolve: a report names the field and the declaration, not just the type", () => {
+    // A whole-definition `not-well-formed` is exactly what this check exists to
+    // replace, so the message has to locate the field. Both halves of a field's
+    // context — its own name and its variant's — are what an author greps for.
+    const { message } = diagnosisOf(listWith("Self"))
+    for (const located of ['"tail"', '"Cons"', '"List"']) {
+        assert(message.includes(located), `expected ${located} in: ${message}`)
+    }
+})
+
+Deno.test("resolve: `Self` in a signature still resolves", () => {
+    // The guard against over-reach: `Self` is the *signature* spelling of the
+    // declaring type (prelude.md §3), which is what makes `add <in: Self>` an
+    // operation over its own carrier. Only the field position is closed.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold add <in: Self, out: Self>
+        Zero -> in
+        Succ :p -> p
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: the field premise is scoped to `data`, and `behavior` inverts it", () => {
+    // The rule is "a `data` field may not name its carrier", not "`Self` is never
+    // a field type". A `behavior` observer typed `Self` is the *corecursive*
+    // position — the ν-bound counterpart of `Family` (surface-syntax.md §7) — so
+    // rejecting it would break the prelude's own `next: Self`.
+    //
+    // A `behavior` has no production yet (overview §12.111), so the case cannot be
+    // parsed. This pins the *scope* where the rule is implemented: the `data`
+    // rejection carries the carve-out in its message, so a later reader cannot
+    // "simplify" it back into a universal claim.
+    const { message } = diagnosisOf(listWith("Self"))
+    assert(
+        message.includes("`behavior`"),
+        `expected the codata carve-out stated in the message: ${message}`,
+    )
+})
+
+Deno.test("elaborate: a closed-recursive field leaves a fold unable to recurse", () => {
+    // Why the check above is a rejection rather than a warning, stated as
+    // behaviour: the same fold over the same shape types two different ways,
+    // depending only on whether the recursive field is `Family` or the carrier.
+    //
+    // The declaration is built through the core's builder rather than parsed,
+    // because resolution rejects the closed spelling — the point here is that the
+    // *type* it denotes is strictly weaker, so no surface spelling of it could
+    // mean the induction.
+    const open = DataType.define("OpenList")
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", Family)]),
+        )
+        .build()
+    const closed = DataType.define("ClosedList")
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", open)]),
+        )
+        .build()
+    const registry = new TypeRegistry()
+    for (const type of [createBoolType(), open, closed]) registry.register(type)
+    // The arm returns the recursive field *as the fold's own result*, so only a
+    // field that is the induction can have type `Bool`.
+    const check = (carrier: string) =>
+        typesOf(
+            `\\e:${carrier}. fold [${carrier}] e { Nil() -> False(), Cons(head rest) -> rest }`,
+            registry,
+        ).map(String)
+
+    // `Family` arms at σ, so `rest` is the accumulator and the arm is `Bool`.
+    assertEquals(check("OpenList"), ["(OpenList → Bool)"])
+    // A closed field is a sub-value, so `rest` is not σ; the arm cannot be `Bool`
+    // and the fold's result degrades to `Any` — the loss the surface spelling
+    // hides, and the whole reason a field may not name its carrier.
+    assertEquals(check("ClosedList"), ["(ClosedList → Any)"])
 })
 
 Deno.test("resolve: a contract clause's body is walked", () => {
@@ -4646,17 +4822,25 @@ Deno.test("resolve: a narrowing may restate a field, never widen or add one", ()
     // Covariance is what makes depth subtyping sound: the child's field type
     // must be a subtype of the parent's, so a widened (or new) field would make
     // the child's value invalid where the parent's was expected.
+    //
+    // No declaration here names its own type in a field position. A field typed
+    // with the type being declared is the carrier rather than the recursive
+    // position, and resolution rejects it (`invalid-field-type`) — so a fixture
+    // spelled that way would report the narrowing verdict *and* the field
+    // verdict. `Leaf` is unrelated to the `Base`/`Derived` lineage, so narrowing
+    // a field to it is a real subtype, and widening it back is not.
+    const LEAF = "data Leaf\n    L\n"
     assertEquals(
-        reasonsOf("data Base\n    Box v: Base\ndata Derived <: Base\n    Box v: Derived\n"),
+        reasonsOf(`${LEAF}data Base\n    Box v: Any\ndata Derived <: Base\n    Box v: Leaf\n`),
         [],
     )
     assertEquals(
-        reasonsOf("data Base\n    Box v: Derived\ndata Derived <: Base\n    Box v: Base\n"),
+        reasonsOf(`${LEAF}data Base\n    Box v: Leaf\ndata Derived <: Base\n    Box v: Any\n`),
         ["invalid-narrowing"],
     )
     assertEquals(
         reasonsOf(
-            "data Base\n    Box v: Base\ndata Derived <: Base\n    Box v: Derived w: Base\n",
+            `${LEAF}data Base\n    Box v: Any\ndata Derived <: Base\n    Box v: Leaf w: Leaf\n`,
         ),
         ["invalid-narrowing"],
     )
