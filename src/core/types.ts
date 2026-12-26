@@ -442,6 +442,72 @@ export class Field {
 export type BuildGroup = Map<object, DataType | CodataType>
 
 /**
+ * Resolve a parent **lineage** to the instance the group published for it.
+ *
+ * A lineage parent is the surface's form: `data P3 <: P2` may be written before
+ * `data P2`, and `buildAll` orders the group so the parent is constructed first
+ * (see `buildOrder`). The instance must already be in the group — a lineage that
+ * is not is a reference outside the build call, which is a caller bug and is
+ * rejected loudly rather than silently producing a parentless type.
+ */
+function parentFromGroup(lineage: object, group: BuildGroup): DataType {
+    const resolved = group.get(lineage)
+    if (resolved === undefined) {
+        throw new TypeError(
+            "a declared parent names no builder in the build group — a parent " +
+                "reference must resolve within the same build call",
+        )
+    }
+    if (!(resolved instanceof DataType)) {
+        throw new TypeError(
+            "a data type's parent must be a data type — the build group " +
+                "resolved the parent lineage to a codata publication",
+        )
+    }
+    return resolved
+}
+
+/**
+ * The order to construct a group in: every parent lineage before the builder
+ * that names it.
+ *
+ * Only a **lineage** parent imposes an order. A builder whose parent is an
+ * already-published instance needs nothing constructed first, and a parentless
+ * builder depends on nothing, so both keep their declaration position — which is
+ * what makes the existing fixtures and same-group field references unchanged.
+ * A cycle would leave no valid first element; it is rejected here rather than
+ * looping, with resolution owning the diagnostic that points at the declaration
+ * (`data A <: B` / `data B <: A`).
+ */
+function buildOrder(builders: readonly DataTypeBuilder[]): DataTypeBuilder[] {
+    const byLineage = new Map<object, DataTypeBuilder>()
+    for (const b of builders) byLineage.set(b.lineage, b)
+
+    const ordered: DataTypeBuilder[] = []
+    const placed = new Set<object>()
+    const visiting = new Set<object>()
+
+    const place = (b: DataTypeBuilder): void => {
+        if (placed.has(b.lineage)) return
+        if (visiting.has(b.lineage)) {
+            throw new TypeError(
+                `buildAll: the parent chain of "${b.name}" is a cycle — a ` +
+                    `declaration cannot be its own ancestor`,
+            )
+        }
+        visiting.add(b.lineage)
+        const parent = b.parentLineage !== null ? byLineage.get(b.parentLineage) : undefined
+        if (parent !== undefined) place(parent)
+        visiting.delete(b.lineage)
+        placed.add(b.lineage)
+        ordered.push(b)
+    }
+
+    for (const b of builders) place(b)
+    return ordered
+}
+
+/**
  * `μ α. Σᵢ Cᵢ(σᵢ)` — a recursive data type (initial algebra).
  *
  * The bound `α` is the recursive self-reference (`Family` in the surface syntax).
@@ -522,23 +588,36 @@ export class DataType extends Type {
         // knotted field names the final instance of its lineage. A mixed-kind
         // group (a data builder reaching a codata publication) rejects with a
         // message naming both kinds — the group is single-kind, never mixed.
-        // The pattern chain cache computes in each constructor (the parent's
-        // own cache predates every child's construction — a parent reference
-        // requires a published instance), so no separate priming walk runs.
-        const instances = builders.map((b) =>
-            new DataType(b.name, b.variants, b.patterns, b.parent)
-        )
-        builders.forEach((b, i) => group.set(b.lineage, instances[i]!))
-        builders.forEach((b, i) => {
-            instances[i]!._variants = Object.freeze(resolveVariantFields(b.variants, group))
+        //
+        // ONE slot cannot be knotted that way: the parent. The constructor reads
+        // the parent's primed pattern cache, and that cache is computed at the
+        // parent's own construction, so the parent must be CONSTRUCTED first.
+        // A lineage parent therefore imposes an order (see `buildOrder`); a
+        // published parent is already primed and imposes none.
+        const order = buildOrder(builders)
+        const instances = new Map<object, DataType>()
+        for (const b of order) {
+            const parent = b.parentLineage !== null
+                ? parentFromGroup(b.parentLineage, group)
+                : b.parent
+            instances.set(
+                b.lineage,
+                new DataType(b.name, b.variants, b.patterns, parent),
+            )
+            group.set(b.lineage, instances.get(b.lineage)!)
+        }
+        builders.forEach((b) => {
+            const instance = instances.get(b.lineage)!
+            instance._variants = Object.freeze(resolveVariantFields(b.variants, group))
         })
         // Publication closes the definition: the freeze covers the whole
         // carrier (name, parent, the variants slot) — not just the arrays —
         // so a retained alias cannot mutate a published instance through
         // ordinary property writes. The last step of buildAll, after the
         // knot resolution has installed the final variants.
-        for (const t of instances) Object.freeze(t)
-        return instances
+        const published = builders.map((b) => instances.get(b.lineage)!)
+        for (const t of published) Object.freeze(t)
+        return published
     }
 
     /**
@@ -567,10 +646,30 @@ export class DataType extends Type {
         return cases.data?.(this) ?? this
     }
 
-    /** All variants from this type and its parent chain (comb inheritance). */
+    /**
+     * All variants from this type and its parent chain (comb inheritance) — a
+     * **set**, own slot first.
+     *
+     * `surface-syntax.md` §4.1: "The child's variant set is the parent's variant
+     * set plus its own." A re-declared variant is therefore ONE member, not two:
+     * the child's declaration is the parent's narrowed (§4.1 "Field narrowing"),
+     * so it *replaces* the inherited entry at that name. Returning both would
+     * make the union a multiset, and every consumer that treats it as a sum
+     * double-counts the variant — `finiteInhabitants` reports one inhabitant too
+     * many per re-declaration, and `samplesFor`/`enumerateValues` draw the same
+     * value twice.
+     *
+     * Order is the child's declarations first, then each ancestor's in chain
+     * order, so a `.find` still answers with the most specific declaration.
+     */
     allVariants(): Variant[] {
         const result = [...this.variants]
-        if (this.parent) result.push(...this.parent.allVariants())
+        if (this.parent) {
+            const own = new Set(result.map((v) => v.name))
+            for (const inherited of this.parent.allVariants()) {
+                if (!own.has(inherited.name)) result.push(inherited)
+            }
+        }
         return result
     }
 
@@ -648,12 +747,40 @@ export class DataTypeBuilder {
         readonly variants: readonly Variant[],
         readonly patterns: readonly PatternAST[],
         lineage: object,
+        /**
+         * The parent this builder's group must construct first, when the parent
+         * is another declaration in the same group rather than a published
+         * instance. `define(name, parent)` sets `parent`; `withParent(parent)`
+         * sets this slot, so a surface child declared before its parent still
+         * links to it.
+         */
+        readonly parentLineage: object | null = null,
     ) {
         this.lineage = lineage
     }
 
     static initial(name: string, parent: DataType | null): DataTypeBuilder {
-        return new DataTypeBuilder(name, parent, [], [], {})
+        return new DataTypeBuilder(name, parent, [], [], {}, null)
+    }
+
+    /**
+     * Declare this builder's parent as **another builder in the same group**.
+     *
+     * The surface has no declaration-ordering rule, so a child may be written
+     * before its parent; a published instance cannot be passed because it does
+     * not exist yet. The lineage is resolved at construction, once `buildAll`
+     * has ordered the group so the parent is built first (the parent's pattern
+     * cache must already be primed — see `DataType`'s constructor).
+     */
+    withParent(parent: DataTypeBuilder): DataTypeBuilder {
+        return new DataTypeBuilder(
+            this.name,
+            this.parent,
+            this.variants,
+            this.patterns,
+            this.lineage,
+            parent.lineage,
+        )
     }
 
     /** Derive a builder carrying these variants in addition to the current ones. */
@@ -664,6 +791,7 @@ export class DataTypeBuilder {
             [...this.variants, ...variants],
             this.patterns,
             this.lineage,
+            this.parentLineage,
         )
     }
 
@@ -683,6 +811,7 @@ export class DataTypeBuilder {
             this.variants,
             [...this.patterns, ...patterns],
             this.lineage,
+            this.parentLineage,
         )
     }
 
@@ -817,10 +946,20 @@ export class CodataType extends Type {
         return cases.codata?.(this) ?? this
     }
 
-    /** All observers from this type and its parent chain. */
+    /**
+     * All observers from this type and its parent chain — a **set**, own slot
+     * first, mirroring `allVariants`. A re-declared observer replaces the
+     * inherited entry at that name rather than appearing twice, so a consumer
+     * treating the result as a product does not count the slot twice.
+     */
     allObservers(): Observer[] {
         const result = [...this.observers]
-        if (this.parent) result.push(...this.parent.allObservers())
+        if (this.parent) {
+            const own = new Set(result.map((o) => o.name))
+            for (const inherited of this.parent.allObservers()) {
+                if (!own.has(inherited.name)) result.push(inherited)
+            }
+        }
         return result
     }
 

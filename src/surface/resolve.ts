@@ -81,6 +81,9 @@ export interface ResolutionError {
         | "reserved-binding-name"
         | "wildcard-arm"
         | "unknown-operation"
+        | "invalid-parent"
+        | "invalid-narrowing"
+        | "parent-cycle"
     readonly message: string
 }
 
@@ -360,6 +363,38 @@ function isAncestorOf(
     return false
 }
 
+/**
+ * Every variant `decl` has, its own first then each ancestor's — the member set
+ * `allVariants()` assembles at the type level, read here from the declaration
+ * table because resolution runs before any type is built.
+ *
+ * Comb inheritance makes a variant belong to the whole chain: a child
+ * constructing an inherited variant and a fold arm naming one are both legal,
+ * and `elaboration.md` §7's dispatch sends an inherited variant to the parent's
+ * handler. Resolution must therefore answer from the combined set, or the first
+ * arm an author writes after `data D <: B` is reported `unknown-variant`.
+ *
+ * A cycle is guarded rather than assumed absent: `isAncestorOf` and this walk
+ * both stop on a repeated name, so a malformed chain cannot hang resolution —
+ * the cycle is reported separately.
+ */
+function variantsInLineage(
+    decl: ResolvedData,
+    types: ReadonlyMap<string, ResolvedData>,
+): ResolvedVariant[] {
+    const result = [...decl.variants]
+    const seen = new Set<string>([decl.name])
+    let current = decl.parent
+    while (current !== undefined && !seen.has(current)) {
+        seen.add(current)
+        const resolved = types.get(current)
+        if (resolved === undefined) break
+        result.push(...resolved.variants)
+        current = resolved.parent
+    }
+    return result
+}
+
 /** Build one type's resolved form, reporting duplicate variant names. */
 function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
     const variants: ResolvedVariant[] = []
@@ -516,6 +551,7 @@ function validateDeclaration(
         case "data": {
             if (decl.parent !== undefined) {
                 requireTypeName(decl.parent, `the parent of "${decl.name}"`, table, errors)
+                validateParent(decl, table, errors)
             }
             for (const item of decl.items) {
                 validateBodyItem(decl, item, table, errors, inverses)
@@ -523,6 +559,171 @@ function validateDeclaration(
             return
         }
     }
+}
+
+/**
+ * Validate a `data` declaration's parent clause against `surface-syntax.md` §4.1.
+ *
+ * The parent's *name* is checked separately (`requireTypeName`, `unknown-type`).
+ * This is the four remaining rules the section states, each of which was
+ * accepted silently before: a declaration that broke one resolved clean and
+ * elaborated, so the type built was not the type the source described.
+ *
+ * - **No `Any`/`Nothing` extension.** Every data type is already an implicit
+ *   subtype of `Any`, and the bottom type has no subtypes, so `[<: Any]` and
+ *   `[<: Nothing]` describe no relation a declaration can add.
+ * - **Ancestry is acyclic.** `data A <: B` / `data B <: A` makes the member set
+ *   undefined; the build would also reject it, but the diagnostic belongs where
+ *   the author can be pointed at the two declarations.
+ * - **A variant name is not re-declared** unless the redeclaration is a valid
+ *   field narrowing, checked by `validateNarrowing`.
+ */
+function validateParent(
+    decl: DataDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    const parent = decl.parent
+    if (parent === undefined) return
+
+    if (parent === "Any" || parent === "Nothing") {
+        errors.push({
+            reason: "invalid-parent",
+            message: parent === "Any"
+                ? `"${decl.name}" declares \`<: Any\`, which adds nothing — every data ` +
+                    `type is already a subtype of \`Any\`, so the clause describes no ` +
+                    `relation; remove it`
+                : `"${decl.name}" declares \`<: Nothing\`, which no type can satisfy — ` +
+                    `the bottom type has no subtypes; remove the clause`,
+        })
+        return
+    }
+
+    // `decl.name` declared as its own ancestor covers `A <: A` too: the walk
+    // starts at the parent, so the self case needs the name check as well.
+    if (decl.name === parent || isAncestorOf(decl.name, parent, table.types)) {
+        errors.push({
+            reason: "parent-cycle",
+            message: `"${decl.name}" and "${parent}" are each the other's ancestor — a ` +
+                `parent chain must be acyclic, since a variant set is the chain's union`,
+        })
+        return
+    }
+
+    const ancestors = table.types.get(parent)
+    if (ancestors === undefined) return
+
+    const own = new Map<string, ResolvedVariant>()
+    for (const item of decl.items) {
+        if (item.kind === "variantDecl") {
+            own.set(item.name, {
+                name: item.name,
+                fields: item.fields.map((f) => ({ name: f.name, type: f.type })),
+            })
+        }
+    }
+    const inherited = variantsInLineage(ancestors, table.types)
+    for (const [name, variant] of own) {
+        const ancestor = inherited.find((v) => v.name === name)
+        if (ancestor === undefined) continue
+        // A restatement is a narrowing even when it reads identically: `Family`
+        // is the μ-bound of the carrier being *declared*, so `rest: Family`
+        // means "a List" in `List` and "an IntList" in `IntList <: List`. The
+        // recursion rebinds, which is why the prelude's own `IntList <: List`
+        // restates `Cons` verbatim and is a narrower type. Textual identity is
+        // therefore not a no-op test, and this rule must not treat it as one.
+        validateNarrowing(decl, variant, ancestor, table, errors)
+    }
+}
+
+/**
+ * Whether a re-declared inherited variant is a valid covariant narrowing
+ * (`surface-syntax.md` §4.1, "Field narrowing").
+ *
+ * The child restates some or all of the parent's fields, and each restated type
+ * must be a *subtype* of the parent's: narrowing is what makes depth subtyping
+ * sound, so widening would make the child's value invalid where the parent's was
+ * expected. Fields the child does not mention are inherited unchanged, and a
+ * field the parent does not have is not a narrowing at all — it is a new field,
+ * which comb inheritance does not admit.
+ *
+ * The subtype question is asked of the declaration *table*, not of built types:
+ * resolution runs before any type exists, and the two answers available here are
+ * the ones the source can decide — the same name (exact), or `Family`/`Self`
+ * identity. A relation that needs the built lattice (a declared descendant used
+ * as a field type) is admitted here and settled by the type-level check, so this
+ * rule never rejects a program the lattice would accept.
+ */
+function validateNarrowing(
+    decl: DataDecl,
+    child: ResolvedVariant,
+    parent: ResolvedVariant,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    for (const field of child.fields) {
+        const inherited = parent.fields.find((f) => f.name === field.name)
+        if (inherited === undefined) {
+            errors.push({
+                reason: "invalid-narrowing",
+                message: `"${decl.name}" re-declares the inherited variant "${child.name}" ` +
+                    `with a new field "${field.name}" — a narrowing may restate an inherited ` +
+                    `field's type, never add one`,
+            })
+            continue
+        }
+        if (isNarrowingType(field.type, inherited.type, table.types)) continue
+        errors.push({
+            reason: "invalid-narrowing",
+            message: `"${decl.name}" re-declares "${child.name}"'s field "${field.name}" as ` +
+                `${field.type.name}, but the inherited field is ${inherited.type.name} — a ` +
+                `re-declaration may narrow a field's type, never widen it`,
+        })
+    }
+}
+
+/**
+ * Whether a re-specified field type narrows its inherited type.
+ *
+ * The rule is §4.1's: each restated field type must be a subtype of the parent's.
+ * Resolution runs before any type is built, so it can decide two cases with
+ * certainty and must not overreach on the rest:
+ *
+ * - **Decided here.** A declared name pair is related exactly when one is the
+ *   other or a declared ancestor; a mismatch is `invalid-narrowing`. `Any` and
+ *   `Nothing` are decided too, because they are the lattice's bounds rather than
+ *   declarations: `Any` is the *widest* type, so no field narrows to it, and
+ *   `Nothing` narrows every field (S-Bot) — including this one.
+ * - **Deferred.** `Family` and `Self` are structural and resolve per carrier, so
+ *   a pair involving either cannot be judged from names alone; a `Family` on both
+ *   sides is the `IntList <: List` shape and must stay legal. An undeclared name
+ *   never reaches here (`unknown-type` fires first), so "not a declared type"
+ *   means one of the structural names and is admitted.
+ */
+function isNarrowingType(
+    child: AtomType,
+    parent: AtomType,
+    types: ReadonlyMap<string, ResolvedData>,
+): boolean {
+    if (child.name === parent.name) return true
+    // `Any` is the top: no field type is a subtype of it but itself, so a
+    // restatement to `Any` widens — the child would then hold a value the
+    // parent's field forbids, and `isSubtype(child, parent)` would be false
+    // while the value remained constructible.
+    if (child.name === "Any") return false
+    // `Nothing` is the bottom: it is a subtype of every field type (S-Bot).
+    if (child.name === "Nothing") return true
+    // `Family`/`Self` resolve per carrier and cannot be related by name. A
+    // `Nothing` child is already handled above; anything else here is undecidable
+    // from the declaration table, so admit it and let the type-level check decide.
+    if (isStructuralTypeName(child.name) || isStructuralTypeName(parent.name)) return true
+    if (!types.has(parent.name)) return true
+    return isAncestorOf(parent.name, child.name, types)
+}
+
+/** The type names `elaborateType` resolves structurally rather than by lookup. */
+function isStructuralTypeName(name: string): boolean {
+    return name === "Family" || name === "Self" || name === "Any" || name === "Nothing"
 }
 
 /** Validate one `data` body item. */
@@ -719,7 +920,11 @@ function validateFold(
         // `_` is the wildcard, reported as `wildcard-arm`; it names no variant.
         // An undeclared name is `unknown-variant` and is not added, so one
         // mistake yields one diagnostic.
-        if (variant !== undefined && resolved?.variants.some((v) => v.name === variant)) {
+        if (
+            variant !== undefined &&
+            resolved !== undefined &&
+            variantsInLineage(resolved, table.types).some((v) => v.name === variant)
+        ) {
             declareBinding(
                 variant,
                 armVariants,
@@ -1029,7 +1234,14 @@ function validateArm(
         return
     }
 
-    const variant = resolved?.variants.find((v) => v.name === arm.head.variant)
+    // The variant may be inherited: comb inheritance makes the child's member
+    // set the parent's plus its own, and `elaboration.md` §7 dispatches an
+    // inherited variant to the parent's handler. Searching the lineage is what
+    // lets a child's fold name it — searching `resolved.variants` alone would
+    // reject the first arm an author writes after `data D <: B`.
+    const variant = resolved === undefined
+        ? undefined
+        : variantsInLineage(resolved, table.types).find((v) => v.name === arm.head.variant)
     if (variant === undefined) {
         errors.push({
             reason: "unknown-variant",

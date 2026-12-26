@@ -301,6 +301,16 @@ function buildDeclaration(
     handles: ReadonlyMap<string, ReturnType<typeof DataType.define>>,
 ): ReturnType<typeof DataType.define> {
     let builder = handles.get(decl.name) ?? DataType.define(decl.name)
+    // A declared parent is another declaration's lineage, not a published
+    // instance: the surface has no declaration-ordering rule, so the parent may
+    // be written after this child. `buildAll` orders construction so the parent
+    // is published first — the parent's pattern cache must be primed before this
+    // instance's constructor reads it. A name with no handle is a resolution
+    // error (`unknown-type`) and never reaches elaboration.
+    if (decl.parent !== undefined) {
+        const parent = handles.get(decl.parent)
+        if (parent !== undefined) builder = builder.withParent(parent)
+    }
     for (const item of decl.items) {
         if (item.kind !== "variantDecl") continue
         const fields = item.fields.map((f) =>
