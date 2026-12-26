@@ -24,7 +24,7 @@ import {
     Variant,
     VariantVal,
 } from "../src/index.ts"
-import { Any, Family, ValueEnv } from "../src/index.ts"
+import { Any, Family, isSubtype, ValueEnv } from "../src/index.ts"
 
 /** Run the pipeline over a source string, throwing on any stage's failure. */
 function pipeline(source: string) {
@@ -4363,4 +4363,132 @@ data Q
     assertEquals(forest.length, 1)
     // The fold's arm returns slot 2 (3), not the field `size` (7).
     assertEquals((forest[0] as VariantVal).renderSource(), "Succ(Succ(Succ(Zero())))")
+})
+
+// ── Comb inheritance: `data T <: Parent` (surface-syntax.md §4.1) ──────────────
+
+Deno.test("elaborate: a declared parent reaches the built type", () => {
+    // `<:` used to be parsed, validated, and then discarded: every type was
+    // built parentless, so a declared subtype relation had no effect at all and
+    // no diagnostic said so. The three facts below are the relation itself —
+    // an instance link, the union member set, and the subtyping it implies.
+    const { types } = pipeline(`data Point2
+    Cartesian2 x: Any
+    Polar2 r: Any
+data Point3 <: Point2
+    Cartesian3 z: Any
+`)
+    const point2 = types.find((t) => t.name === "Point2")!
+    const point3 = types.find((t) => t.name === "Point3")!
+    assertEquals(point3.parent, point2)
+    assertEquals(point3.allVariants().map((v) => v.name), [
+        "Cartesian3",
+        "Cartesian2",
+        "Polar2",
+    ])
+    assertEquals(isSubtype(point3, point2), true)
+    // Asymmetric: a parent value is not a child value (§4.1).
+    assertEquals(isSubtype(point2, point3), false)
+})
+
+Deno.test("elaborate: a child may be declared before its parent", () => {
+    // The surface has no declaration-ordering rule, and `buildAll` constructs a
+    // group whose members may reference each other. A parent is the one slot
+    // that cannot be knotted after construction — the constructor reads the
+    // parent's primed pattern cache — so the group orders construction instead.
+    // Both declaration orders must produce the same relation.
+    for (
+        const source of [
+            `data Derived <: Base
+    C
+data Base
+    A
+    B
+`,
+            `data Base
+    A
+    B
+data Derived <: Base
+    C
+`,
+        ]
+    ) {
+        const { types } = pipeline(source)
+        const base = types.find((t) => t.name === "Base")!
+        const derived = types.find((t) => t.name === "Derived")!
+        assertEquals(derived.parent, base)
+        assertEquals(isSubtype(derived, base), true)
+    }
+})
+
+Deno.test("resolve: a fold arm may name an inherited variant", () => {
+    // A comb child's member set is the parent's plus its own, so the arm names
+    // a variant the child has. Searching only the child's own slot reported
+    // `unknown-variant` on the first arm an author writes after `data D <: B`.
+    assertEquals(
+        reasonsOf(`data Base
+    A
+    B
+data Derived <: Base
+    C
+    fold show <out: Any>
+        A -> A
+        C -> C
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: `[<: Any]` and `[<: Nothing]` are rejected", () => {
+    // §4.1 rejects both, and each adds no relation a declaration can state:
+    // every data type is already a subtype of `Any`, and `Nothing` has none.
+    assertEquals(reasonsOf("data D <: Any\n    C\n"), ["invalid-parent"])
+    assertEquals(reasonsOf("data D <: Nothing\n    C\n"), ["invalid-parent"])
+})
+
+Deno.test("resolve: a parent chain may not be a cycle", () => {
+    assertEquals(reasonsOf("data A <: A\n    X\n"), ["parent-cycle"])
+    // Each declaration is the diagnosis for its own clause, so one malformed
+    // pair yields one error per declaration rather than one for the program.
+    assertEquals(reasonsOf("data A <: B\n    X\ndata B <: A\n    Y\n"), [
+        "parent-cycle",
+        "parent-cycle",
+    ])
+})
+
+Deno.test("resolve: a narrowing may restate a field, never widen or add one", () => {
+    // Covariance is what makes depth subtyping sound: the child's field type
+    // must be a subtype of the parent's, so a widened (or new) field would make
+    // the child's value invalid where the parent's was expected.
+    assertEquals(
+        reasonsOf("data Base\n    Box v: Base\ndata Derived <: Base\n    Box v: Derived\n"),
+        [],
+    )
+    assertEquals(
+        reasonsOf("data Base\n    Box v: Derived\ndata Derived <: Base\n    Box v: Base\n"),
+        ["invalid-narrowing"],
+    )
+    assertEquals(
+        reasonsOf(
+            "data Base\n    Box v: Base\ndata Derived <: Base\n    Box v: Derived w: Base\n",
+        ),
+        ["invalid-narrowing"],
+    )
+})
+
+Deno.test("resolve: a restated `Family` field is a narrowing, not a no-op", () => {
+    // `Family` is the μ-bound of the carrier being *declared*, so `rest: Family`
+    // means "a List" in `List` and "an IntList" in `IntList <: List`. A
+    // restatement that reads identically is therefore a narrower type — the
+    // prelude's own `IntList <: List` is this shape, and calling it a duplicate
+    // would make the prelude unelaboratable.
+    assertEquals(
+        reasonsOf(`data List
+    Nil
+    Cons head: Any rest: Family
+data IntList <: List
+    Cons head: Any rest: Family
+`),
+        [],
+    )
 })

@@ -950,6 +950,33 @@ same question answered two ways (`overview.md` §12.79).
   positive case — a declared descendant's closed `rest` relating to an ancestor's open `rest` —
   still needs the `Family` resolution. Landing this decision does not close `#102`.
 
+## A comb-inheritance parent is resolved inside the build group, in topological order
+
+`<:` relates two declarations, so a child's `DataType` must be constructed with its parent **already
+published** — the constructor reads the parent's primed `_allPatternsCache`, which is computed at
+the parent's own construction and cannot exist for an unpublished instance. The surface, however,
+has no declaration-ordering rule: `data P3 <: P2` may precede `data P2`, and `elaborateProgram`
+builds every declaration in **one** `DataType.buildAll` group because a field may name any other
+declaration. Passing a published `DataType` as the parent therefore cannot work for the surface's
+single group.
+
+- **The parent is a lineage, resolved like a field reference.** `DataTypeBuilder` carries a parent
+  _lineage token_ as well as a parent instance; `buildAll` topologically orders its construction so
+  every parent is constructed before its child, and each child reads the parent's completed cache
+  from the group. This is the same discipline `Field.resolveBuild` already uses for a field that
+  names another declaration — one group, one knot, references resolved at publication — extended to
+  the one slot that cannot be knotted after construction.
+- **A published parent still works, and is still what fixtures use.**
+  `DataType.define(name, parent)` keeps accepting a built `DataType`; a builder whose parent is a
+  published instance needs no ordering, so hand-built fixtures and the existing subtyping tests are
+  unaffected.
+- **A cycle is a declaration error, not a crash.** `buildAll` reports a parent cycle rather than
+  looping; resolution owns the diagnostic, so the build's failure is the backstop.
+- **Why not build in dependency order outside `buildAll`.** Splitting the group would break the
+  property the group exists for — that a field may name any other declaration regardless of
+  declaration order — for every type that happens to be a parent. One group, ordered internally,
+  keeps both facts.
+
 ## Elaboration has a verdict
 
 Elaboration is not a text emitter that leaves correctness to a later stage. `elaborateProgram`
