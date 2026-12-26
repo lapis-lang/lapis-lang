@@ -147,6 +147,7 @@ import type {
     SurfaceProgram,
     VariantDecl,
 } from "./ast.ts"
+import { authorName, machineName } from "./ast.ts"
 import {
     charLiteral,
     HEAD_KEYWORDS,
@@ -944,7 +945,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                         ? ({
                             kind: "variantRef",
                             qualifier: first as string,
-                            name: rest.variant,
+                            name: machineName(rest.variant),
                         }) as Primary
                         : ({
                             kind: "construction",
@@ -954,7 +955,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                         }) as Primary
                 }
                 return rest.fields.length === 0
-                    ? ({ kind: "variantRef", name: first as string }) as Primary
+                    ? ({ kind: "variantRef", name: machineName(first as string) }) as Primary
                     : ({
                         kind: "construction",
                         variant: first as string,
@@ -1043,12 +1044,12 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      */
     private referenceProd(clause = false): Parser<Primary> {
         return or(
-            keyword("self").map(() => ({ kind: "ref", name: "self" }) as Primary),
+            keyword("self").map(() => ({ kind: "ref", name: machineName("self") }) as Primary),
             // The fold's extra argument, read like `self`: machinery-supplied, so
             // it is never declared in an arm head (see `bindings`).
-            keyword("in").map(() => ({ kind: "ref", name: "in" }) as Primary),
-            keyword("Family").map(() => ({ kind: "ref", name: "Family" }) as Primary),
-            keyword("Self").map(() => ({ kind: "ref", name: "Self" }) as Primary),
+            keyword("in").map(() => ({ kind: "ref", name: machineName("in") }) as Primary),
+            keyword("Family").map(() => ({ kind: "ref", name: machineName("Family") }) as Primary),
+            keyword("Self").map(() => ({ kind: "ref", name: machineName("Self") }) as Primary),
             // `old` has two readings and they are exclusive by position: a
             // clause head binds it as a **slot**, so a clause body's bare `old`
             // is a value (and `old p` sends `p` to it, like `result p`); an arm
@@ -1061,7 +1062,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             // what once left `aux d` readable in a clause while `old p` meant a
             // send.
             clause
-                ? keyword("old").map(() => ({ kind: "ref", name: "old" }) as Primary)
+                ? keyword("old").map(() => ({ kind: "ref", name: machineName("old") }) as Primary)
                 : this.prefixedReadProd(),
         )
     }
@@ -1077,7 +1078,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     private prefixedReadProd(): Parser<Primary> {
         const read = (word: string) =>
             seq(keyword(word), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `${word} ${n}` }) as Primary
+                ({ kind: "ref", name: machineName(`${word} ${n}`) }) as Primary
             )
         return or(read("old"), read("prev"), read("aux"))
     }
@@ -1108,7 +1109,7 @@ function atom(name: string): AtomType {
 
 /** An operation reference — a `camelCase` name in `primary` position (§3.6.1). */
 function opRef(name: string): Primary {
-    return { kind: "opRef", name }
+    return { kind: "opRef", name: authorName(name) }
 }
 
 /** Whether an expression is a variant construction (§3.4). */

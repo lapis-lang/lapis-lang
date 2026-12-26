@@ -16,6 +16,7 @@ import {
     SurfaceParse,
     type VariantDecl,
 } from "../src/index.ts"
+import { authorName, machineName } from "../src/index.ts"
 
 /** Parse a program, failing the test when it does not parse. */
 function parse(source: string) {
@@ -338,7 +339,7 @@ Deno.test("foldDecl: every `properties:` law spelling is a parse failure", () =>
         {
             key: "properties",
             kind: "expr",
-            value: { kind: "paren", inner: { kind: "opRef", name: "commutative" } },
+            value: { kind: "paren", inner: { kind: "opRef", name: authorName("commutative") } },
         },
     )
 })
@@ -817,29 +818,29 @@ Deno.test("expr: a literal is a literal", () => {
 // declared variant like any other, so each spelling reaches the resolver as an ordinary reference
 // and a program that has not declared the name parses no value out of it.
 Deno.test("expr: `True`/`False` are variant references, not literals", () => {
-    assertEquals(exprOf("True"), { kind: "variantRef", name: "True" })
-    assertEquals(exprOf("False"), { kind: "variantRef", name: "False" })
+    assertEquals(exprOf("True"), { kind: "variantRef", name: machineName("True") })
+    assertEquals(exprOf("False"), { kind: "variantRef", name: machineName("False") })
 })
 
 Deno.test("expr: lowercase `true`/`false`/`nil` are operation references", () => {
-    assertEquals(exprOf("true"), { kind: "opRef", name: "true" })
-    assertEquals(exprOf("false"), { kind: "opRef", name: "false" })
-    assertEquals(exprOf("nil"), { kind: "opRef", name: "nil" })
+    assertEquals(exprOf("true"), { kind: "opRef", name: authorName("true") })
+    assertEquals(exprOf("false"), { kind: "opRef", name: authorName("false") })
+    assertEquals(exprOf("nil"), { kind: "opRef", name: authorName("nil") })
 })
 
 Deno.test("expr: a bare camelCase name is an operation reference", () => {
-    assertEquals(exprOf("double"), { kind: "opRef", name: "double" })
+    assertEquals(exprOf("double"), { kind: "opRef", name: authorName("double") })
 })
 
 Deno.test("expr: a bare PascalCase name is a variant reference", () => {
-    assertEquals(exprOf("Empty"), { kind: "variantRef", name: "Empty" })
+    assertEquals(exprOf("Empty"), { kind: "variantRef", name: machineName("Empty") })
 })
 
 Deno.test("expr: a qualified variant reference records the qualifier", () => {
     assertEquals(exprOf("Stack Empty"), {
         kind: "variantRef",
         qualifier: "Stack",
-        name: "Empty",
+        name: machineName("Empty"),
     })
 })
 
@@ -848,8 +849,8 @@ Deno.test("expr: a construction records its named fields in order", () => {
         kind: "construction",
         variant: "Push",
         fields: [
-            { key: "value", value: { kind: "variantRef", name: "Empty" } },
-            { key: "rest", value: { kind: "variantRef", name: "Empty" } },
+            { key: "value", value: { kind: "variantRef", name: machineName("Empty") } },
+            { key: "rest", value: { kind: "variantRef", name: machineName("Empty") } },
         ],
     })
 })
@@ -883,7 +884,7 @@ Deno.test("expr: a qualified construction records the qualifier", () => {
         kind: "construction",
         qualifier: "Stack",
         variant: "Push",
-        fields: [{ key: "value", value: { kind: "variantRef", name: "Empty" } }],
+        fields: [{ key: "value", value: { kind: "variantRef", name: machineName("Empty") } }],
     })
 })
 
@@ -922,8 +923,8 @@ Deno.test("expr: parentheses re-open the chain (§3.3)", () => {
 Deno.test("expr: a keyword send records a key/arg part", () => {
     assertEquals(exprOf("rest size: Empty"), {
         kind: "call",
-        receiver: { kind: "opRef", name: "rest" },
-        parts: [{ key: "size", value: { kind: "variantRef", name: "Empty" } }],
+        receiver: { kind: "opRef", name: authorName("rest") },
+        parts: [{ key: "size", value: { kind: "variantRef", name: machineName("Empty") } }],
         messages: [],
     })
 })
@@ -931,18 +932,18 @@ Deno.test("expr: a keyword send records a key/arg part", () => {
 Deno.test("expr: a unary postfix send records messages", () => {
     assertEquals(exprOf("Empty not"), {
         kind: "call",
-        receiver: { kind: "variantRef", name: "Empty" },
+        receiver: { kind: "variantRef", name: machineName("Empty") },
         parts: [],
         messages: ["not"],
     })
 })
 
 Deno.test("expr: `self` is a reference, not an operation", () => {
-    assertEquals(exprOf("self"), { kind: "ref", name: "self" })
+    assertEquals(exprOf("self"), { kind: "ref", name: machineName("self") })
 })
 
 Deno.test("expr: `aux name` records the reference form", () => {
-    assertEquals(exprOf("aux depth"), { kind: "ref", name: "aux depth" })
+    assertEquals(exprOf("aux depth"), { kind: "ref", name: machineName("aux depth") })
 })
 
 // ── Program shape (§4) ──────────────────────────────────────────────────────

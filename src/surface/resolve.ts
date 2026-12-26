@@ -1803,7 +1803,7 @@ function validatePrimary(
                 {
                     kind: "construction",
                     qualifier: primary.qualifier,
-                    variant: primary.name,
+                    variant: primary.name.text,
                     fields: [],
                 },
                 table,
@@ -1817,7 +1817,7 @@ function validatePrimary(
         // the name into the emitted core text, where it surfaces as one
         // whole-definition type error with no span and no name.
         case "opRef":
-            requireOperationName(primary.name, "reference", table, errors, scope)
+            requireOperationName(primary.name.text, "reference", table, errors, scope)
             return
         // A literal is matched text and names nothing.
         case "lit":
@@ -1828,7 +1828,7 @@ function validatePrimary(
         // and `self` names nothing in a fold arm or a map transform; see
         // `rejectUnintroducedReference`.
         case "ref":
-            rejectUnintroducedReference(primary.name, context, scope, table, errors)
+            rejectUnintroducedReference(primary.name.text, context, scope, table, errors)
             return
     }
 }

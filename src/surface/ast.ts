@@ -9,6 +9,35 @@
  * spans, diagnostics, and unparsing.
  */
 
+// ── Names ────────────────────────────────────────────────────────────────────
+
+/**
+ * Who supplied a name — the `@` / `:` distinction (`surface-grammar.md` §2.2.1).
+ *
+ * `@` is a **namespace**, not a note about who chose the name: `machine` names
+ * (`@self`, `@old`, `@result`, `@in`) denote values the machinery supplies and
+ * are never renameable, while `author` names belong to the program. The two never
+ * collide, which is why a variant field may be called `old` while `@old` still
+ * denotes the snapshot.
+ *
+ * Carrying this in the **type** rather than in the string's spelling is what makes
+ * the distinction checkable: `"old"` could be either, `{text: "old", space:
+ * "machine"}` cannot.
+ */
+export type NameSpace = "machine" | "author"
+
+/** One name and the namespace it belongs to. */
+export interface Name {
+    readonly text: string
+    readonly space: NameSpace
+}
+
+/** A name the program owns: an author-chosen binder or a declared operation. */
+export const authorName = (text: string): Name => ({ text, space: "author" })
+
+/** A name the machinery supplies: a clause slot, a read, the `in:` argument. */
+export const machineName = (text: string): Name => ({ text, space: "machine" })
+
 // ── Expressions (`grammar.ts`'s `expr`) ───────────────────────────────────────
 
 /**
@@ -74,7 +103,7 @@ export interface Lit {
 /** A `camelCase` name in expression position — a binding or a declared operation. */
 export interface Ref {
     readonly kind: "ref"
-    readonly name: string
+    readonly name: Name
 }
 
 /**
@@ -85,7 +114,7 @@ export interface Ref {
 export interface VariantRef {
     readonly kind: "variantRef"
     readonly qualifier?: string
-    readonly name: string
+    readonly name: Name
 }
 
 /**
@@ -118,7 +147,7 @@ export interface Paren {
 export interface OpRef {
     readonly kind: "opRef"
     readonly qualifier?: string
-    readonly name: string
+    readonly name: Name
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────

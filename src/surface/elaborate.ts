@@ -45,6 +45,7 @@ import type {
     FieldTransform,
     FoldDecl,
     MapDecl,
+    Name,
     Primary,
     SurfaceProgram,
 } from "./ast.ts"
@@ -1487,23 +1488,43 @@ function renderCall(
     return rendered
 }
 
+/**
+ * **The only place a surface name becomes emitted text.**
+ *
+ * Every name in a resolved surface program carries its namespace (`Name`), and
+ * every emitted name comes through here. That is deliberate: before this funnel
+ * the `ref` arm knew the `in -> in_` rename and the `opRef` arm did not, so when
+ * `in` stopped being a keyword the rename was silently skipped and the emitted
+ * body referenced a name the lambda did not bind. One funnel makes "forget a
+ * rename" unrepresentable rather than merely unlikely.
+ *
+ * The renames, and why each exists:
+ *
+ * - `Family`/`Self` are the recursive position; the core spells it as the
+ *   enclosing type's name (`lc.md` §5.2).
+ * - `in` is the fold's extra argument, renamed because the **core** reserves
+ *   `in` (`LC_RESERVED_WORDS`, its `let … in` delimiter).
+ * - A `map` transform's parameter stands for the field the handler binds, so it
+ *   renders as that field rather than as the name the author chose.
+ */
+function coreSpelling(name: Name, ctx: RenderCtx, qualifier?: string): string {
+    if (qualifier !== undefined) return `${qualifier} ${name.text}`
+    if (name.space === "machine") {
+        if (name.text === "in") return ctx.inBinding
+        return name.text
+    }
+    if (name.text === "Family" || name.text === "Self") return ctx.decl.name
+    if (ctx.alias !== undefined && name.text === ctx.alias.name) return ctx.alias.as
+    return name.text
+}
+
 /** Render a primary as core concrete syntax. */
 function renderPrimary(primary: Primary, ctx: RenderCtx): string {
     switch (primary.kind) {
         case "lit":
             return primary.text
         case "ref":
-            // `Family`/`Self` in expression position denote the recursive
-            // position; the core spells that as the enclosing type's name.
-            if (primary.name === "Family" || primary.name === "Self") return ctx.decl.name
-            // The fold's extra argument: same rename as its binder, or the two
-            // would disagree.
-            if (primary.name === "in") return ctx.inBinding
-            // A `map` transform's parameter stands for the field the handler
-            // binds, so it renders as that field rather than as the name the
-            // author chose.
-            if (ctx.alias !== undefined && primary.name === ctx.alias.name) return ctx.alias.as
-            return primary.name
+            return coreSpelling(primary.name, ctx)
         case "variantRef": {
             // A zero-field variant is a *construction* in the core, not a bare
             // name: `Empty` in the core's syntax is a variable reference, and
@@ -1512,7 +1533,7 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // (`grammar.ts`'s `construction`), so elaboration supplies the
             // parens.
             const owner = constructionOwner(primary, ctx)
-            return renderConstruction(owner, primary.name, [])
+            return renderConstruction(owner, primary.name.text, [])
         }
         case "construction": {
             // The core's construction is positional, so the named arguments are
@@ -1547,17 +1568,10 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // spelling that would not parse.
             //
             // A `map` transform's parameter arrives here: a bare lowercase name
-            // is an `opRef`, and the handler binds it under the field's name, so
-            // the rename applies before the qualifier question.
-            if (
-                ctx.alias !== undefined && primary.qualifier === undefined &&
-                primary.name === ctx.alias.name
-            ) {
-                return ctx.alias.as
-            }
-            return primary.qualifier === undefined
-                ? primary.name
-                : `${primary.qualifier} ${primary.name}`
+            // is an `opRef`, and the handler binds it under the field's name.
+            // Same funnel as a `ref`, so the rename cannot exist in one arm and
+            // not the other.
+            return coreSpelling(primary.name, ctx, primary.qualifier)
     }
 }
 
@@ -1622,12 +1636,13 @@ function constructionOwner(
     construction: {
         readonly qualifier?: string
         readonly variant?: string
-        readonly name?: string
+        readonly name?: string | Name
     },
     ctx: RenderCtx,
     constructionCarrier: DataType | undefined = ctx.constructionCarrier,
 ): DataType | undefined {
-    const named = construction.variant ?? construction.name ?? ""
+    const written = construction.variant ?? construction.name ?? ""
+    const named = typeof written === "string" ? written : written.text
     if (construction.qualifier !== undefined) {
         const type = ctx.published.get(construction.qualifier)
         return type instanceof DataType ? type : undefined
