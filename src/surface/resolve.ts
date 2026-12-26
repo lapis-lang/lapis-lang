@@ -1323,6 +1323,34 @@ function validateArmBindings(
         return
     }
 
+    // **Every binding must land on a field.** An arm head binds each field once,
+    // so the slots its bindings fill have to be exactly the variant's — which is
+    // what the arity check above already guarantees for a head that binds only
+    // labelled or shorthand binders.
+    //
+    // A binding reaches its slot two ways, and only one of them carries a claim
+    // to verify. `label: name` names a field outright, so a label the variant
+    // does not declare is a typo and is reported. `:name` is the shorthand — the
+    // name IS the field's, and a head may therefore rename by writing
+    // `label: name` instead — so it fills slots by position, and an explicit
+    // `label:` in the same head occupies the labelled one. A head is therefore
+    // ambiguous only where a shorthand follows a labelled binding without saying
+    // which slot it takes, and that is what `unknown-field` below catches.
+    const labelled = new Set(
+        fieldBindings
+            .filter((b) => b.label !== undefined && b.label !== b.name.text)
+            .map((b) => b.label as string),
+    )
+    for (const label of labelled) {
+        if (variant.fields.some((declared) => declared.name === label)) continue
+        errors.push({
+            reason: "unknown-field",
+            message: `the arm for "${variant.name}" binds a field "${label}", which the variant ` +
+                `does not declare — a labelled binding names its field, and this one declares ` +
+                `${variant.fields.map((f) => `\`${f.name}\``).join(", ")}`,
+        })
+    }
+
     // A `:`-marked binder introduces a name, so two of them in one head is the
     // same duplicate-introduction every other binding site rejects. It became
     // possible when the names stopped being the fields': field names are

@@ -2034,6 +2034,66 @@ Deno.test("resolve: an arm head names its binders freely", () => {
     )
 })
 
+Deno.test("elaborate: `label: name` binds by label, so a field can be renamed", () => {
+    // The label selects the field and the name is what the body reads. This is
+    // the spelling that makes a rename possible at all: the shorthand `:name`
+    // says the name IS the field's, so `:p` for field `pred` is rejected.
+    // Order carries no meaning, exactly as for the shorthand.
+    const source = (head: string) =>
+        `data Nat
+    Z
+    S pred: Family
+
+data M
+    X a: Nat b: Nat
+    fold f <out: Nat>
+        X ${head} -> y
+`
+    const { operations } = pipeline(source("a: x b: y"))
+    assertEquals(operations[0]?.definition, "\\e:M. fold [M] e { X(x y) -> y }")
+    // ...and the reordered spelling denotes the same handler.
+    const reversed = pipeline(source("b: y a: x"))
+    assertEquals(reversed.operations[0]?.definition, operations[0]?.definition)
+})
+
+Deno.test("elaborate: `label: _` discards a field by name", () => {
+    // A bare `_` carries no name, so it can only discard the field in the
+    // position it was written. `label: _` says which field it means, which is
+    // the form a reordered head needs.
+    const source = (head: string) =>
+        `data Nat
+    Z
+    S pred: Family
+
+data M
+    X a: Nat b: Nat
+    fold f <out: Nat>
+        X ${head} -> y
+`
+    const { operations } = pipeline(source("a: _ b: y"))
+    assertEquals(operations[0]?.definition, "\\e:M. fold [M] e { X(a y) -> y }")
+    const reversed = pipeline(source("b: y a: _"))
+    assertEquals(reversed.operations[0]?.definition, operations[0]?.definition)
+})
+
+Deno.test("resolve: a labelled binding must name a declared field", () => {
+    // The label is a claim, so a name the variant does not declare is a typo.
+    // The shorthand makes no claim — its name IS the field's — which is why
+    // this fires for `nope: y` and not for `:x`.
+    const labelled = `data A
+    X a: Any b: Any
+    fold f <out: Any>
+        X nope: y b: y -> y
+`
+    assertEquals(reasonsOf(labelled).filter((r) => r === "unknown-field"), ["unknown-field"])
+    const shorthand = `data A
+    X a: Any b: Any
+    fold f <out: Any>
+        X :x :y -> x
+`
+    assertEquals(reasonsOf(shorthand), [])
+})
+
 Deno.test("resolve: an arm head may reorder its binders", () => {
     // `X :b :a -> b` binds `b` to the FIRST field, so the body computes field 1
     // under a name the declaration spells `b`. That is a visible authorial

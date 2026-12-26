@@ -655,6 +655,25 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         })
         return or(
             seq(hws1, char(":"), this.binderName()).map(([, , name]) => shorthand(name as string)),
+            // `label: name` — the label selects field `label` and `name` is what
+            // the body reads. One colon separates two different things, so this
+            // is the spelling for a rename and there is no second marker to
+            // spell (`distance: d`, never `distance: :d`).
+            seq(hws1, ident, char(":"), hws, this.binderName()).map(([, label, , , name]) =>
+                ({
+                    name: authorName(name as string),
+                    label: label as string,
+                }) as Binding
+            ),
+            // `label: _` discards a field **by name**, which bare `_` cannot do:
+            // a discard carries no name to be keyed by, so only this form states
+            // which field it means (`surface-grammar.md` §4.1).
+            seq(hws1, ident, char(":"), hws, underscore).map(([, label]) =>
+                ({
+                    name: authorName("_"),
+                    label: label as string,
+                }) as Binding
+            ),
             // A bare `_` discards the field in the position it is written, which
             // is the one remaining place position still carries meaning: it has
             // no name to be keyed by.
