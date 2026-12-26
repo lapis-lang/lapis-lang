@@ -1219,6 +1219,66 @@ export interface TypeCases<T> {
 }
 
 /**
+ * Whether `type` is `ancestor` or descends from it through `<:`.
+ *
+ * The directional form the registry's pattern re-claim needs: only a
+ * *descendant* re-claims an inherited name, so a caller that reached for the
+ * symmetric test here would silently re-point an ancestor's entry at its child.
+ *
+ * Chain identity is object identity — `parent` links are published instances.
+ * That is the right test for the *chain*, and it is not the declaration test:
+ * two builds that share a declaration are `equals` (see `inSameFamily`), but
+ * neither is in the other's chain.
+ *
+ * Cycle-guarded, because a malformed hierarchy must not hang the lattice.
+ */
+export function descendsFrom(
+    type: DataType | CodataType,
+    ancestor: DataType | CodataType,
+): boolean {
+    const seen = new Set<DataType | CodataType>()
+    let current: DataType | CodataType | null = type
+    while (current !== null) {
+        if (current === ancestor) return true
+        if (seen.has(current)) return false
+        seen.add(current)
+        current = current.parent
+    }
+    return false
+}
+
+/**
+ * Whether two carriers are related by `<:` — one is the other, or one descends
+ * from the other through a declared chain.
+ *
+ * This is the family premise of `S-Data-Width`/`S-Data-Depth` and
+ * `S-Codata-Width`/`S-Codata-Depth` (`lc.md` §4.2–§4.3): width and depth relate
+ * carriers *within* one family and never relate two declarations, however alike
+ * their member sets are.
+ *
+ * **The declared chain only, by construction.** The test is instance identity,
+ * because a `parent` link really is a link between two published types. The
+ * `equals` case — two builds that share one declaration — is *not* included
+ * here, and deliberately: `isSubtype` runs `S-Refl` **before** it dispatches on
+ * kind, so a pair of the same type is already admitted by `equals` and never
+ * reaches this premise. Repeating the test here would be a second, unreachable
+ * definition of the same judgement — the "stated in two places, enforced in one"
+ * shape this repository tracks.
+ *
+ * That also means the reading of `~`'s reflexive case is unobservable through
+ * the subtype relation: `equals`-by-name and identity agree on every pair that
+ * reaches this function, because a pair they disagree on is admitted earlier.
+ * The one caller that *can* see the difference is the registry's pattern
+ * re-claim, which needs the strict, directional form — see `descendsFrom`.
+ */
+export function inSameFamily(
+    a: DataType | CodataType,
+    b: DataType | CodataType,
+): boolean {
+    return descendsFrom(a, b) || descendsFrom(b, a)
+}
+
+/**
  * A case table that must name every kind — the opt-in exhaustive form.
  *
  * `TypeCases` with `default` removed and every remaining arm required. It is

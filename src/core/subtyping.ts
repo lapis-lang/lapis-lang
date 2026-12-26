@@ -16,6 +16,7 @@ import {
     CodataType,
     DataType,
     FunType,
+    inSameFamily,
     IntersectionType,
     isDeclaredTypeKind,
     isTypeKind,
@@ -187,10 +188,19 @@ export function isSubtype(
 }
 
 /**
- * S-Data-Width + S-Data-Depth combined.
+ * S-Data-Width + S-Data-Depth combined, within one family.
  *
  * Width: more variants = subtype (T has all of T's variants, possibly more).
  * Depth: field narrowing = subtype (T's field types <: T's field types).
+ *
+ * The family premise (`lc.md` §4.2, `T ~ T'`) comes first: two declarations are
+ * related only when one descends from the other through `<:`. Shape alone
+ * relates nothing — two unrelated carriers that happen to declare the same
+ * variants in the same field order are not interchangeable, which is what makes
+ * this relation agree with `equals`'s declaration test. Because `allVariants()`
+ * walks the parent chain, a declared child's member set already contains its
+ * parent's, so the premise only ever *rejects*: every case width should admit
+ * still reaches the walk below.
  *
  * The guarded assumption `α <: T'` is handled by checking field types
  * recursively with the assumption that the recursive position is already
@@ -203,6 +213,8 @@ function isDataTypeSubtype(
     super_: DataType,
     delta: TypeVarEnv,
 ): boolean {
+    if (!inSameFamily(sub, super_)) return false
+
     const subVariants = sub.allVariants()
     const superVariants = super_.allVariants()
 
@@ -237,17 +249,24 @@ function isDataTypeSubtype(
 }
 
 /**
- * S-Codata-Width + S-Codata-Depth combined.
+ * S-Codata-Width + S-Codata-Depth combined, within one family.
  *
  * Width: more observers = subtype (T has all of T's observers, possibly more).
  * Depth: observer type narrowing = subtype (T's observer types <: T's,
  * contravariant).
+ *
+ * The same family premise as the data case (`lc.md` §4.3), for the same reason.
+ * It does not touch protocol conformance: a protocol is the intersection of its
+ * members, so satisfying one is `S-And-Intro`'s structural judgement, not a
+ * width comparison between two `ν`-types.
  */
 function isCodataTypeSubtype(
     sub: CodataType,
     super_: CodataType,
     delta: TypeVarEnv,
 ): boolean {
+    if (!inSameFamily(sub, super_)) return false
+
     const subObservers = sub.allObservers()
     const superObservers = super_.allObservers()
 

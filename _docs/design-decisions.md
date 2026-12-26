@@ -843,24 +843,95 @@ silently answers with whichever registered last.
 - **`DataType.equals` still compares names, and should be aligned when the module system lands.**
   This is deliberate rather than an oversight, but it is the last place where "same name" still
   means "same type", so it is recorded as a follow-up with its constraints:
-  - **It does not currently change subtyping.** `S-Refl` uses `equals`, but `isDataTypeSubtype` is
-    _structural_ — it matches variants by name and compares field types — so two same-named
-    instances are already mutual subtypes, and `S-Refl` is redundant for data types. Aligning
-    `equals` to identity therefore leaves the subtyping relation alone.
+  - **It does not currently change subtyping.** `isDataTypeSubtype` is family-scoped (see §"Data and
+    codata subtyping are family-scoped"), so a pair from two _different_ declarations is unrelated
+    whatever its shape, and `S-Refl`'s `equals` is what relates a type to itself. The claim that
+    `S-Refl` is "redundant for data types" held only under the structural reading and no longer
+    does. Aligning `equals` to identity would therefore narrow the relation for same-named instances
+    — exactly the module question below — rather than leaving it alone.
   - **The one place to re-check is the σ-fixpoint.** `fold`'s convergence test is
     `(a, b) => a.equals(b)` (`typing_grammar.ts`), so two same-named instances flowing through one
     fold would stop converging. That is a module-time concern, not a today one.
-  - **A structural relation across module instances is itself a question.** If `Lists Num` and
-    `Lists String` both export a shape-identical `List`, `isDataTypeSubtype` says each is a subtype
-    of the other. Whether that is wanted (structural typing) or not (nominal, with the instance as
-    the name's scope) is the same scope decision §12.24 leaves open — do not settle it by changing
+  - **A family across module instances is itself a question.** If `Lists Num` and `Lists String`
+    both export a shape-identical `List`, the two are distinct _instantiations_ of one declaration —
+    a family-scoped relation says related if an instantiation is a declaration, unrelated if it is
+    not. Whether it is, is the scope decision §12.24 leaves open — do not settle it by changing
     `equals` alone.
-  - **`equals` is a structural test, identity is a separate notion.** The follow-up should ask
-    whether the two concepts need separate predicates rather than merging them, since `equals` is
-    also used for display and deduplication.
-  - **Which verdict is right is its own question.** Whether the data subtype relation is meant to be
-    structural (shape decides) or nominal/family-scoped (a shared declaration decides) is tracked
-    separately — `overview.md` §12.79.
+  - **`equals` is a display-and-deduplication test, identity is a separate notion.** The follow-up
+    should ask whether the two concepts need separate predicates rather than merging them, since
+    `equals` is also used for display and deduplication. Under the family-scoped relation `equals`
+    is the declaration test the subtype relation agrees with, so the question is narrower than it
+    was.
+  - **Which verdict is right is settled.** The data subtype relation is family-scoped (a shared
+    declaration decides) — `overview.md` §12.79, closed by the decision above.
+
+## Data and codata subtyping are family-scoped
+
+`S-Data-Width`/`S-Data-Depth` (`lc.md` §4.2) and `S-Codata-Width`/`S-Codata-Depth` (§4.3) compare
+member sets and carry **no carrier condition**, so the implemented relation is structural. Two
+unrelated types with the same shape were mutual subtypes while `equals` called them different — the
+same question answered two ways (`overview.md` §12.79).
+
+- **The rule.** Two carriers are related only when they **share a declaration**: they are the same
+  declared type, or one is a declared descendant of the other through `<:`. Width and depth then
+  apply _within_ that family. `Alpha` and `Beta` with identical shapes are unrelated;
+  `Point3 <:
+  Point2` is admitted, and width decides the rest.
+- **Why family-scoped rather than nominal.** Nominal says "the same declaration", which is this rule
+  minus the `<:` chain — and the chain is how the language already teaches data types are related
+  (`overview.md` §2.4). Family-scoped is the rule that makes `<:` meaningful instead of redundant;
+  nominal would need a second mechanism to admit a declared descendant.
+- **Why not structural (make `equals` agree with `isSubtype` instead).** `join` is _defined_ by
+  `isSubtype` (`subtyping.ts`: `if (isSubtype(s,t)) return t`), so under a structural relation
+  `join` must return one of its operands. A nominal `equals` then makes the lattice's own answer
+  fail its own equality test, and `join`/`meet` stay order-dependent (`join(A,B) = B` but
+  `join(B,A) = A` for two shape-identical carriers). Structural typing also erases the distinction
+  the language is built on: a value carries a reference to the type instance it inhabits
+  specifically so two instances of one name stay apart. The structural option is the expensive one,
+  not the cheap one.
+- **`equals` does not change, and the premise does not restate it.**
+  `DataType.equals`/`CodataType.equals` compare names, and `isSubtype` runs `S-Refl` on that test
+  **before** dispatching on kind — so "the same type" is already decided before the family premise
+  is consulted. `~` is therefore the declared chain alone, and adding an `equals` term to it would
+  be a second, unreachable definition of a judgement that already has one. A consequence worth
+  stating: the reflexive reading is **unobservable** through the subtype relation, because
+  name-equality and instance-identity agree on every pair that reaches the premise (a pair they
+  disagree on is admitted earlier). The recorded follow-up in §"A value carries the identity of the
+  type it inhabits" — align `equals` to identity — is a **separate** question about module
+  instances, not this one, and its constraint "do not settle it by changing `equals` alone" still
+  holds.
+- **The change is a pure restriction.** `allVariants()`/`allObservers()` already walk the parent
+  chain, so a declared child's member set is a superset of its parent's and width already admits
+  `child <: parent`; same-declaration pairs are admitted by reflection. Every case the spec wants
+  accepted passes today, so the carrier premise can only ever _reject_. The only observable change
+  is that unrelated same-shaped carriers stop being mutual subtypes.
+- **The positive case is not yet reachable from the surface.** `<:` is parsed, validated, then
+  discarded, so `DataType.parent` is `null` for every surface declaration and a declared descendant
+  inherits nothing (`#86`). The chain half of the premise is therefore exercised only by types built
+  directly at the type layer, as the tests do. This decision agrees with #86's model — a declared
+  descendant is a family member — but nothing enforces it end to end until #86 lands; the rule is
+  written so that it starts holding the moment `parent` is populated, with no second edit.
+- **Codata is included, and must be.** A protocol is the intersection of its members (`lc.md` §2.1:
+  `σ ∧ τ` is the protocol-conformance type), so `data`-style `S-Codata-Width` admits any unrelated
+  behavior that happens to declare the required observers — for a protocol that is the _feature_.
+  Protocols are not `CodataType`s today (`behavior`/`protocol` have no production,
+  `src/surface/grammar.ts`), so including codata forecloses nothing the protocol story needs.
+  Deciding data alone would leave the relation nominal for `data` and structural for `behavior`,
+  which is the original defect one kind over.
+- **The cost, stated.** Unrelated carriers cannot both appear in one expression's join, so a fold
+  whose arms disagree across families now infers `Any` and is reported by §"A fold's result type is
+  declared or inferred" rather than silently joining. That is the intended outcome — a declared
+  `out:` was already required to accept a cross-family arm, and the diagnostic names the arm.
+- **What this does not decide.** Whether a module _instantiation_ is a declaration for this purpose
+  (`Lists Num`'s `List` vs `Lists String`'s `List`). That is module scope (`overview.md` §12.24) and
+  is deferred; both readings are reachable, since an instance boundary is exactly where "one
+  declaration" stops being obvious.
+- **What it does not fix.** The open/closed recursion question (`#102`, `overview.md` §12.14) is
+  separate: `isSubtype` still has no `FamilyType` arm, so a field whose type is the μ-bound does not
+  relate to its carrier. The family premise makes `#102`'s third acceptance criterion (an unrelated
+  carrier at a closed recursive position) _pass_ by rejecting the pair outright, but `#102`'s
+  positive case — a declared descendant's closed `rest` relating to an ancestor's open `rest` —
+  still needs the `Family` resolution. Landing this decision does not close `#102`.
 
 ## Elaboration has a verdict
 
