@@ -176,6 +176,41 @@ Symbolic and named operators are the same thing: a name for a declared fold (`su
 §2.1). This section pins **which** folds the prelude has and what each is declared over;
 `elaboration.md` §2.4 pins how the symbolic spelling elaborates.
 
+**A signature spells `Self`, not the carrier's name.** `Self` resolves to the declaring type, and a
+literal type name resolves to that same type, so `<out: Self>` inside `data Nat` and `<out: Nat>`
+declare one signature twice — verified: the `in:` and `out:` slots are the _identical_ `DataType`
+handle either way. `Self` is the spelling every table below uses, for two reasons that are about
+reading the source rather than about typing. It does not repeat the name of the declaration it sits
+inside, and it cannot disagree with that declaration: a fold moved or renamed with its type keeps
+`Self` correct where a copied name goes stale. A result of **another** type names that type
+(`equals` answers `Bool`).
+
+**`Family` means something in a variant field and nowhere else.** It is the μ-bound reference that
+makes a declaration recursive — the one position where it denotes anything a value can have. It is a
+keyword, so the type grammar admits it in any type position (`surface-grammar.md` §2.5), and
+elaboration refuses it there: `out: Family` states a result no arm can produce, and `in: Family` a
+parameter no caller could supply, so a signature rejects both with the remedy named
+(`elaboration.md` §4.4, `overview.md` §12.91). A bare `Family` or `Family Cₖ(…)` in an arm body is
+outside the language for a third reason — `Family` is not a term and not a construction qualifier,
+and only a declared type name qualifies a construction (`surface-grammar.md` §2.5). "Accepted by the
+grammar, rejected by elaboration" is the accurate statement; the name is not unspellable.
+
+**`Self` has one meaning per scope, and all of them are a carrier.** In a `data` declaration it is
+the declaring type; in a `behavior` it is the codata self-reference; in a `protocol` member it is
+the conforming type, which the protocol cannot name (`elaboration.md` §3.3). No scope makes it the
+recursive field, so `Self` never does `Family`'s job (overview §12.108).
+
+**A `data` declaration is read bottom-up, and that is what `Family` marks.** The declaration is an
+inductive definition — the variant with no recursive field is the base, and every other is built
+from already-built parts — so the _values_ and the _fold_ run leaves-first even though the text
+reads top-down (`lc.md` §5.2, `semantics.md` §5). `Family` is the marker for that orientation: a
+field declared over it holds `α` of the μ-term, which is why a fold's arm receives the
+**already-folded** result and the operation never names itself. Reading the declaration top-down
+instead is what makes `Family` look like a synonym for the type's name and `Self` look like it
+should be the variant; both readings are wrong, and §3.2 shows the fold that tells them apart. A
+`behavior` is the mirror image — ν is the greatest fixpoint, and its generators run
+outermost-observer first (`lc.md` §5.3).
+
 ### 3.1 `Int` — arithmetic and comparison
 
 | Symbolic | Named         | Signature               | Laws                                                              |
@@ -241,6 +276,14 @@ exercises. Five things about the spelling are load-bearing:
   `Cons({ head, tail }, other) { return Cons({ head, tail: tail(other) }); }` — `tail` is the folded
   result, so for a `family`-valued fold it is a value to apply, not a computation to redo. There is
   no partially applied continuation, and no `value:` form in the data path.
+- **`Family` in that position is not a synonym for the declaration's name.** Both spellings parse
+  and both build the same values, so the difference surfaces only in a fold whose result is another
+  type: with `fold count <out: Nat>`, `Cons :head :tail -> Nat Succ pred: tail` elaborates to
+  `#Nat Succ(tail)` — `tail` is a `Nat`, because a `Family` field binds σ. Declaring the field
+  `tail: List` instead makes it a `List` sub-value: the same arm is rejected, and recursing over it
+  (`tail length`) is a self-reference `Ω` forbids (`lc.md` §2.5). So the field type decides whether
+  the fold's induction exists at all. `overview.md` §12.12 records the distinction as open versus
+  closed recursion; `Family` is the open spelling and is not replaceable by the carrier's name.
 - **A construction's fields are its selector.** `Succ` declares one field, `pred`, so `Succ pred:`
   is the only spelling of a `Succ` construction; `Succ value: …` is a different, undeclared
   constructor.
@@ -280,15 +323,15 @@ Declared because the corpus's canonical examples depend on them and none was eve
 
 ### 3.5 `List` — accessors and construction
 
-| Name       | Signature       | Notes                                                          |
-| ---------- | --------------- | -------------------------------------------------------------- |
-| `isEmpty`  | `<out: Bool>`   | `Nil -> True`, `Cons _ _ -> False`                             |
-| `notEmpty` | `<out: Bool>`   | `<out: Bool>`, a default over `isEmpty`: `self isEmpty not`    |
-| `first`    | `<out: Any>`    | partial on `Nil` — a `demands:` clause, so **deferred** (§5.1) |
-| `tail`     | `<out: Family>` | partial on `Nil`, same                                         |
-| `size`     | `<out: Int>`    | `Nil -> 0`, `Cons _ :rest -> 1 + rest`                         |
-| `length`   | `<out: Int>`    | alias of `size`, pending §12.33                                |
-| `,`        | `cons`          | `a , b` builds `Cons head: a rest: b`                          |
+| Name       | Signature     | Notes                                                          |
+| ---------- | ------------- | -------------------------------------------------------------- |
+| `isEmpty`  | `<out: Bool>` | `Nil -> True`, `Cons _ _ -> False`                             |
+| `notEmpty` | `<out: Bool>` | `<out: Bool>`, a default over `isEmpty`: `self isEmpty not`    |
+| `first`    | `<out: Any>`  | partial on `Nil` — a `demands:` clause, so **deferred** (§5.1) |
+| `tail`     | `<out: Self>` | partial on `Nil`, same                                         |
+| `size`     | `<out: Int>`  | `Nil -> 0`, `Cons _ :rest -> 1 + rest`                         |
+| `length`   | `<out: Int>`  | alias of `size`, pending §12.33                                |
+| `,`        | `cons`        | `a , b` builds `Cons head: a rest: b`                          |
 
 `first`/`tail`'s partiality is the reason they are listed but not yet runnable: their domain
 restriction is a `demands:` contract, and contracts are contract elaboration (`elaboration.md` §5),

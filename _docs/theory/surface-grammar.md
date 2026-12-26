@@ -446,13 +446,19 @@ reference ::= "self" | "Family" | "Self"
 The three bare keywords are machinery-supplied names whose meaning is fixed by where they appear;
 the three prefixed forms take an operand and are the recursion-scheme reads.
 
-| Form             | Names                                 | Operand                         | Where it has a meaning      |
-| ---------------- | ------------------------------------- | ------------------------------- | --------------------------- |
-| `self`           | the instance an operation was sent to | none                            | an unfold generator         |
-| `Family`, `Self` | the recursive position                | none                            | any expression              |
-| `old f`          | the raw pre-fold sub-node at `f`      | **a binder in scope**           | a `<para>` fold's arm       |
-| `prev f`         | the previous fold result at `f`       | **a binder in scope**           | a `<histo>` fold's arm      |
-| `aux d`          | the auxiliary fold's result           | **an operation on the carrier** | a fold declaring `<aux: …>` |
+| Form     | Names                                 | Operand                         | Where it has a meaning                                   |
+| -------- | ------------------------------------- | ------------------------------- | -------------------------------------------------------- |
+| `self`   | the instance an operation was sent to | none                            | an unfold generator                                      |
+| `Family` | the recursive position                | none                            | a **variant field's type**; refused in a signature       |
+| `Self`   | the carrier of the enclosing scope    | none                            | a **spec record's** type; a field parses but is rejected |
+| `old f`  | the raw pre-fold sub-node at `f`      | **a binder in scope**           | a `<para>` fold's arm                                    |
+| `prev f` | the previous fold result at `f`       | **a binder in scope**           | a `<histo>` fold's arm                                   |
+| `aux d`  | the auxiliary fold's result           | **an operation on the carrier** | a fold declaring `<aux: …>`                              |
+
+> **The last two cells record intent, not current behaviour.** A field typed `Self` parses and
+> elaborate rejects nothing, so `tail: Self` silently means the carrier rather than the recursive
+> position — [#201](https://github.com/lapis-lang/lapis-lang/issues/201). A `Family` in a `protocol`
+> member is stated above but unenforced, because `protocol` has no production (§9's status row).
 
 **`old` and `prev` take a binder, not a field.** The operand is read in the enclosing body's scope,
 the same names the body may otherwise read. A binder is the author's own name and need not match its

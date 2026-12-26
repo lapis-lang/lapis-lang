@@ -485,7 +485,7 @@ The spec record appears after a fold/unfold/map name. Entries are either `key: v
 <para>
 <histo, out: Int>
 <aux: #length, out: Int>
-<out: Family, properties: (distributive: #sum)>
+<out: Self, properties: (distributive: #sum)>
 ```
 
 ```mermaid

@@ -660,6 +660,188 @@ Deno.test("elaborate: a fold whose arms all produce `out:` still installs", () =
     assertEquals(result.operations[0]?.resultType.toString(), "Bool")
 })
 
+Deno.test("elaborate: a fold's `out:` names a carrier, and every spelling of one works", () => {
+    // A result that is the fold's own carrier is the corpus's most common shape —
+    // `append`, `tail`, `double` — and the three spellings are one signature:
+    // `Self` resolves to the declaring type, a literal name resolves to the same
+    // handle, and an omitted `out:` infers it from the arms. Asserted on the type
+    // *identity* rather than its printed name, because a name would also be
+    // produced by a definition that resolved something else and stringified
+    // alike.
+    const list = (spec: string) =>
+        `data List
+    Nil
+    Cons head: Any tail: Family
+    fold append ${spec}
+        Nil -> Cons head: in tail: Nil
+        Cons :head :tail -> Cons head: head tail: tail
+`
+    for (
+        const spec of ["<in: Any, out: Self>", "<in: Any, out: List>", "<in: Any>"]
+    ) {
+        const { operations, types, opRegistry } = pipeline(list(spec))
+        const carrier = types.find((t) => t.name === "List")
+        const op = operations[0]
+        assertEquals(op?.paramTypes[0], carrier, `the carrier is the first parameter: ${spec}`)
+        assertEquals(op?.resultType, carrier, `\`${spec}\` names the carrier as its result`)
+        // The `Ω` entry must agree, or the verdict is about a different operation
+        // than the one the program calls.
+        assertEquals(opRegistry.unique("append")?.resultType, carrier)
+        // The `in:` argument is a second parameter of its declared type; the
+        // receiver is never replaced by it.
+        assertEquals(op?.paramTypes.length, 2, `\`${spec}\` keeps the receiver: ${spec}`)
+        assertEquals(op?.paramTypes[1]?.toString(), "Any", `the \`in:\` type: ${spec}`)
+    }
+})
+
+Deno.test("elaborate: a carrier-result fold computes, so the second list is not dropped", () => {
+    // The semantic half. A definition that installs and types but ignores the
+    // extra argument would satisfy every assertion above, so the property tested
+    // is the one `append` names: the argument lands at the END of the receiver,
+    // where "prepend" and "drop" both give a different list.
+    //
+    // The appended element has to be distinguishable from the receiver's own for
+    // that property to hold: with an element that also occurs in the receiver,
+    // append and prepend render the same term and the assertion passes for the
+    // wrong definition. `Marker.M` is a value of `Any` that no other position
+    // holds, so `Cons(M(), Cons(Nil(), Nil()))` can only be append.
+    const { registry, opRegistry } = pipeline(`data Marker
+    M
+
+data List
+    Nil
+    Cons head: Any tail: Family
+    fold append <in: Any, out: Self>
+        Nil -> Cons head: in tail: Nil
+        Cons :head :tail -> Cons head: head tail: tail
+`)
+    const appended = (term: string) =>
+        [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ].map((v) => v.renderSource()).join("")
+
+    assertEquals(appended("#append(Nil(), M())"), "Cons(M(), Nil())")
+    assertEquals(
+        appended("#append(Cons(M(), Nil()), Nil())"),
+        "Cons(M(), Cons(Nil(), Nil()))",
+    )
+})
+
+Deno.test("elaborate: `out: Family` is refused, and the message names the rule", () => {
+    // The corpus's old spelling. `Family` is the μ-bound reference inside a field,
+    // so no arm can produce it; the point of the assertion is that the diagnostic
+    // sends the author to `out:` rather than to a body that is already correct.
+    const result = elaborateVerdictOf(`data List
+    Nil
+    Cons head: Any tail: Family
+    fold double <out: Family>
+        Nil -> Nil
+        Cons :head :tail -> Cons head: head tail: tail
+`)
+    assertEquals(result.ok, false)
+    assertEquals(result.operations.length, 0)
+    assertEquals(result.opRegistry.unique("double"), undefined)
+    const message = result.errors[0]?.message ?? ""
+    assert(message.includes("Family"), `expected the declared type named: ${message}`)
+    assert(message.includes("Self"), `expected the remedy named: ${message}`)
+    assert(
+        !message.includes("which is not <:"),
+        `the generic message sends the reader to the body: ${message}`,
+    )
+})
+
+Deno.test("elaborate: `out: Family` is refused even when every arm returns the raw field", () => {
+    // The escape the per-arm premise cannot see. `T-Fold` types a recursive field
+    // as σ, so with `out: Family` every arm returns a value *of* σ and the premise
+    // accepts: `Wrap :x -> x` does exactly that, and the declaration installs as
+    // `Box → Family`. What that costs is a result no caller can use — `Family` is
+    // the μ variable, so no inhabitant of `Box` is `<: it` — and a declaration
+    // whose every variant is recursive is uninhabited, which is the only shape in
+    // which the emitted signature is even vacuously satisfiable. Refused at the
+    // declaration instead, because the signature is the defect, not any one arm.
+    const result = elaborateVerdictOf(`data Box
+    Wrap x: Family
+    fold unwrap <out: Family>
+        Wrap :x -> x
+`)
+    assertEquals(result.ok, false)
+    assertEquals(result.opRegistry.unique("unwrap"), undefined)
+    const message = result.errors[0]?.message ?? ""
+    assert(message.includes("`fold unwrap`"), `expected the declaration named: ${message}`)
+    assert(message.includes("Family"), `expected the declared type named: ${message}`)
+    assert(message.includes("Self"), `expected the remedy named: ${message}`)
+})
+
+Deno.test("elaborate: `in: Family` is refused, and the message names the rule", () => {
+    // The parameter side of the same scoping error. A signature has no μ binder
+    // above it, so `Family` there denotes a variable nothing binds. Without this
+    // check the declaration still fails, but through the core's own comparison of
+    // two `TypeVar` objects and as `parameter type Family does not match the
+    // declared Family` — which reads as a bug in the checker.
+    const result = elaborateVerdictOf(`data List
+    Nil
+    Cons head: Any tail: Family
+    fold f <in: Family, out: Any>
+        Nil -> Nil
+        Cons :head :tail -> Nil
+`)
+    assertEquals(result.ok, false)
+    assertEquals(result.opRegistry.unique("f"), undefined)
+    const message = result.errors[0]?.message ?? ""
+    assert(message.includes("`fold f`"), `expected the declaration named: ${message}`)
+    assert(message.includes("`in: Family`"), `expected the slot named: ${message}`)
+    assert(message.includes("`Self`"), `expected the remedy named: ${message}`)
+    assert(
+        !message.includes("does not match the declared"),
+        `the core's round-trip message leaked through: ${message}`,
+    )
+})
+
+Deno.test("elaborate: `in: Family` is refused on a map too, and names the kind", () => {
+    // The fold's guard is only half the surface: a `map` takes the same `in:`
+    // argument through the same emission path, so a fold-only check leaves the
+    // map reporting the core's `parameter type Family does not match the declared
+    // Family` while the fold gets the rule. Asserted separately because the two
+    // call sites are independent.
+    const result = elaborateVerdictOf(`data List
+    Nil
+    Cons head: Any tail: Family
+    map bump <in: Family, out: Self>
+        head :h -> h
+`)
+    assertEquals(result.ok, false)
+    const message = result.errors[0]?.message ?? ""
+    assert(message.includes("`map bump`"), `expected the map named, not a fold: ${message}`)
+    assert(message.includes("`in: Family`"), `expected the slot named: ${message}`)
+    assert(message.includes("`Self`"), `expected the remedy named: ${message}`)
+    assert(
+        !message.includes("does not match the declared"),
+        `the core's round-trip message leaked through: ${message}`,
+    )
+})
+
+Deno.test("elaborate: a self-call in an arm is refused, so the corpus's old body cannot return", () => {
+    // `Cons :head :tail -> … (tail append: in)` was the other half of the corpus's
+    // spelling, and correcting `out:` alone would leave it. `Ω`'s acyclicity rule
+    // (`lc.md` §2.5) is what refuses it, and `semantics.md` §5 states the
+    // consequence: a handler that re-sends the operation by name reintroduces a
+    // termination obligation with no syntactic witness.
+    const result = elaborateVerdictOf(`data List
+    Nil
+    Cons head: Any tail: Family
+    fold append <in: Any, out: Self>
+        Nil -> Cons head: in tail: Nil
+        Cons :head :tail -> Cons head: head tail: (tail append: in)
+`)
+    assertEquals(result.ok, false)
+    assertEquals(result.operations.length, 0)
+    assert(
+        (result.errors[0]?.message ?? "").includes("self-reference"),
+        `expected the acyclicity rule named: ${result.errors[0]?.message}`,
+    )
+})
+
 Deno.test("elaborate: an operation's declared signature agrees with its definition", () => {
     // The `Ω` seal requires a definition to type as `paramTypes → resultType`.
     // A surface elaboration that produces both must therefore be self-consistent,

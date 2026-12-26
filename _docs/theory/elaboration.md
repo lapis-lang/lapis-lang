@@ -138,8 +138,8 @@ pattern-carrier `data` type. There is no second category: no `nil`, no reserved 
 | `True`                              | `True()`                             | Named variant construction of `Bool = μ α. (True \| False)`; spelled as the variant itself                                                                                                                     |
 | `False`                             | `False()`                            | Named variant construction of `Bool`                                                                                                                                                                           |
 | `self`                              | `self`                               | The current instance variable. Bound by an unfold generator (`lc.md` §3.1); a **fold** handler is built from the variant's fields alone, so an arm that reads `self` names nothing (`surface-grammar.md` §4.1) |
-| `Family`                            | `α` (the μ-bound type variable)      | Resolved to the recursive self-reference                                                                                                                                                                       |
-| `Self`                              | `α` (the ν-bound type variable)      | Resolved to the corecursive self-reference                                                                                                                                                                     |
+| `Family`                            | `α` (the μ-bound type variable)      | The recursive position inside a **variant field**; no other position resolves it — not a term, not a construction qualifier, not a signature type (`surface-grammar.md` §2.5)                                  |
+| `Self`                              | `α` (the ν-bound type variable)      | The carrier of the scope reading it: the declaring type in a `data`/`behavior`, the conforming type in a `protocol` member; never the recursive field (§3.3)                                                   |
 | `old f`                             | see §4.1 (paramorphism elaboration)  | Not a direct core term                                                                                                                                                                                         |
 | `prev f`                            | see §4.2 (histomorphism elaboration) | Not a direct core term                                                                                                                                                                                         |
 | `aux fold`                          | see §4.3 (zygomorphism elaboration)  | Not a direct core term                                                                                                                                                                                         |
@@ -508,6 +508,15 @@ Elaborates to a constraint `Eq` requiring a fold `equals : Self → Bool` on the
 a fold `notEquals : Self → Bool` whose **default** is the body above. The `satisfies:` clause on a
 data/behavior declaration adds the constraint: `τ satisfies Eq` becomes `τ <: Eq` (intersection type
 in the core, see [`lc.md`](./lc.md) §4).
+
+**A member's `Self` is the conforming type.** A protocol declares no type, so a member cannot name
+its carrier the way a fold inside a `data` body does: `<in: Self>` means the type that satisfies the
+constraint, resolved per conformer. This is the one scope where `Self` is not known at the
+declaration — and it is why a protocol member is a signature rather than a definition. `Family` is
+**not** available here: it is the μ-bound recursive field of a variant, and a protocol has no
+variants, so a signature has no μ binder for it to refer to (`prelude.md` §3). Stated rather than
+enforced: `protocol` has no production in `src/surface/grammar.ts`, so no member's `in:` is checked
+today (`surface-grammar.md` §9's status row, `overview.md` §12.15).
 
 **A member is a signature; the body is optional.** The kind keyword is required (`fold`, `unfold`,
 `map`, `merge`, `scan`) because the kind fixes what may be defaulted — see the table in
@@ -918,8 +927,31 @@ produce a value its field cannot hold, which the definition's own type check rej
 `Family` is never a result type. It is the μ-bound type variable — the recursive position inside a
 field — and no value of a type is `<: Family`, so `out: Family` is rejected as naming no data type
 at all. A self-map names its carrier (`out: IntList`) or spells `Self`, which resolves to the
-declaring type: both work, and a fold may omit `out:` to infer the arms' LUB. The corpus's
-`out: Family` is [#180](https://github.com/lapis-lang/lapis-lang/issues/180).
+declaring type: both work, and a fold may omit `out:` to infer the arms' LUB. **`Self` is the
+spelling the corpus uses** — `prelude.md` §3 states the convention and why it wins over repeating
+the carrier's name.
+
+**`Family` is not a term, in either sense.** It resolves in a field's **type** position and nowhere
+else. A bare `Family` in an arm body elaborates to the _carrier's name_ — `Cons(head tail) -> List`
+— which is a type where the arm owes a value, so the definition fails its own type check. A
+construction qualified by it has no production at all: only a declared type name qualifies a
+construction, so it is a parse failure rather than a diagnostic. `Self` fares no better in a body,
+for the same reason: it is a type, not a value. Naming the carrier is what qualifies a construction
+(`List Nil`), and it is the only spelling (`surface-grammar.md` §2.5).
+
+**The rejection is not only the per-arm premise.** `T-Fold` types a recursive field as σ, so with
+`out: Family` an arm returning that field produces a value _of_ σ and the premise accepts: every arm
+of `Wrap :x -> x` does exactly that, and the emitted `Box → Family` would install. Elaboration
+therefore refuses the declaration outright, before the premise can pass it — the signature is the
+defect, not any one arm (`src/surface/elaborate.ts`, `familyResultMessage`).
+
+A `map` reaches the same conclusion by a different route and with a different message. A map
+rebuilds its result carrier variant by variant, so it needs a carrier whose variants it can iterate;
+a non-`DataType` `out:` is refused there by the same check that refuses `Any` and `Nothing`, which
+names the slot and suggests omitting it (`src/surface/elaborate.ts`, `elaborateMap`). A fold needs
+no variants to exist — it dispatches on the receiver's — so `out: Family` reaches the arms, and it
+is the σ that cannot be named; that verdict is `familyResultMessage`'s. Both rest on `out:` naming a
+carrier; they are two checks, not one check reached two ways.
 
 **`in:` is the map's extra argument, and a transform reads it.** `scale` needs its factor, so a map
 takes one exactly as a fold does: one more lambda around the whole fold, so
@@ -1015,11 +1047,11 @@ one's, so a map taking `in:` is excluded as unsound.
 **Involutory Cancellation:** If an operation is declared `properties: [involutory]`, consecutive
 pairs in a merge pipeline cancel: `merge(#f, #f, #rest)` → `merge(#rest)`.
 
-**Horner Fusion:** If a fold `foldInner` declares `properties: [distributive:foldOuter]` and
-`out: Family`, then `merge(#foldInner, #foldOuter)` is a validated Horner pair. The composition is
-sequential: `foldInner(args)` runs first (producing an intermediate structure), then `foldOuter()`
-is applied to the result. This is algebraically equivalent to `instance.foldInner(args).foldOuter()`
-but grouped under a single named operation.
+**Horner Fusion:** If a fold `foldInner` declares `properties: [distributive:foldOuter]` and its
+result is the carrier it is declared in (`out: Self`), then `merge(#foldInner, #foldOuter)` is a
+validated Horner pair. The composition is sequential: `foldInner(args)` runs first (producing an
+intermediate structure), then `foldOuter()` is applied to the result. This is algebraically
+equivalent to `instance.foldInner(args).foldOuter()` but grouped under a single named operation.
 
 > **Every rule on this page is specified, not implemented (overview §12.42, #128).** Seven are
 > listed above — three compositions (hylomorphism, prepromorphism, metamorphism) and the four fusion
@@ -1137,10 +1169,11 @@ rescue wrapper.
 **Surface:**
 
 ```lapis
-fold append <in: Any, out: Family>
-    ensures self old result -> result size = old size + 1
+fold append <in: Any, out: Self>
+    ensures self old result in -> result size = old size + 1
 
-    ...
+    Empty -> Push value: in rest: Empty
+    Push :value :rest -> Push value: value rest: rest
 ```
 
 **Elaboration:** After the body runs, the ensures clause is checked:
@@ -1349,7 +1382,9 @@ If the child does not redeclare the operation, the parent's properties are inher
 
 ```lapis
 data ExtendedColor <: Color
-    Yellow Orange Purple
+    Yellow
+    Orange
+    Purple
     fold toHex
         Yellow -> '#FFFF00'
         ...

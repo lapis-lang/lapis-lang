@@ -328,14 +328,13 @@ data IntList
         Nil -> 0
         Cons :head :tail -> head + tail
 
-    fold scaleEach <in: Int, out: Family, properties: (distributive: #sum)>
-        Nil :x -> Family Nil
-        Cons :head :tail :x -> Family Cons head: head * x tail: (tail scaleEach: x)
+    map scaleEach <in: Int, out: Self, properties: (distributive: #sum)>
+        head :h -> h * in
 
     merge scaledSum <#scaleEach, #sum>
 ```
 
-`scaleEach` multiplies every element by `x` and rebuilds the list. `sum` adds up the elements.
+`scaleEach` multiplies every element by `in` and rebuilds the list. `sum` adds up the elements.
 `merge scaledSum <#scaleEach, #sum>` composes them.
 
 Normally, this would build an intermediate scaled list, then sum it — two traversals, one
