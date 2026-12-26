@@ -96,49 +96,58 @@ positions, and one meaning in each:
 Because `discard` is not an `ident`, a field, an operation, a spec key, and a clause binding can
 none of them be named `_`. That is what makes the arm-head rule sound rather than permissive.
 
-### 2.2.1 The binder marker `:`
+### 2.2.1 The binder markers `:` and `@`
 
-A head that binds an **author-chosen** name writes it after a marker:
+A head introduces names, and each one is written after a marker that says **which namespace it
+belongs to**:
 
 ```
-binder   ::= ":" name | "_"
-name     ::= ident | self | in | old | prev | aux | Family | Self
+binder   ::= ":" name            (* the author's *)
+           | "@" machineName     (* the machine's *)
+           | name ":" name       (* the author's, for a named field *)
+           | name ":" "_"        (* discard that named field *)
+           | "_"                 (* discard the field in this position *)
 ```
 
-The keyword alternative is exactly the set a body can read: the `reference` production (§2.9) spells
-`self`, `Family`, `Self`, `old`, `prev` and `aux`, and `in` is read as its own keyword. They are
-admitted so that `reserved-binding-name` can reject them at the name, which is a better diagnostic
-than a parse failure at the colon. **Every other keyword is a parse error** — `X :data` would bind a
-value the body has no spelling for, so admitting it would be silent permissiveness rather than a
-feature.
+**`@` is a namespace, not a note about who picked the name.** The machine supplies `self`, `in`,
+`old`, `prev` and `aux`, and `@self` / `@in` / `@old` denote those values wherever they appear; a
+bare `self`, `in` or `old` is an ordinary identifier the program owns. That is the whole point of
+the sigil: the two namespaces never collide, so a variant field may be called `in` while `@in` still
+means the fold's argument, and `ensures @self @old @result -> @old size` reads the snapshot twice
+with no ambiguity.
 
-The marker's job is to say **that a name here is a binder, not a send** — the question every head's
-spelling has to answer, because the same juxtaposition means a call on a body's side of the arrow:
+**The five words are therefore not reserved.** They could not name a field, an operation, an arm
+binder or a declaration for as long as they were keywords, and nothing needed them to be: a machine
+value is spelled `@name`, which no user name can be. `Family` and `Self` stay reserved, because they
+are **type** references rather than bindings (`RESERVED_DECLARATION_NAMES`); a head that binds one
+is `reserved-binding-name`.
 
-- **`:name`** — a binder. Position alone ties it to a slot, so the head carries no claim about what
-  the slot is called elsewhere. An arm binder, an unfold arm's seed, a `map` transform's parameter,
-  **and a contract clause's slots (`§4.5`) are all this.**
-- **A bare name** — the declaration supplies it, or a position that is not a head at all.
-- **`_`** — introduces nothing, so nothing marks it. It stays bare everywhere.
+**An arm head is label-keyed, and a clause head is too.** A binding names the field it fills —
+`X :a :b` and `X :b :a` denote the same handler, and the emitter normalizes to the declaration's
+order — so a head's order carries no meaning. `:name` is the shorthand: the name **is** the field's,
+which is why `X :p` over a field called `a` is `unknown-field` rather than a rename. A head that
+wants another name writes the label:
 
-**Every head marks its binders, and that is the one rule.** A clause head was previously bare on the
-argument that its slots are machinery names the author only reads — but _who chose the name_ is not
-the question a head's spelling answers. A head is a binder list, so `ensures :self :old :result ->`
-reads as a head for exactly the reason `M :a :b ->` does, and marking is what keeps `old` from being
-read as the prefix of a paramorphism read.
+```lapis
+Cons :head :tail -> head                       (* shorthand: names are the fields' *)
+Cons tail: t head: h -> h                      (* labelled: order free, renamed *)
+Cons head: _ tail: t -> t                      (* discard a field by name *)
+```
 
-**Why a marker rather than juxtaposition.** Without it, `M :a :b -> a b` spells two different things
-with one juxtaposition: `M a b` was a _pattern over the declaration_ — each binder being the field's
-own name — while `a b` is a send. That made the head read like a construction's selector, which is
-order-insensitive because each part names its slot (§2.8), while behaving positionally. The marker
-ends the resemblance: a head that says `M :x :y` makes no claim about the declaration's names, so
-nothing about it suggests the declaration's order.
+`_` alone discards the field in the position it was written. It carries no name, so it is the one
+binder that cannot be keyed by a label; `label: _` is the form a reordered head needs.
 
-**The token is free.** `:` is not in the symbolic-operator alphabet (§2.3) and is not an `ident`
-start, so a leading colon has exactly one possible reading. It cannot be confused with a keyword
-part's trailing colon (`contents: 3`) because **position** discriminates — the same principle that
-separates a prefix constructor from an infix operation (`design-decisions.md` §"Symbolic operation
-names").
+**A `@name` binding is a machine parameter, not a field.** It is extra to the variant's field count
+(`X :a :b @in` binds two fields and a parameter), and it carries no label because it names no field.
+That is why the head is where an arm declares which machine values its body may read: a fold
+declaring `<para>` makes `@old` _available_, and the arm that reads it writes `@old` in its head, so
+a reader never has to scan the spec record to know what a body may use (§4.1).
+
+**The tokens are free.** `:` and `@` are each outside the symbolic-operator alphabet (§2.3) and are
+not `ident` starts, so a leading one has exactly one possible reading. `:` cannot be confused with a
+keyword part's trailing colon (`contents: 3`) because **position** discriminates — the same
+principle that separates a prefix constructor from an infix operation (`design-decisions.md`
+§"Symbolic operation names").
 
 ### 2.3 Symbolic operation names
 
@@ -211,9 +220,14 @@ keyword ::= "data" | "behavior" | "protocol" | "relation" | "query" | "io"
           | "fold" | "unfold" | "map" | "merge" | "scan" | "satisfies"
           | "demands" | "ensures" | "rescue"
           | "invariant"
-          | "self" | "in" | "old" | "prev" | "aux"
           | "Family" | "Self"
 ```
+
+**`self`, `in`, `old`, `prev` and `aux` are not here.** They were, and that was the defect §2.2.1
+records: reserving a word so a body could read it also took it from every field, operation, arm
+binder and declaration. The machine's values are spelled `@self` / `@in` / `@old f` now, and a bare
+one of the five is an ordinary identifier. `Family` and `Self` stay, because they are **type**
+references and no binding may shadow one.
 
 The list is closed and carries no value spellings: there is no `true`, `false`, or `nil` keyword,
 and no special-value form in any expression position. Those names are only reachable as declared
@@ -225,7 +239,7 @@ and a clause is `clauseKind names -> expr`, so `demands self -> f` was byte-iden
 readings whenever `demands` were a legal `ident`, and no lookahead could separate two alternatives
 consuming the whole same sequence. **The binder marker removed that** — a transform is now
 `ident ":" name -> expr`, so its second token is `:`, and no clause-shaped head can be read as a
-transform (`demands :self -> f` and `demands self -> f` are different token sequences). The
+transform (`demands @self -> f` and `demands self -> f` are different token sequences). The
 reservation is kept anyway, for two reasons that do not depend on the ambiguity: it makes a clause
 visibly distinct from a transform at the very first token, so a reader never has to count to the
 `:`; and releasing the names would make a field, operation, or `map` named `demands` legal while
@@ -484,39 +498,37 @@ positional and no fold takes them that way.
 A reference is a **primary** that names a value directly rather than by construction or send:
 
 ```
-reference ::= "self" | "Family" | "Self" | "old"
-            | "old" ident | "prev" ident | "aux" ident
+reference ::= "Family" | "Self"
+            | "@" "self" | "@" "in"
+            | "@" ("old" | "prev" | "aux") ident
 ```
 
-The bare keywords are machinery-supplied names whose meaning is fixed by where they appear; the
-three prefixed forms take an operand and are the recursion-scheme reads.
+**Every machinery value is `@`-marked, and that is what keeps one token to one meaning.** `old`,
+`prev`, `aux`, `self` and `in` are ordinary identifiers (§2.5), so an unmarked `old f` is a bare
+reference followed by a name — already a unary send — and admitting a read as well would give those
+tokens two derivations meaning different things. Marking the read gives each exactly one.
 
-**`old` is bare only where a clause head binds `:old`, and prefixed everywhere else.** A clause
-head's `:` marker (§4.5) is what makes the slot a _name_: `ensures :self :old :result -> …` puts
-`old` in the body's scope, so a bare `old` is a value and `old size` is a **send to the snapshot** —
-the same shape as `result size`. Outside such a body `old` has no bare derivation, and `old f` is
-the paramorphism read.
+The same reason applies inside a clause. `@old` there is the **slot** the head declares, and
+`@old f` would be the read — but a clause runs once per call rather than once per subterm, so it has
+no raw sub-node, no prior result and no companion for a read to name. The resolver therefore rejects
+a read in a clause body: the form parses, and the rejection says why.
 
-The two readings cannot be offered at one position: a bare reference followed by a name is already a
-unary send (`in p` sends `p` to `in`), so admitting the bare form beside the prefix one would give
-`old p` two derivations meaning different things — one reading the raw sub-node, the other sending
-`p` to the snapshot. So a clause body takes the bare reading and derives **no** prefixed one, and an
-arm the reverse.
+| Form      | Names                                 | Operand                         | Where it has a meaning                                                                                  |
+| --------- | ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Family`  | the recursive position                | none                            | a **data variant field's** type; refused in a signature                                                 |
+| `Self`    | the carrier of the enclosing scope    | none                            | a **spec record's** type and a **`behavior` observer's** recursive position; rejected in a `data` field |
+| `@self`   | the instance an operation was sent to | none                            | a **contract clause's** body, where the head declares it                                                |
+| `@in`     | the fold's `in:` argument             | none                            | an arm or transform body of a declaration with `in:`                                                    |
+| `@old`    | the pre-call snapshot                 | none                            | a **contract clause's** body, where the head declares it (§4.5)                                         |
+| `@old f`  | the raw pre-fold sub-node at `f`      | **a binder in scope**           | a `<para>` fold's arm, where the head declares `@old`                                                   |
+| `@prev f` | the previous fold result at `f`       | **a binder in scope**           | a `<histo>` fold's arm, where the head declares `@prev`                                                 |
+| `@aux d`  | the auxiliary fold's result           | **an operation on the carrier** | a fold declaring `<aux: …>`, where the head declares `@aux`                                             |
 
-**The exclusion is the whole family, not the word `old`.** `old`, `prev` and `aux` are one
-production (`prefixedReadProd`), so a position either admits all three or none: a clause admits
-none, because it runs once per call rather than once per subterm, and gating `old` alone is what
-once left `aux d` readable in a clause while `old p` silently meant a send.
-
-| Form     | Names                                 | Operand                         | Where it has a meaning                                                                                                          |
-| -------- | ------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `self`   | the instance an operation was sent to | none                            | an unfold generator                                                                                                             |
-| `Family` | the recursive position                | none                            | a **data variant field's** type; refused in a signature                                                                         |
-| `Self`   | the carrier of the enclosing scope    | none                            | a **spec record's** type, a `protocol` member's, and a **`behavior` observer's** recursive position; rejected in a `data` field |
-| `old`    | the pre-call snapshot                 | none                            | a **contract clause's** body, where the head binds it (§4.5)                                                                    |
-| `old f`  | the raw pre-fold sub-node at `f`      | **a binder in scope**           | a `<para>` fold's arm                                                                                                           |
-| `prev f` | the previous fold result at `f`       | **a binder in scope**           | a `<histo>` fold's arm                                                                                                          |
-| `aux d`  | the auxiliary fold's result           | **an operation on the carrier** | a fold declaring `<aux: …>`                                                                                                     |
+**A read is declared where it is used.** An arm head is the body's whole scope (§4.1), so a fold
+declaring `<para>` makes `@old` _available_ rather than readable without saying so: the arm that
+reads it writes `@old` beside its fields, and an arm whose variant has no recursive field declares
+nothing. That is the same rule a clause head follows (§4.5), applied to the other head kind — a
+reader sees in one line what a body may use.
 
 > **A `data` variant field resolves to the recursive position or to nothing.** `Family` is the only
 > spelling of "a value of the type being declared", and both other spellings of that carrier —
@@ -529,7 +541,7 @@ once left `aux d` readable in a clause while `old p` silently meant a send.
 
 **`old` and `prev` take a binder, not a field.** The operand is read in the enclosing body's scope,
 the same names the body may otherwise read. A binder is the author's own name and need not match its
-field's spelling (§2.2.1), so `Push :v :r -> old r` reads the raw sub-node of the second field by
+field's spelling (§2.2.1), so `Push :v :r -> @old r` reads the raw sub-node of the second field by
 the name the head gave it — `old rest` over that head names nothing, because `rest` is not a binder
 there. This is the reason the operand cannot be specified as "a field of the carrier": after the
 binder marker, a head makes no claim about the declaration's names.
@@ -567,13 +579,12 @@ diagnostic beside the word that is wrong.
 `<histo>` fold names the prior result, and `aux d` names the companion, on the same terms they do in
 an arm (`elaboration.md` §5.2, §5.3).
 
-**In a clause body `old` is the slot the head bound, and the read is not derivable there.**
-`ensures :self :old :result -> …` puts `old` in the body's scope (§4.5), and `elaboration.md` §5.2
-applies the body to `(old, result, val)`, so `old size` is a **send to the snapshot**, exactly as
-`result size` sends to `result`. That is what the corpus writes (`result size = old size - 1`).
-Because the bare form is the slot, a clause body does not derive the prefixed read — the one
-capability the arrangement gives up, and the reason the marker is what decides the reading rather
-than the body's position.
+**In a clause body `@old` is the slot the head declared, and a read has no subject there.**
+`ensures @self @old @result -> …` puts `@old` in the body's scope (§4.5), and `elaboration.md` §5.2
+applies the body to `(old, result, val)`, so `@old size` is a **send to the snapshot**, exactly as
+`@result size` sends to `@result`. That is what the corpus writes (`@result size = @old size - 1`).
+`@old f` parses there too, and the resolver rejects it: a clause runs once per call rather than once
+per subterm, so it has no raw sub-node for a read to name.
 
 ---
 
@@ -660,8 +671,8 @@ column is exact, not merely deeper, so a pair at any other depth does not parse:
 ```lapis
 fold roots <aux: #discriminant, out: QuadraticRoots>
     Coeffs :a :b :c -> Roots
-        plus: (((b negate) + ((aux discriminant) sqrt)) / (2 * a))
-        minus: (((b negate) - ((aux discriminant) sqrt)) / (2 * a))
+        plus: (((b negate) + ((@aux discriminant) sqrt)) / (2 * a))
+        minus: (((b negate) - ((@aux discriminant) sqrt)) / (2 * a))
 ```
 
 That column is what L1 already means by "continuation lines are indented further": the pairs sit
@@ -686,21 +697,22 @@ fields. Nothing else can be introduced — there is no `let … in`, no `name ::
 initialised-slot block. In particular a fold's `in:` argument is **not** an arm binding: it is a
 keyword the body reads directly, so the head does not name it.
 
-**A fold arm's head is a pattern: each binder is a name the author chose, and position ties it to a
-field.** The `i`th `:`-marked binder _is_ the `i`th field, and its name is the author's —
-`M :a :b -> a` reads the first field. That is sound rather than lossy because the emitter builds the
-handler from the same binders the typing read (`armBinderNames`), so no rule can disagree about
-which slot a name denotes.
+**A fold arm's head is label-keyed: a binding names the field it fills.** `:name` is the shorthand —
+the name **is** the field's — so `M :a :b` and `M :b :a` denote the same handler and the emitted
+argument list is always the declaration's order. That is what makes reordering a head mean what it
+reads like, and it is the same property a construction's selector has (§2.8). The two therefore
+agree, which is what the marker was for.
 
-**A binder is not the field's name.** `M :x :y -> x` is legal and reads field `a`; the head makes no
-claim about the declaration's spelling, which is what the marker (§2.2.1) is for. The consequence is
-that a head may **reorder** its binders — `M :b :a -> b` reads field `a` — and that is a visible
-authorial choice rather than a contradiction, since nothing promised the names were the fields'.
+**A rename writes the label.** `:name` states that the name is the field's, so a head that wants
+another name says which field it means: `M a: x b: y` binds field `a` to `x` and field `b` to `y`,
+in any order. A label the variant does not declare is `unknown-field`, because the label is a claim
+and a wrong one is a typo; the shorthand makes no claim, which is why `:x` is not checked against
+the field set.
 
-**This is where an arm head and a construction differ, and why the marker earns its keep.** A
-construction's selector names each slot (`x: …`), so it is order-insensitive (§2.8). An arm head is
-a bare positional list of binders, so its order _is_ its meaning. Before the marker, a head spelled
-`M a b` looked like the former and was the latter; now it looks like what it is.
+**A `@name` binder is a machine parameter.** It names no field, so it is extra to the variant's
+field count and carries no label; `M :a :b @in` binds two fields and the fold's argument. That is
+also how an arm declares what its body may read (§2.9): the fold declaring `<para>` makes `@old`
+available, and the arm that reads it writes it here.
 
 **The declaration an arm is checked against is the fold's carrier's.** A `fold` is declared inside
 the type it folds, so its carrier is fixed by where it sits, and a variant name is not unique across
@@ -712,6 +724,10 @@ slots the head never wrote — an arity nothing then checks (overview §12.83).
 `_` discards a field without naming it, so a partial pattern is `Cons _ :rest -> rest` rather than
 an abbreviated name. It is the only binder that introduces nothing, which is why it is the only one
 that takes no marker (§2.2.1) — a discard is not an act of naming.
+
+A bare `_` carries no name to be keyed by, so it discards the field **in the position it was
+written**. `label: _` says which field it means (`Cons tail: _ head: :h`), which is the form a
+reordered head needs.
 
 A discard names nothing, so nothing can read it: a body that writes `_` is a parse failure, not a
 reference to the discarded field. The slot it leaves is the emitter's to spell, and it prefers the
@@ -739,7 +755,7 @@ receives the value under the name `in`, which the body reads directly:
 
 ```lapis
 fold add <in: Self, out: Self>
-    Zero -> in
+    Zero -> @in
     Succ :pred -> Succ pred: pred
 ```
 
@@ -751,7 +767,7 @@ is a keyword, it cannot name a variant field, so no field can collide with it.
 **The `in:` value is a lambda binding, not a handler binding.** The elaborated definition is
 `λe:<declaring type>. λ<core-name>:<in-type>. fold_T e {…}` (`elaboration.md` §3.1), so the binder
 encloses the whole fold and is visible in every arm's body. The handler's positional binding list
-holds only the variant's fields — `Zero -> in` emits `Zero() -> <core-name>`, because the value is
+holds only the variant's fields — `Zero -> @in` emits `Zero() -> <core-name>`, because the value is
 already in scope from the enclosing lambda and the core's `E-Fold` supplies no value for it (`lc.md`
 §3.1). The `<core-name>` is not `in`: the core reserves that word (`LC_RESERVED_WORDS`, its
 `let … in` delimiter), so elaboration chooses a core-legal spelling that also avoids the arm's own
@@ -769,7 +785,7 @@ fold size <out: Any>
 
 fold f <aux: #size, out: Any>
     Nil -> Nil
-    Cons :length :rest -> (aux size)       /* the companion fold, not the binder */
+    Cons :length :rest -> (@aux size)       /* the companion fold, not the binder */
 ```
 
 An arm binding a value as `size` therefore has no way to read it as `size` inside `aux size` — the
@@ -817,11 +833,11 @@ data Quadratic
         Coeffs :a :b :c -> (b * b) - (4 * a * c)
 
     fold roots <aux: #discriminant, out: QuadraticRoots>
-        demands :self -> self hasRealRoots
+        demands @self -> self hasRealRoots
 
         Coeffs :a :b :c -> Roots
-            plus: (((b negate) + ((aux discriminant) sqrt)) / (2 * a))
-            minus: (((b negate) - ((aux discriminant) sqrt)) / (2 * a))
+            plus: (((b negate) + ((@aux discriminant) sqrt)) / (2 * a))
+            minus: (((b negate) - ((@aux discriminant) sqrt)) / (2 * a))
 ```
 
 Two details in that snippet are load-bearing rather than stylistic. `b negate` is a **suffix** send,
@@ -989,8 +1005,8 @@ The two bodies are therefore the same shape, and a clause sits at the same colum
 
 ```
 fold size <out: Nat>
-    demands :self -> Zero
-    ensures :self :old :result -> result
+    demands @self -> Zero
+    ensures @self @old @result -> result
 
     Zero -> Zero
     Succ :pred -> Succ :pred
@@ -1018,12 +1034,19 @@ factor. No other key in the spec record is read by any pass.
 
 ```
 contractClause ::= clauseKind ␣ clauseSlot* ␣ "->" ␣ armBody
-clauseSlot     ::= ":" name | "_"
+clauseSlot     ::= "@" machineName | "_"
 ```
 
-**A clause head is the same binder list an arm head is.** Its slots carry the `:` marker for the
-reason every head does (§2.2.1): a head is a binder position, so juxtaposition inside it never means
-a send, and `:old` is a _name_ rather than the keyword that begins a paramorphism read.
+**A clause head's slots are machine names, so they carry `@`.** The head is a binder position, so
+juxtaposition inside it never means a send (§2.2.1); `@` says something further — that the name is
+one the machinery supplies rather than one the author chose. `@old` is therefore the snapshot's
+identity and is **not** renameable: `@snapshot` is `clause-name`, because a slot is identified by
+its label, not by where it sits.
+
+This is what makes `:in` and `@in` different things rather than two spellings of one. A fold writes
+`in: <type>` in its spec record to declare the argument, and a clause head writes `@in` to receive
+it; an author may separately have a _field_ called `in`, which an arm binds with `:in`. The two
+never collide, because one is in the machine's namespace and the other is in the program's.
 
 A clause's body is applied to the arguments the machinery passes it, so its head **is** that
 argument list: one name per argument. The set is closed and per kind, and — because each name
@@ -1031,9 +1054,9 @@ identifies its argument — the head is compared as a **set**, so its order carr
 
 | Kind      | Slots                    | Applied to                                         |
 | --------- | ------------------------ | -------------------------------------------------- |
-| `demands` | `:self`                  | `demands_check(self)` (§5.1)                       |
-| `ensures` | `:self` `:old` `:result` | `ensures_check(self, old, result, val)` (§5.2)     |
-| `rescue`  | `:self` `:err` `:retry`  | `rescue_handler(self, err, args, retry_fn)` (§5.3) |
+| `demands` | `@self`                  | `demands_check(self)` (§5.1)                       |
+| `ensures` | `@self` `@old` `@result` | `ensures_check(self, old, result, val)` (§5.2)     |
+| `rescue`  | `@self` `@err` `@retry`  | `rescue_handler(self, err, args, retry_fn)` (§5.3) |
 
 **The operation's `in:` argument is the last slot, and only where the declaration has one**, which
 §5.2 spells `val`. `rescue` keeps `retry` last: a retry is not an argument the machinery passes but
@@ -1041,9 +1064,9 @@ the closure the handler returns, so it belongs where the body's result does, and
 sits before it.
 
 ```
-demands :self -> self size > 0
-ensures :self :old :result -> result size = old size + 1
-rescue :self :err :in :retry -> err
+demands @self -> self size > 0
+ensures @self @old @result -> result size = old size + 1
+rescue @self @err @in @retry -> err
 ```
 
 **The slots are all required, including one a body does not read.** `rescue` declares `retry` in the
@@ -1058,12 +1081,10 @@ invisible. A head that names nothing makes no name readable, and `in:` being dec
 `in` in a clause body — the head has to write it. Writing the names is the point: the head is the
 only place a reader can see what the body may use.
 
-**Every slot is readable, and a marked slot takes a send.** Marking is what makes this work: `:old`
-binds the name, so `old size` in the body is a **send to the snapshot** — the same shape as
-`result size` — which is what `elaboration.md` §5.2's application to `(old, result, val)` requires.
-A slot the head does not bind is `unknown-operation`, on the same terms `in` already is:
-`demands
-:self -> old` has no snapshot to read.
+**Every slot is readable, and a `@`-slot takes a send.** The marker binds the name, so `@old size`
+in the body is a **send to the snapshot** — the same shape as `@result size` — which is what
+`elaboration.md` §5.2's application to `(old, result, val)` requires. A slot the head does not
+declare is `unknown-operation`: `demands @self -> @old` has no snapshot to read.
 
 **A body's `old` is the slot, and a clause derives no prefixed read at all.** The distinction is
 shape, not position: a clause head binds `old`, so a bare `old` is a value and `old p` **sends `p`
@@ -1079,13 +1100,13 @@ the pre-call snapshot wherever it is written. `ensures self result old` is there
 as `ensures self old result`, not a swap that reads the wrong argument — name to argument is a total
 function and never consults position.
 
-**A clause head takes a machinery name; an arm head does not.** `ensures :self :old :result` is
-legal and `Cons :h :old` is `reserved-binding-name`. The difference is what the name _is_: a clause
-slot's name identifies which argument the machinery passes, so `old` there is the argument's own
-name rather than a binding the author chose — the marker says only "binder, not send" (§2.2.1). An
-arm head's binders are the author's, read only inside their own arm, so a machinery name there would
-shadow the read for that arm and is rejected at the name. §4.2 owns that rule; the two are not the
-same check, which is why sharing `bindings()` does not make them the same verdict.
+**What a clause head may declare is closed by kind; an arm head declares what its scheme provides.**
+`ensures @self @old @result` is legal and `@extra` is `unknown-operation`; an arm head declares
+`@in`, `@self`, and the reads its fold's spec record enables. The difference is what the name _is_:
+a clause slot identifies which argument the machinery passes, so its set is fixed by `kind` and the
+table above enumerates it, while an arm's parameters depend on what the declaration declares —
+`<para>` enables `@old`, no scheme enables nothing. Both are the machine's namespace, and neither
+admits an author name: `:h` in an arm binds a field, and a clause slot is not the author's to name.
 
 **This is the construction rule read at a clause head.** A construction's selector names each slot
 (`x: … y: …`), so it is order-insensitive (§2.8); so is a clause head, for the same reason — each

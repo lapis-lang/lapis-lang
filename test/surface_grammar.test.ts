@@ -1041,6 +1041,37 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
  * it asserts only the one fact it can decide, over every ```` ```lapis ````
  * fence and `.lapis` fixture under `_docs/` and `examples/`.
  */
+Deno.test("corpus: no doc teaches an unmarked machinery read or clause slot", () => {
+    // `old f` / `prev f` / `aux d` are the reads and `@old f` is the only spelling
+    // now; a clause head's slots are `@self`/`@old`/`@result`. Both are cheap to
+    // state and easy to drift, and the drift is invisible: an unmarked read still
+    // parses, as a send, so a stale example teaches a different meaning rather
+    // than failing.
+    const bareRead = /(?:->|\()\s*(old|prev|aux)\s+[a-z_][A-Za-z0-9_]*/m
+    const colonSlot = /^\s*(demands|ensures|rescue)\s+:[a-z]/m
+    const offenders: string[] = []
+    const roots = ["../_docs", "../_docs/theory", "../_docs/users", "../examples"]
+    for (const root of roots) {
+        let names: string[]
+        try {
+            names = [...Deno.readDirSync(new URL(root, import.meta.url))].map((e) => e.name)
+        } catch {
+            continue
+        }
+        for (const name of names) {
+            if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
+            if (name === "issue211-plan.md") continue
+            const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
+            if (!bareRead.test(text) && !colonSlot.test(text)) continue
+            offenders.push(`${root}/${name}`.replace("../", ""))
+        }
+    }
+    assertEquals(
+        offenders,
+        [],
+        `these docs teach a spelling the grammar no longer has: ${offenders.join(", ")}`,
+    )
+})
 Deno.test("corpus: no doc teaches a bare clause head", () => {
     // `clauseKind`, then one or more bare lowercase slots, then the arrow.
     const bareHead =

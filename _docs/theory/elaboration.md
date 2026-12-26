@@ -410,7 +410,7 @@ operation takes the receiver and **at most one** `in:` value. So an operation's 
 
 The extra lambda's _name_ is fixed by the machinery, and the core never sees it in a handler's
 binding list: an arm head binds exactly the variant's fields, while the `in:` value is supplied as
-`in` and read from the body (`surface-grammar.md` §4.1). That is why `Zero -> in` elaborates to
+`in` and read from the body (`surface-grammar.md` §4.1). That is why `Zero -> @in` elaborates to
 `λe:T. λ<core-name>:T. fold_T e { Zero() -> <core-name>, … }` with no change to the core's `E-Fold`.
 The `<core-name>` is not `in`: the core reserves that word (`LC_RESERVED_WORDS`, its `let … in`
 delimiter) and admits only `[A-Za-z0-9_]` in an identifier, so elaboration picks a core-legal
@@ -722,7 +722,7 @@ A paramorphism gives the handler both the folded result _and_ the raw sub-node (
 ```lapis
 fold pop <para>
     Empty -> Empty
-    Push :value :rest -> value , old rest
+    Push :value :rest -> value , @old rest
 ```
 
 **Elaboration:** The fold's result type becomes a pair `(Result, Raw)`:
@@ -958,7 +958,7 @@ takes one exactly as a fold does: one more lambda around the whole fold, so
 
 ```lapis
 map wrap <in: Nat, out: Box>
-    contents c -> in
+    contents c -> @in
 ```
 
 elaborates to `λe:Box. λin_:Nat. fold_Box e { Box(contents) → #Box Box(in_) }` — a two-parameter
@@ -1138,10 +1138,10 @@ comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.1.
 
 ```lapis
 fold pop <para, out: List>
-    demands :self -> self size > 0
+    demands @self -> self size > 0
 
     Empty -> Error signal: 'Cannot pop empty stack'
-    Push :value :rest -> value , old rest
+    Push :value :rest -> value , @old rest
 ```
 
 **Elaboration:** The fold body is wrapped in a guard:
@@ -1170,7 +1170,7 @@ rescue wrapper.
 
 ```lapis
 fold append <in: Any, out: Self>
-    ensures :self :old :result :in -> result size = old size + 1
+    ensures @self @old @result @in -> result size = old size + 1
 
     Empty -> Push value: in rest: Empty
     Push :value :rest -> Push value: value rest: rest
@@ -1200,7 +1200,7 @@ declares one. EnsuresError _is_ caught by rescue.
 
 ```lapis
 fold pop <in: Any, out: List>
-    rescue :self :err :in :retry -> err
+    rescue @self @err @in @retry -> err
 
     ...
 ```

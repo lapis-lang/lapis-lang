@@ -131,7 +131,7 @@ data Nat
     Succ pred: Family
 
     fold add <in: Nat, out: Nat, properties: (associative, commutative, identity: Zero)>
-        Zero -> in
+        Zero -> @in
         Succ :pred -> Succ pred: pred
 ```
 
@@ -253,7 +253,7 @@ data Stack
 
     fold pop <para>
         Empty -> Empty
-        Push :value :rest -> value , old rest
+        Push :value :rest -> value , @old rest
 ```
 
 `Stack` is a data type with two variants: `Empty` (no fields) and `Push` (a value and a recursive
@@ -300,7 +300,7 @@ data Nat
     Succ pred: Family
 
     fold add <in: Nat, out: Nat, properties: (associative, commutative, identity: Zero)>
-        Zero -> in
+        Zero -> @in
         Succ :pred -> Succ pred: pred
 
 (Nat Succ pred: (Nat Succ pred: (Nat Succ pred: Nat Zero))) add (Nat Zero)
@@ -507,12 +507,12 @@ data Stack
         rest: Family
 
     fold pop <para, out: List>
-        demands :self -> self size > 0
-        ensures :self :old :result -> result size = 2
-        rescue :self :err :retry -> err
+        demands @self -> self size > 0
+        ensures @self @old @result -> result size = 2
+        rescue @self @err @retry -> err
 
         Empty -> Error signal: "Cannot pop empty stack"
-        Push :value :rest -> value , old rest
+        Push :value :rest -> value , @old rest
 ```
 
 - `demands:` — a precondition. If the caller violates it, it's the caller's fault (`DemandsError`).
