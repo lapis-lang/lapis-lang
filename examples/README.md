@@ -8,9 +8,15 @@ them (PBI #95).
 
 Nothing here executes yet. Each file states its own blockers in a header comment. The current set:
 
-| File              | Blocked by                                                                                                                                 |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `quadratic.lapis` | #97 (no `data`/`fold` productions), #93 (`Number`, `sqrt`, `-`, `*`, `/` undeclared), #106 (no surface application), #107 (`aux` spelling) |
+| File              | Current stage | Blocked by                                                                                                                                                             |
+| ----------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `quadratic.lapis` | resolves      | `Number` (no such type — the prelude spells the machine type `Int`, #93/#119), the operators `-` `*` `/` (`negate`, `sqrt`) undeclared, and #107 (`aux d` vs `aux #d`) |
+
+The **stage** column is the load-bearing one. `quadratic.lapis` parses and reaches name resolution,
+which is a later stage than "no productions" — so a regression that returned it to a parse failure
+would be visible. What remains are `unknown-type` for `Number` and `unknown-operation` for the three
+operators: a prelude gap, not a grammar gap. The previous version of this table cited #97, #93 and
+#106, all closed, and described the file as blocked by productions that exist.
 
 Do not add a file here that silently differs from what the docs show — either the file is the single
 source the docs read, or it is not in this directory. Where the two currently disagree, the file is

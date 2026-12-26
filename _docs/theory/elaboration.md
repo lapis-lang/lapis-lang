@@ -1138,7 +1138,7 @@ comment spelled as a guard. The work is the contracts stage, `prelude.md` §5.1.
 
 ```lapis
 fold pop <para, out: List>
-    demands self -> self size > 0
+    demands :self -> self size > 0
 
     Empty -> Error signal: 'Cannot pop empty stack'
     Push :value :rest -> value , old rest
@@ -1170,7 +1170,7 @@ rescue wrapper.
 
 ```lapis
 fold append <in: Any, out: Self>
-    ensures self old result in -> result size = old size + 1
+    ensures :self :old :result :in -> result size = old size + 1
 
     Empty -> Push value: in rest: Empty
     Push :value :rest -> Push value: value rest: rest
@@ -1200,7 +1200,7 @@ declares one. EnsuresError _is_ caught by rescue.
 
 ```lapis
 fold pop <in: Any, out: List>
-    rescue self err in retry -> err
+    rescue :self :err :in :retry -> err
 
     ...
 ```

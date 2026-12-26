@@ -1867,9 +1867,9 @@ function validatePrimary(
  * **A clause's own names are not checked here.** A clause head is a parameter
  * list (`surface-grammar.md` §4.5), so `requireClauseHead` polices it and its
  * bindings are ordinary entries in `scope`; nothing about a clause is ambient.
- * That matters for `old`: in a clause it is a *slot*, not a scheme read, so this
- * function must leave it alone even though the same spelling is a read in an
- * arm.
+ * `old` needs no exception for this: the parser builds a bare reference in a
+ * clause body, so the slot arrives as a name in `scope` like `self`, and only a
+ * *prefixed* read reaches the scheme branch below.
  *
  * **A read outside its scheme's fold names nothing.** Each prefixed form only has
  * a meaning where its scheme is declared — `old` under `<para>`, `prev` under
@@ -1885,17 +1885,27 @@ function rejectUnintroducedReference(
 ): void {
     const prefix = name.match(/^(old|prev|aux) (.+)$/)
     if (prefix !== null) {
+        // A prefixed read is judged the same in an arm and in a clause. `old` in
+        // a clause is not a read at all — the parser builds a bare reference for
+        // it there (`grammar.ts`'s `referenceProd`) — so anything that arrives
+        // here spelling `old <operand>` meant the paramorphism and must satisfy
+        // its premises.
         const read = prefix[1] as SchemeRead
-        // In a clause body `old` is a **slot**, not a scheme read: `ensures`
-        // binds `self old result` (`surface-grammar.md` §4.5). The parser cannot
-        // tell the two apart — `old size` builds the prefix read either way — so
-        // judging it as a read here would report a missing `<para>` for a body
-        // that meant the snapshot. Whether a clause can read that slot is a
-        // separate defect (`overview.md` §12.107).
-        if (!(read === "old" && context.owner === "clause")) {
-            requireSchemeRead(read, prefix[2]!, context, scope, table, errors)
-            return
-        }
+        requireSchemeRead(read, prefix[2]!, context, scope, table, errors)
+        return
+    }
+    // `old` is a bare reference only in a clause body (`grammar.ts`'s
+    // `referenceProd`), where the head binds it with `:` — so it is judged like
+    // `in`: readable iff the head named it. Without this a `demands`, whose head
+    // supplies no snapshot, would still read `old`.
+    if (name === "old" && context.owner === "clause" && !scope.has("old")) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`old\` denotes the pre-call snapshot, and this clause's ` +
+                `head does not bind it — \`ensures\` is the kind that passes it, ` +
+                `in the slot \`old\``,
+        })
+        return
     }
     if (name === "in" && !scope.has("in")) {
         errors.push({

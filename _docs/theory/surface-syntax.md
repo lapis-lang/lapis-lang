@@ -759,8 +759,8 @@ needs no colon and no other separator:
 
 ```lapis
 fold pop <para, out: List>
-    demands self -> self size > 0
-    ensures self old result -> result size = old size - 1
+    demands :self -> self size > 0
+    ensures :self :old :result -> result size = old size - 1
 
     Empty -> Error signal: "Cannot pop empty stack"
     Push :value :rest -> value , old rest
@@ -862,7 +862,7 @@ line. A clause describes the map, not one transform, so it may not sit between t
 
 ```lapis
 map bump <out: Nat, in: Nat>
-    demands self in -> in notZero
+    demands :self :in -> in notZero
 
     pred p -> p add: in
 ```

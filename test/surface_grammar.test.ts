@@ -640,7 +640,7 @@ Deno.test("foldDecl: a contract clause parses with its bindings and body", () =>
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        ensures self old result -> result
+        ensures :self :old :result -> result
 
         Empty -> Empty
 `))
@@ -653,7 +653,7 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        ensures self old result ->
+        ensures :self :old :result ->
             result
 
         Empty -> Empty
@@ -699,7 +699,7 @@ Deno.test("foldDecl: a named clause head stops at the arrow", () => {
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        demands self old -> result
+        demands :self :old -> result
 
         Empty -> Empty
 `))
@@ -714,8 +714,8 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
     for (
         const head of [
             "_",
-            "self _",
-            "_ old _",
+            ":self _",
+            "_ :old _",
             "_ _ _",
         ]
     ) {
@@ -733,7 +733,7 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
         const fold = foldOf(dataOf(source))
         assertEquals(
             fold.contractClauses[0]?.bindings,
-            head.split(" "),
+            head.split(" ").map((slot) => slot === "_" ? "_" : slot.slice(1)),
             `expected the head's slots in order: ${head}`,
         )
     }
@@ -758,7 +758,7 @@ Deno.test("foldDecl: a clause block and the arms are separated by a gap", () => 
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        demands self -> Zero
+        demands :self -> Zero
 ${breakTo}
         Zero -> Zero
         Succ :pred -> pred
@@ -775,7 +775,7 @@ Deno.test("foldDecl: a clause without the gap is not a production", () => {
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        demands self -> Zero
+        demands :self -> Zero
         Zero -> Zero
         Succ :pred -> pred
 `
@@ -790,7 +790,7 @@ Deno.test("foldDecl: a clause may not follow an arm", () => {
     Succ pred: Family
     fold size <out: Nat>
         Zero -> Zero
-        demands self -> Zero
+        demands :self -> Zero
 
         Succ :pred -> pred
 `
