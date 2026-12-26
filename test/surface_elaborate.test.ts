@@ -3663,6 +3663,18 @@ Deno.test("resolve: an unknown operation's message names the name and the positi
  * the fold declares, which is what `surface-grammar.md` §2.9 makes the operand's
  * meaning depend on.
  */
+/**
+ * The `@read` an arm head must declare for the body to be allowed to read it.
+ *
+ * Nothing in a body is ambient (`surface-grammar.md` §4.1): a fold declaring
+ * `<para>` makes `@old` *available*, and the arm that reads it writes `@old` in
+ * its head. These fixtures vary the body, so the declaration is derived from it.
+ */
+const declaring = (body: string): string => {
+    const read = /^@(old|prev|aux)\b/.exec(body.trim())
+    return read === null ? "" : ` @${read[1]}`
+}
+
 const SCHEME_READ = (spec: string, body: string) =>
     `data Nat
     Zero
@@ -3674,7 +3686,7 @@ data S
 
     fold f <${spec}>
         E -> Zero
-        Q :a -> ${body}
+        Q :a${declaring(body)} -> ${body}
 `
 
 /**
@@ -3700,7 +3712,7 @@ data S
 
     fold f <aux: #d, out: Nat>
         E -> Zero
-        Q :a -> ${body}
+        Q :a${declaring(body)} -> ${body}
 `
 
 Deno.test("resolve: a scheme read's operand is checked, per scheme", () => {
@@ -3781,7 +3793,7 @@ data S
 
     fold f <${spec}>
         E -> Zero
-        Q :v -> ${body}
+        Q :v${declaring(body)} -> ${body}
 `
 
 Deno.test("resolve: `old` and `prev` read a binder, not a field of the carrier", () => {

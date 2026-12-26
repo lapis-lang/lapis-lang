@@ -759,6 +759,7 @@ function validateBodyItem(
                 {
                     owner: "clause",
                     schemes: declaredSchemes(item.spec),
+                    declared: new Set(),
                     carrier: decl.name,
                 },
             )
@@ -810,7 +811,12 @@ function validateBodyItem(
                     declaresInParameter(item)
                         ? new Set([transform.param, "in"])
                         : new Set([transform.param]),
-                    { owner: "map-transform", schemes: NO_CONTEXT.schemes, carrier: decl.name },
+                    {
+                        owner: "map-transform",
+                        schemes: NO_CONTEXT.schemes,
+                        declared: new Set(),
+                        carrier: decl.name,
+                    },
                 )
             }
             // `inverse: #f` is a pairing claim (laws.ts's `inverse` kind,
@@ -899,6 +905,7 @@ function validateFold(
         {
             owner: "clause",
             schemes: declaredSchemes(fold.spec),
+            declared: new Set(),
             carrier: decl.name,
         },
     )
@@ -1187,6 +1194,7 @@ function validateContractClause(
     validateExpression(clause.body, table, errors, scope, {
         owner: "clause",
         schemes: context.schemes,
+        declared: new Set(),
         carrier: context.carrier,
     })
 }
@@ -1215,6 +1223,7 @@ function validateArm(
     const context: ReferenceContext = {
         owner: "fold-arm",
         schemes: declaredSchemes(fold.spec),
+        declared: declaredReads(arm),
         carrier: decl.name,
     }
 
@@ -1518,6 +1527,14 @@ interface ReferenceContext {
     /** The schemes the enclosing declaration declares. Empty elsewhere. */
     readonly schemes: ReadonlySet<SchemeRead>
     /**
+     * The scheme reads the enclosing **arm head** declared.
+     *
+     * Nothing in a body is ambient: `@old f` is readable exactly where the head
+     * wrote `@old` (`surface-grammar.md` §4.1). Empty for every other body,
+     * which is why a clause or a transform derives no read.
+     */
+    readonly declared: ReadonlySet<SchemeRead>
+    /**
      * The type the enclosing declaration is declared on.
      *
      * `aux d` resolves against this carrier's own operations, because
@@ -1530,6 +1547,7 @@ interface ReferenceContext {
 const NO_CONTEXT: ReferenceContext = {
     owner: "other",
     schemes: new Set(),
+    declared: new Set(),
     carrier: undefined,
 }
 
@@ -1943,6 +1961,17 @@ function rejectUnintroducedReference(
     })
 }
 
+/** The scheme reads an arm head declared, for its body's read check. */
+function declaredReads(arm: CaseArm): ReadonlySet<SchemeRead> {
+    const declared = new Set<SchemeRead>()
+    for (const binding of arm.head.bindings) {
+        if (binding.name.space !== "machine") continue
+        const text = binding.name.text
+        if (text === "old" || text === "prev" || text === "aux") declared.add(text)
+    }
+    return declared
+}
+
 /** How each prefixed read is spelled with an operand, for a diagnostic. */
 const SCHEME_EXAMPLE: Readonly<Record<SchemeRead, string>> = {
     old: "old f",
@@ -2014,9 +2043,24 @@ function requireSchemeRead(
     if (!context.schemes.has(read)) {
         errors.push({
             reason: "unknown-operation",
-            message: `\`${read}\` is the ${SCHEME_DESCRIPTION[read]} read, and ` +
+            message: `\`@${read}\` is the ${SCHEME_DESCRIPTION[read]} read, and ` +
                 `this \`fold\` declares no ${SCHEME_WARRANT[read]} — a body ` +
                 `outside that scheme has no such value to read`,
+        })
+        return
+    }
+    // **The head declares what the body reads.** An arm head is the body's whole
+    // scope (`surface-grammar.md` §4.1), so `<para>` makes `@old` *available*
+    // rather than readable without saying so: the arm that reads it writes
+    // `@old` in its head. That is what keeps a reader from having to scan the
+    // fold's spec record to know what a body may use, and it is why an arm whose
+    // variant has no recursive field simply omits the parameter.
+    if (!context.declared.has(read)) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`@${read}\` is not declared by this arm's head, and \`fold\` declares ` +
+                `${SCHEME_WARRANT[read]} — write \`@${read}\` in the head of the arm that ` +
+                `reads it`,
         })
         return
     }
