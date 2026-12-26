@@ -79,6 +79,7 @@ import {
     Any,
     CodataType,
     DataType,
+    descendsFrom,
     Field,
     FunType,
     isPatternCarrierType,
@@ -287,12 +288,15 @@ export class TypeRegistry {
      * patterns to itself; a collision between unrelated carriers does not
      * re-point). Chain identity is object identity (`parent` links are
      * published instances).
+     *
+     * The walk itself lives in `types.ts` (`descendsFrom`), because the subtype
+     * relation asks the same question and one definition serves both: a
+     * re-claim and a subtype premise that disagreed about lineage would be the
+     * same defect in two places.
      */
     private isAncestorOf(ancestor: DataType, type: DataType): boolean {
-        for (let p = type.parent; p !== null; p = p.parent) {
-            if (p === ancestor) return true
-        }
-        return false
+        // Strict: a carrier does not re-claim its own entry, only an ancestor's.
+        return type !== ancestor && descendsFrom(type, ancestor)
     }
 
     lookup(name: string): DataType | CodataType | undefined {

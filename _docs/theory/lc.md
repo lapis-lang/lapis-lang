@@ -370,10 +370,22 @@ scan and again on replay. So the scan is a **capture**, and applications are ine
 
 ### 4.2 Data subtyping (μ-types)
 
+Two data types are related only within one **family**: `T` and `T'` must be the same type — which
+`S-Refl` already admits, so the premise below need only cover the second case — or one must be the
+other's declared descendant through `<:` (`T <:ₚ T'`, the declaration chain). Unrelated declarations
+are unrelated however alike their members are — a name is a declaration, and shape alone relates
+nothing. This premise is written `T ~ T'` below.
+
+`~` is therefore the declared chain, and the reflexive case is `S-Refl`'s rather than the premise's.
+The two are not in competition: identity decides "the same type", the chain decides "a declared
+descendant", and a pair from two unrelated declarations is neither. Whether two module
+*instantiations* of one declaration are "the same type" here is not decided by this section — see the
+module-scope question (§12.24) in `overview.md`.
+
 **Width** (more variants = subtype):
 
 ```
-T = μ α. Σᵢ∈I Cᵢ(Fᵢ(α))     T' = μ α. Σⱼ∈J Cⱼ(F'ⱼ(α))     J ⊆ I
+T = μ α. Σᵢ∈I Cᵢ(Fᵢ(α))     T' = μ α. Σⱼ∈J Cⱼ(F'ⱼ(α))     T ~ T'     J ⊆ I
 (∀ j ∈ J) Δ ⊢ Fⱼ(α) <: F'ⱼ(α)   (T's field types <: T''s, for shared variants)
 ────────────────────────────────────────────────────────────────  (S-Data-Width)
                     Δ ⊢ T <: T'
@@ -382,18 +394,24 @@ T = μ α. Σᵢ∈I Cᵢ(Fᵢ(α))     T' = μ α. Σⱼ∈J Cⱼ(F'ⱼ(α))   
 **Depth** (field narrowing = subtype):
 
 ```
-T = μ α. Σᵢ Cᵢ(Fᵢ(α))     T' = μ α. Σᵢ Cᵢ(F'ᵢ(α))     (same variants)
+T = μ α. Σᵢ Cᵢ(Fᵢ(α))     T' = μ α. Σᵢ Cᵢ(F'ᵢ(α))     T ~ T'     (same variants)
 (∀ i) Δ, α <: T' ⊢ Fᵢ(α) <: F'ᵢ(α)   (T's field types <: T''s)
 ────────────────────────────────────────────────────────────────  (S-Data-Depth)
                     Δ ⊢ T <: T'
 ```
 
+Since `~` admits the declaration chain, a child's member set already contains the parent's
+(`allVariants()` walks the chain), so `T <:ₚ T'` implies `T <: T'` by width. Depth narrows a shared
+member set; it never relates two families.
+
 ### 4.3 Codata subtyping (ν-types)
+
+The family premise is the same, over the same declaration chain: `T ~ T'` as in §4.2.
 
 **Width** (more observers = subtype):
 
 ```
-T = ν α. Πⱼ∈J oⱼ(Gⱼ(α))     T' = ν α. Πⱼ∈I oⱼ(G'ⱼ(α))     J ⊇ I
+T = ν α. Πⱼ∈J oⱼ(Gⱼ(α))     T' = ν α. Πⱼ∈I oⱼ(G'ⱼ(α))     T ~ T'     J ⊇ I
 (∀ i ∈ I) Δ, α <: T' ⊢ G'ᵢ(α) <: Gᵢ(α)   (T''s observer types <: T's, contravariant)
 ────────────────────────────────────────────────────────────────  (S-Codata-Width)
                     Δ ⊢ T <: T'
@@ -402,11 +420,22 @@ T = ν α. Πⱼ∈J oⱼ(Gⱼ(α))     T' = ν α. Πⱼ∈I oⱼ(G'ⱼ(α))   
 **Depth** (observer type narrowing = subtype):
 
 ```
-T = ν α. Πⱼ oⱼ(Gⱼ(α))     T' = ν α. Πⱼ oⱼ(G'ⱼ(α))     (same observers)
+T = ν α. Πⱼ oⱼ(Gⱼ(α))     T' = ν α. Πⱼ oⱼ(G'ⱼ(α))     T ~ T'     (same observers)
 (∀ j) Δ, α <: T' ⊢ G'ⱼ(α) <: Gⱼ(α)   (T''s observer types <: T's, contravariant)
 ────────────────────────────────────────────────────────────────  (S-Codata-Depth)
                     Δ ⊢ T <: T'
 ```
+
+A protocol is the intersection of its members (§2.1), not a `ν`-type, so a behavior satisfying a
+protocol is conformance to an `∧` — a structural matter, and untouched by the family premise above.
+The two readings never compete for one relation, which is why width may be family-scoped for codata
+without weakening protocol conformance. (No protocol type exists in the implementation yet —
+`behavior` and `protocol` have no production and `satisfies:` does not elaborate — so this is the
+design constraint the rule is written to, not a current behaviour.)
+
+`CodataType.equals` is unchanged for the same reason `DataType.equals` is: the reflexive case is
+`S-Refl`'s, and `S-Refl` runs before the premise for both kinds, so the premise never has to test
+"the same type" and codata needs no separate equality predicate — one reading of `~` covers both.
 
 ### 4.4 Intersection subtyping
 
