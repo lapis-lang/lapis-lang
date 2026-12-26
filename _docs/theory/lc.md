@@ -379,8 +379,8 @@ nothing. This premise is written `T ~ T'` below.
 `~` is therefore the declared chain, and the reflexive case is `S-Refl`'s rather than the premise's.
 The two are not in competition: identity decides "the same type", the chain decides "a declared
 descendant", and a pair from two unrelated declarations is neither. Whether two module
-*instantiations* of one declaration are "the same type" here is not decided by this section — see the
-module-scope question (§12.24) in `overview.md`.
+_instantiations_ of one declaration are "the same type" here is not decided by this section — see
+the module-scope question (§12.24) in `overview.md`.
 
 **Width** (more variants = subtype):
 
