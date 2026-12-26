@@ -943,12 +943,18 @@ same question answered two ways (`overview.md` §12.79).
   (`Lists Num`'s `List` vs `Lists String`'s `List`). That is module scope (`overview.md` §12.24) and
   is deferred; both readings are reachable, since an instance boundary is exactly where "one
   declaration" stops being obvious.
-- **What it does not fix.** The open/closed recursion question (`#102`, `overview.md` §12.14) is
-  separate: `isSubtype` still has no `FamilyType` arm, so a field whose type is the μ-bound does not
-  relate to its carrier. The family premise makes `#102`'s third acceptance criterion (an unrelated
-  carrier at a closed recursive position) _pass_ by rejecting the pair outright, but `#102`'s
-  positive case — a declared descendant's closed `rest` relating to an ancestor's open `rest` —
-  still needs the `Family` resolution. Landing this decision does not close `#102`.
+- **The open/closed recursion question was a separate defect, and it is now fixed.** Landing this
+  decision did not close `#102` (§12.14): the family premise made its third acceptance criterion (an
+  unrelated carrier at a closed recursive position) pass by rejecting the pair outright, but its
+  positive case still failed. The cause was not a missing `FamilyType` arm — `Family` carries no
+  carrier, so the lattice's dispatch cannot resolve it — but `S-Data-Depth`'s field comparison,
+  which compared raw field types and so never resolved α at all. `lc.md` §4.2 states the premise as
+  `Δ, α <: T' ⊢ Fᵢ(α) <: F'ᵢ(α)`; the depth comparison now resolves each field against the carrier
+  the judgment is stated at (`T'`) before comparing, which is what makes a subtype's open `Family`
+  field and a supertype's closed recursive field denote the same type. A declared `<:` child is
+  therefore a subtype of its parent under covariant field narrowing, and the pair is _mutually_ a
+  subtype (each `List` rest is a `BoundedList` rest, and the reverse), which is why `join`/`meet`
+  return an operand rather than `Any`/`Nothing`.
 
 ## A comb-inheritance parent is resolved inside the build group, in topological order
 

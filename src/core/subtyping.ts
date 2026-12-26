@@ -223,12 +223,26 @@ function isDataTypeSubtype(
         const subVariant = subVariants.find((v) => v.name === sv.name)
         if (!subVariant) return false
 
-        // S-Data-Depth: field types must be subtypes (covariant)
+        // S-Data-Depth: field types must be subtypes (covariant), under the
+        // rule's premise (`lc.md` §4.2: `Δ, α <: T'`). Each field is resolved
+        // against the SUPERTYPE before comparing. A `Family` field is α of the
+        // carrier it belongs to, and the premise fixes α at `T'` — so a
+        // subtype's open field and a supertype's closed one denote the same
+        // type, which is what covariant narrowing means. Comparing the raw
+        // types instead made `Family` against a `DataType` fall through every
+        // arm of `isSubtype` to `false`, so a declared `<:` child was not a
+        // subtype of its own parent.
         if (subVariant.fields.length !== sv.fields.length) return false
         for (let i = 0; i < subVariant.fields.length; i++) {
             const subField = subVariant.fields[i]!
             const superField = sv.fields[i]!
-            if (!isSubtype(subField.type, superField.type, delta)) {
+            if (
+                !isSubtype(
+                    subField.type.resolveFamily(super_),
+                    superField.type.resolveFamily(super_),
+                    delta,
+                )
+            ) {
                 return false
             }
         }

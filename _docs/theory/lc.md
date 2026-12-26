@@ -404,6 +404,16 @@ Since `~` admits the declaration chain, a child's member set already contains th
 (`allVariants()` walks the chain), so `T <:ₚ T'` implies `T <: T'` by width. Depth narrows a shared
 member set; it never relates two families.
 
+**Depth is judged at α, not at the two carriers.** A field written `Family` is the μ-bound
+occurrence, so on the `T` side it denotes α of `T` and on the `T'` side α of `T'` — two binders, not
+two types, and comparing them directly relates nothing. The premise `α <: T'` is what makes the
+comparison meaningful: it fixes α at `T'`, so a subtype's open `Family` field and a supertype's
+closed recursive field denote the same thing, which is exactly what makes covariant field narrowing
+(`surface-syntax.md` §4.1) a narrowing rather than a rejection. An implementation therefore resolves
+each field against the carrier the judgment is stated at (`T'`) before comparing structurally; it
+does not carry a separate rule for `Family`, because `Family` is not a second conclusion — it is how
+α is spelled.
+
 ### 4.3 Codata subtyping (ν-types)
 
 The family premise is the same, over the same declaration chain: `T ~ T'` as in §4.2.
