@@ -444,6 +444,23 @@ function elaborateFold(
     // argument, never a replacement for it (`elaboration.md` §3.1).
     const paramTypes: Type[] = [self]
     if (hasParameter) paramTypes.push(specType(fold, "in", self, decl.name, published))
+    // A `Family` parameter is a scoping error, not a typing one: a signature has
+    // no μ binder above it, so the name denotes a variable nothing binds. The
+    // check lives in `lambdaChain`, which both a fold and a map build their
+    // definition through, so neither can walk the lossy path below.
+    const inType = paramTypes[1]
+    if (inType instanceof FamilyType) {
+        // `resultType` keeps the declared `out:` so the verdict describes the
+        // declaration the author wrote, not a substituted `Any`.
+        return {
+            name: fold.name,
+            paramTypes,
+            definition: "",
+            resultType: declaredSpecType(fold, "out", decl.name, published) ?? Any,
+            source: fold,
+            error: familyParameterMessage("fold", fold.name),
+        }
+    }
 
     const ctx: RenderCtx = {
         decl,
@@ -495,9 +512,17 @@ function elaborateFold(
     // Any", naming no arm and no type. This check runs first so the diagnostic
     // points at the case that disagreed.
     const armError = firstArmNotProducing(fold, declared, context)
-    return armError === undefined
-        ? { ...shape, resultType: declared }
-        : { ...shape, resultType: declared, error: armError }
+    if (armError !== undefined) return { ...shape, resultType: declared, error: armError }
+    // `Family` is the μ-bound reference *inside a field*, so it names no type a
+    // caller can produce or consume. Every arm returning the raw recursive field
+    // satisfies the premise above — σ substitutes for that field, and σ is
+    // `Family` — so the shape installs with a signature (`Box → Family`) whose
+    // result slot no value inhabits and no call site can satisfy.
+    return {
+        ...shape,
+        resultType: declared,
+        error: declared instanceof FamilyType ? familyResultMessage(fold.name) : undefined,
+    }
 }
 
 // ── Maps ────────────────────────────────────────────────────────────────────
@@ -632,6 +657,18 @@ function elaborateMap(
             (parameterType === undefined ? [carrier] : [carrier, parameterType]) as readonly Type[],
         resultType,
         source: map,
+    }
+    // The parameter slot holds the same scoping error a fold's does: `Family`
+    // names the recursive position inside a field, and a signature has no μ
+    // binder above it, so the argument can never be supplied. Reported before the
+    // `out:` verdict because it is about the declaration's own parameter, and the
+    // remedy is in a different slot.
+    if (parameterType instanceof FamilyType) {
+        return {
+            ...signature,
+            definition: "",
+            error: familyParameterMessage("map", map.name),
+        }
     }
     // A map rebuilds each variant of the type it produces, so `out:` has to name
     // a type that has variants. Anything else — `Any`, `Nothing`, the recursive
@@ -806,10 +843,58 @@ function firstArmNotProducing(
         const produced = armBodyType(arm, atResult)
         if (produced === undefined || produced instanceof AnyType) continue
         if (isSubtype(produced, declared)) continue
-        return `the arm for "${arm.head.variant ?? "_"}" returns ${produced}, ` +
-            `which is not <: the declared \`out: ${declared}\``
+        return notProducingMessage(arm, produced, declared)
     }
     return undefined
+}
+
+/**
+ * Why one arm does not produce the declared `out:`.
+ *
+ * A declared `Family` is a class of its own, and it needs its own sentence: the
+ * name denotes the μ-bound reference *inside a field*, so no arm can produce a
+ * value of it and the remedy is never in the body. Saying only that the arm
+ * returned a concrete type would send the author to inspect a body that is
+ * correct.
+ */
+function notProducingMessage(arm: CaseArm, produced: Type, declared: Type): string {
+    const armName = arm.head.variant ?? "_"
+    if (declared instanceof FamilyType) return familyResultMessage(armName, produced)
+    return `the arm for "${armName}" returns ${produced}, ` +
+        `which is not <: the declared \`out: ${declared}\``
+}
+
+/**
+ * The diagnostic for a fold whose declared `out:` is `Family`.
+ *
+ * Two shapes reach it, and both are the same mistake: an arm returns a concrete
+ * type that is not `<: Family`, or *every* arm returns the raw recursive field —
+ * the case the per-arm premise accepts because σ substitutes for that field. The
+ * first is reported with the arm that disagreed; the second has no offending arm,
+ * so it names the declaration instead.
+ */
+function familyResultMessage(armOrFold: string, produced?: Type): string {
+    const declared = produced === undefined
+        ? `\`fold ${armOrFold}\` declares \`out: Family\``
+        : `the arm for "${armOrFold}" returns ${produced}`
+    return `${declared}, and \`Family\` names no carrier — it is the recursive position inside a ` +
+        `field, so no value is \`<: Family\` and no caller could hold the result; spell ` +
+        `\`Self\` or the declaring type's name in \`out:\``
+}
+
+/**
+ * The diagnostic for a signature whose parameter is `Family`.
+ *
+ * The definition would fail the core's own check anyway, but only after the type
+ * variable had been round-tripped through `toString()` and re-minted as a fresh
+ * `TypeVar`, which reports `parameter type Family does not match the declared
+ * Family` — naming neither the rule nor the remedy. Rejecting it here says what
+ * is wrong with the declaration.
+ */
+function familyParameterMessage(kind: "fold" | "map", name: string): string {
+    return `\`${kind} ${name}\` declares \`in: Family\`, and \`Family\` names no carrier — ` +
+        `it is the recursive position inside a field, so no value is \`<: Family\` and no caller ` +
+        `could supply the argument; spell \`Self\` or the declaring type's name in \`in:\``
 }
 
 /** Whether the arm's body is `Any`-typed — the case an inferred `Any` is honest. */
@@ -947,6 +1032,17 @@ function freeBinderName(bound: ReadonlySet<string>, seed: readonly string[]): st
  * Every binder is annotated. The core's `T-Abs` reads the type from the binder,
  * so an unannotated `\other.` has no type and the definition fails to parse —
  * the annotation is syntax, not decoration.
+ *
+ * The emitted text is a `toString()` of each declared type, which is only sound
+ * because `elaborateType` has already resolved every name a signature may hold
+ * to a concrete type: `Self` becomes the declaring type's handle and a literal
+ * name becomes the same handle, so neither reaches here as a bare name. The one
+ * value it does *not* resolve is `FamilyType`, whose `toString()` is `"Family"` —
+ * a name with no `atomType` entry, so the core mints a fresh `TypeVar` and
+ * reports `parameter type Family does not match the declared Family`, naming
+ * neither side usefully. Both callers refuse a `Family` parameter for that
+ * reason before emitting anything (`familyParameterMessage`), which is what keeps
+ * this function's round-trip total.
  */
 function lambdaChain(
     carrier: string,

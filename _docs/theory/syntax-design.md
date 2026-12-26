@@ -41,7 +41,9 @@ primary declaration forms.
 
 ```lapis
 data Color
-    Red Green Blue
+    Red
+    Green
+    Blue
 
     fold toHex <out: String>
         Red -> "#FF0000"
@@ -114,8 +116,8 @@ data Stack
         Push :value :rest -> {value} , rest
 
     fold contains <in: Any, out: Bool>
-        Empty :in -> False
-        Push :value :rest :in -> value = in | (rest contains: in)
+        Empty -> False
+        Push :value :rest -> value = in | rest
 
     unfold FromArray <in: List>
         Empty :arr -> arr isEmpty | Nil
@@ -135,7 +137,8 @@ operations.
 
 ```lapis
 data Stack
-    Empty  Push value: Any rest: Family
+    Empty
+    Push value: Any rest: Family
 
     fold pop <para>
         Empty -> Empty
@@ -154,7 +157,9 @@ s pop    /* [3, Push(value:2, rest:Empty)] */
 
 ```lapis
 data Fib
-    Zero One  Succ pred: Family
+    Zero
+    One
+    Succ pred: Family
 
     fold fib <histo, out: Int>
         Zero -> 0
@@ -171,7 +176,8 @@ the course of values.
 
 ```lapis
 data List
-    Nil  Cons head: Any tail: Family
+    Nil
+    Cons head: Any tail: Family
 
     fold length <out: Int>
         Nil -> 0
@@ -188,7 +194,9 @@ data List
 
 ```lapis
 data ExtendedColor <: Color
-    Yellow Orange Purple
+    Yellow
+    Orange
+    Purple
 
     fold toHex
         Yellow -> "#FFFF00"
@@ -230,15 +238,16 @@ data Box
 
 ```lapis
 data List
-    Nil  Cons head: Any tail: Family
+    Nil
+    Cons head: Any tail: Family
 
     fold sum <out: Int>
         Nil -> 0
         Cons :head :tail -> head + tail
 
-    fold double <out: Family, properties: (distributive: #sum)>
-        Nil -> Family Nil
-        Cons :head :tail -> Family Cons head: head * 2 tail: tail
+    fold double <out: Self, properties: (distributive: #sum)>
+        Nil -> Nil
+        Cons :head :tail -> Cons head: head * 2 tail: tail
 
     /* Horner pair — pairing only; single traversal is intended, not implemented
        (overview §12.42, #128) */
@@ -433,7 +442,8 @@ body form as a case arm, no special language forms.
 
 ```lapis
 data Stack
-    Empty  Push
+    Empty
+    Push
         invariant self -> self size >= 0
 
         value: Any
@@ -447,12 +457,12 @@ data Stack
         Empty -> (Error signal: "Cannot pop empty stack")
         Push :value :rest -> value , old rest
 
-    fold append <in: Any, out: Family>
+    fold append <in: Any, out: Self>
         demands self in -> in notNil
         ensures self old result in -> result size = old size + 1
 
-        Empty :in -> Family Push value: in rest: Family Empty
-        Push :value :rest :in -> Family Push value: value rest: (rest append: in)
+        Empty -> Push value: in rest: Empty
+        Push :value :rest -> Push value: value rest: rest
 ```
 
 | Clause       | Meaning                                            |

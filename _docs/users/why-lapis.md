@@ -45,9 +45,8 @@ data IntList
         Nil -> 0
         Cons :head :tail -> head + tail
 
-    fold scaleEach <in: Int, out: Family, properties: (distributive: #sum)>
-        Nil :x -> Family Nil
-        Cons :head :tail :x -> Family Cons head: head * x tail: (tail scaleEach: x)
+    map scaleEach <in: Int, out: Self, properties: (distributive: #sum)>
+        head :h -> h * in
 
     merge scaledSum <#scaleEach, #sum>
 ```
@@ -71,7 +70,8 @@ Two facts make it work, and neither is optional.
 
 Lapis has no general recursion. No `fix`, no self-call, no `while`. The only way to recurse is
 `fold` (consuming data, bottom-up, terminating) or `unfold` (generating codata, top-down,
-productive). This means:
+productive). A `map` adds no third discipline: it is a field-keyed transform that elaborates to a
+fold (`elaboration.md` §4.4). This means:
 
 - **Every program terminates.** No infinite loops. No termination checker needed — the language
   doesn't have the recursion that causes non-termination.

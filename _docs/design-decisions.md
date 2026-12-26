@@ -95,6 +95,23 @@ feature:
    not type-constructors. The cost — loss of parametricity — is recovered _by declaration_ via
    `properties`. Permanent: no surface type-variable or type-parameter production exists or will.
 
+   **What this rules out, named.** Two frameworks state the capability the surface does not have.
+   **Ernst**, "Family Polymorphism" (ECOOP 2001), and **Oliveira & Cook**, "Extensibility for the
+   Masses" (ECOOP 2012), object algebras. In both, an operation is written once and refers to _the
+   family it is installed in_, so an inherited operation reaches an override in a subtype. That
+   needs a **distinct family type** alongside the carrier type — the algebra object in Oliveira &
+   Cook, the family object in Ernst — and it is a type-parameter mechanism. Lapis spells one type
+   where those frameworks spell two: `Self` is the carrier of the scope, and a signature has no
+   second type to name.
+
+   `Family` is **not** that family type, and the collision is only a name. In this language `Family`
+   is the μ-bound recursive **field**: the type of a variant's recursive position, declared inside
+   the variant and legal nowhere else (`prelude.md` §3). Oliveira & Cook note that object algebras
+   need no F-bounds, so their absence here is not what forbids family polymorphism — the absence of
+   type parameters is. The fusion combinator those papers call `Combine`/`Union` **is** present, and
+   is spelled `properties: (distributive: #fold)` over a `merge`; only its implementation is
+   outstanding (`overview.md` §12.42, [#128](https://github.com/lapis-lang/lapis-lang/issues/128)).
+
 2. **μ/ν, not general fix.** Data is μ (initial algebra); codata is ν (final coalgebra). No `fix` or
    `Y`. Termination of folds and productivity of unfolds follow from the F-structure being the
    measure — no separate termination checker. This is the soundness lever.
@@ -584,10 +601,10 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   current value; every field it does not name, and the variant itself, is copied. A fold must list
   every variant and is checked for exhaustiveness, whereas a map says only what it changes — that
   asymmetry is the whole reason to have the form, and it is what lets **one** transform apply at
-  every variant that declares the field. The variant-keyed spelling
-  (`Cons head rest x -> Family Cons head: head * x rest: (rest scaleEach: x)`) spells an exhaustive
-  fold, has to repeat itself per variant, and its self-call is rejected; it does not say anything a
-  fold cannot, so it was retired (`elaboration.md` §4.4, `surface-grammar.md` §4.3).
+  every variant that declares the field. The variant-keyed spelling spelled an exhaustive fold, had
+  to repeat itself per variant, and its recursive arm was a self-call the acyclicity rule rejects;
+  it does not say anything a fold cannot, so it was retired (`elaboration.md` §4.4,
+  `surface-grammar.md` §4.3).
 - **A `map`'s `out:` names the result carrier, which may differ from the declaring type.** Two cases
   the form exists to serve: a **self-map**, where `out:` is the carrier and every field keeps its
   type (`scale` on an integer list), and a **map to another type**, where `out:` is a different
