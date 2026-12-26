@@ -195,10 +195,17 @@ outside the language for a third reason — `Family` is not a term and not a con
 and only a declared type name qualifies a construction (`surface-grammar.md` §2.5). "Accepted by the
 grammar, rejected by elaboration" is the accurate statement; the name is not unspellable.
 
-**`Self` has one meaning per scope, and all of them are a carrier.** In a `data` declaration it is
-the declaring type; in a `behavior` it is the codata self-reference; in a `protocol` member it is
-the conforming type, which the protocol cannot name (`elaboration.md` §3.3). No scope makes it the
-recursive field, so `Self` never does `Family`'s job (overview §12.109).
+**`Self` has one meaning per scope.** In a `data` declaration it is the declaring type; in a
+`protocol` member it is the conforming type, which the protocol cannot name (`elaboration.md` §3.3).
+In neither does it name the recursive field, so `Self` never does `Family`'s job there (overview
+§12.109) — and resolution enforces that at the one position where the mistake is silent: **a `data`
+variant field may not spell `Self`, and may not name its own declaration either**, because both
+denote the carrier, so a field over either is a closed sub-value and no fold over the type could
+recurse (overview §12.110, `surface-grammar.md` §2.5). A field naming a _different_ declaration is
+unaffected — two types may each hold the other, and that is the mutual recursion `Family` cannot
+spell. **A `behavior` is the one scope where `Self` is the recursive position**: an observer typed
+`Self` is the ν-bound counterpart of `Family`, so it is the recursive spelling there and stays legal
+(`surface-syntax.md` §7).
 
 **A `data` declaration is read bottom-up, and that is what `Family` marks.** The declaration is an
 inductive definition — the variant with no recursive field is the base, and every other is built
