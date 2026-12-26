@@ -640,7 +640,7 @@ Deno.test("foldDecl: a contract clause parses with its bindings and body", () =>
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        ensures self old result -> result
+        ensures :self :old :result -> result
 
         Empty -> Empty
 `))
@@ -653,7 +653,7 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        ensures self old result ->
+        ensures :self :old :result ->
             result
 
         Empty -> Empty
@@ -699,7 +699,7 @@ Deno.test("foldDecl: a named clause head stops at the arrow", () => {
     const fold = foldOf(dataOf(`data Stack
     Empty
     fold size <out: Any>
-        demands self old -> result
+        demands :self :old -> result
 
         Empty -> Empty
 `))
@@ -714,8 +714,8 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
     for (
         const head of [
             "_",
-            "self _",
-            "_ old _",
+            ":self _",
+            "_ :old _",
             "_ _ _",
         ]
     ) {
@@ -733,7 +733,7 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
         const fold = foldOf(dataOf(source))
         assertEquals(
             fold.contractClauses[0]?.bindings,
-            head.split(" "),
+            head.split(" ").map((slot) => slot === "_" ? "_" : slot.slice(1)),
             `expected the head's slots in order: ${head}`,
         )
     }
@@ -758,7 +758,7 @@ Deno.test("foldDecl: a clause block and the arms are separated by a gap", () => 
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        demands self -> Zero
+        demands :self -> Zero
 ${breakTo}
         Zero -> Zero
         Succ :pred -> pred
@@ -775,7 +775,7 @@ Deno.test("foldDecl: a clause without the gap is not a production", () => {
     Zero
     Succ pred: Family
     fold size <out: Nat>
-        demands self -> Zero
+        demands :self -> Zero
         Zero -> Zero
         Succ :pred -> pred
 `
@@ -790,7 +790,7 @@ Deno.test("foldDecl: a clause may not follow an arm", () => {
     Succ pred: Family
     fold size <out: Nat>
         Zero -> Zero
-        demands self -> Zero
+        demands :self -> Zero
 
         Succ :pred -> pred
 `
@@ -1014,4 +1014,45 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
         head :x -> (x + 1)
 `))
     assertEquals(map.transforms[0]?.body.kind, "paren")
+})
+
+/**
+ * No doc teaches a bare clause head.
+ *
+ * A clause head is a binder list, so every slot is `:`-marked (§4.5) — which
+ * makes its spelling load-bearing in a way `ident` never was. A bare head is a
+ * *parse failure*, not a rejection: nothing resolves it, so a doc that still
+ * writes `ensures self old result -> …` teaches dead syntax and no compiler
+ * message can say so. This is a **textual** check and says so: it does not parse
+ * the fences (most of the corpus fails for unrelated, already-recorded reasons —
+ * `old rest` has no core form, `Error` is undeclared, `...` is a placeholder),
+ * it asserts only the one fact it can decide, over every ```` ```lapis ````
+ * fence and `.lapis` fixture under `_docs/` and `examples/`.
+ */
+Deno.test("corpus: no doc teaches a bare clause head", () => {
+    // `clauseKind`, then one or more bare lowercase slots, then the arrow.
+    const bareHead =
+        /^\s*(demands|ensures|rescue)\s+(?!:)[a-z_][A-Za-z0-9_]*(\s+[a-z_][A-Za-z0-9_]*)*\s*->/m
+    const offenders: string[] = []
+    const roots = ["../_docs", "../_docs/theory", "../_docs/users", "../examples"]
+    for (const root of roots) {
+        let names: string[]
+        try {
+            names = [...Deno.readDirSync(new URL(root, import.meta.url))].map((e) => e.name)
+        } catch {
+            continue
+        }
+        for (const name of names) {
+            if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
+            const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
+            if (!bareHead.test(text)) continue
+            offenders.push(`${root}/${name}`.replace("../", ""))
+        }
+    }
+    assertEquals(
+        offenders,
+        [],
+        "a doc writes a bare clause head, which is a parse failure — every slot " +
+            "takes the `:` marker (`surface-grammar.md` §4.5): " + offenders.join(", "),
+    )
 })

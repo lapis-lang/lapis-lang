@@ -1228,7 +1228,66 @@ to occupy and would be discarded. Alternatives belong inside the one handler, wh
 deferred to the contracts stage: a rejection is the only outcome that cannot be mistaken for a
 working declaration.
 
-## Citing the specification
+## Every head marks its binders, and a clause head is no exception
+
+One juxtaposition, two meanings: `... foo bar -> foo bar ...`. Left of `->` the names are a
+**positional binder list**; right of it, the same tokens are a **send**. Nothing in the bare
+spelling says which. `#194` resolved it the way Smalltalk does, with a marker — `M :a :b -> a b` —
+and applied it to every head that binds author-chosen names: fold arms, unfold arms, map transforms.
+
+**It exempted clause heads, and that exemption was the defect.** The stated reason was that a
+clause's slots are machinery-supplied names the author only reads, so "they carry no marker"
+(`surface-grammar.md` §2.2.1). That answers the wrong question. A head's spelling has to say **that
+a name is a binder rather than a send**; _who chose the name_ is a secondary fact about the binding,
+and it is not what disambiguates the arrow. A clause head needs the first answer exactly as much as
+an arm head: `ensures self old result -> old` is only readable as a head because the reader knows
+that everything left of `->` is bound.
+
+**The decision: `clauseSlot ::= ":" name | "_"`, and `clauseSlots` is `bindings()`.** The four head
+kinds now share one production. `ensures :self :old :result -> …` reads as a head for the reason
+`M :a :b -> …` does.
+
+**What that fixed, and it is why the exemption could not be patched locally.** `old` is both a
+machinery name and a keyword beginning the paramorphism read, so a bare `old` slot collided with
+`old f` in one position:
+
+- The slot had **no spelling** — bare `old` was NO PARSE, because `referenceProd` derives only the
+  prefixed form, so the one slot a clause head could not read was `old`.
+- The nearest spelling was worse: `old nosuch` in a clause resolved `ok` with no `<para>` declared
+  and an operand out of scope, because resolution exempted `old` in a clause from **both** premises
+  a read requires, while the identical spelling in an arm body was `unknown-operation`.
+
+Marking is what makes both halves fall out. `:old` **binds the name**, so `old size` in the body is
+a send to the snapshot — which is what `elaboration.md` §5.2's application to `(old, result, val)`
+requires and what the corpus writes (`result size = old size - 1`). The prefixed read is simply not
+derivable where the bare form is, because one position cannot carry two readings that mean different
+things. The exemption is gone, so a prefixed read anywhere is judged by its two premises.
+
+- **Cost, stated: a clause body cannot write `old f`.** `prev` and `aux` keep their meaning there,
+  so the loss is `old` alone — and it is the cheaper loss, since the alternative leaves the corpus's
+  flagship postcondition unsayable (the six sites that teach it declare no `<para>`).
+- **Rejected: leave the head bare and give the slot a position-scoped reading.** This is what an
+  earlier draft of #197 implemented: `referenceProd` derived a bare `old` only inside a clause. It
+  works, but it is a grammar special case for exactly one slot, and its symmetry is accidental —
+  `result`/`err`/`retry` were readable only because they are not keywords, which is a fact about
+  their spelling rather than about the language.
+- **Rejected: rename the slot** (`before`, `snapshot`, …). It buys nothing — the send behaves
+  identically — and it makes every corpus site wrong to no purpose.
+- **Rejected: drop `old` from `CLAUSE_SLOTS`.** It makes `ensures` unable to state the one property
+  the docs use to motivate `ensures`, and contradicts §5.2.
+
+- **A clause head may take a machinery name; an arm head may not.** `ensures :self :old :result` is
+  legal and `Cons :h :old` is `reserved-binding-name`. The names are not the same kind of thing: a
+  clause slot's name identifies _which argument the machinery passes_, so `old` there is the
+  argument's own name, and the marker says only "binder, not send". An arm binder is the author's,
+  read only inside its own arm, so a machinery name there would shadow the read for that arm.
+  Sharing `bindings()` gives the two heads one _production_, not one _verdict_; §4.2 owns the arm's
+  rule and §4.5 owns the clause's.
+
+**A note for the next head kind.** The question to ask is never "did the author choose this name?"
+but "is this position a binder list?" Every production left of `->` is, so every one marks.
+
+## Citing the specification## Citing the specification
 
 A section number is not a citation unless it names its document. `_docs/theory/` has **six** `§2.4`
 headings — `lc.md`'s _Contexts_, `surface-grammar.md`'s _Literals_, `surface-syntax.md`'s _Railroad

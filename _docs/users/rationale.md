@@ -507,9 +507,9 @@ data Stack
         rest: Family
 
     fold pop <para, out: List>
-        demands self -> self size > 0
-        ensures self old result -> result size = 2
-        rescue self err retry -> err
+        demands :self -> self size > 0
+        ensures :self :old :result -> result size = 2
+        rescue :self :err :retry -> err
 
         Empty -> Error signal: "Cannot pop empty stack"
         Push :value :rest -> value , old rest

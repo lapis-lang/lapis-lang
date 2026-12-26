@@ -450,16 +450,16 @@ data Stack
         rest:  Family
 
     fold pop <para, out: List>
-        demands self -> self size > 0
-        ensures self old result -> result size = 2
-        rescue self err retry -> err
+        demands :self -> self size > 0
+        ensures :self :old :result -> result size = 2
+        rescue :self :err :retry -> err
 
         Empty -> (Error signal: "Cannot pop empty stack")
         Push :value :rest -> value , old rest
 
     fold append <in: Any, out: Self>
-        demands self in -> in notNil
-        ensures self old result in -> result size = old size + 1
+        demands :self :in -> in notNil
+        ensures :self :old :result :in -> result size = old size + 1
 
         Empty -> Push value: in rest: Empty
         Push :value :rest -> Push value: value rest: rest

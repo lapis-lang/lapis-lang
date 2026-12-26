@@ -36,7 +36,7 @@
  *
  * contractBlock  ::= ␣(8) contractClause ( trivia contractClause )* gap
  * contractClause ::= clauseKind ␣ clauseSlot* ␣ "->" ␣ armBody
- * clauseSlot     ::= name | "_"
+ * clauseSlot     ::= ":" name | "_"
  * clauseKind     ::= "demands" | "ensures" | "invariant" | "rescue"
  * gap            ::= ( blank line | comment-only line )+
  *
@@ -537,7 +537,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * `contractClause ::= clauseKind ␣ bindingName* ␣ "->" ␣ armBody`
+     * `contractClause ::= clauseKind ␣ clauseSlot* ␣ "->" ␣ armBody`
      * (`surface-grammar.md` §4.3).
      *
      * The arrow is the same one a case arm uses, so a clause and an arm read
@@ -558,18 +558,17 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                 keyword("ensures").map(() => "ensures" as const),
                 keyword("rescue").map(() => "rescue" as const),
             ),
-            // The head is optional as a whole and sits INSIDE the whitespace
-            // that precedes it: a `hws` outside the `or` would sit beside the
-            // arrow's own leading `hws`, so one run of spaces would split
-            // between them n+1 ways. `clauseSlots`'s separator is `hws1`, so the
-            // repetition itself segments one way only.
-            or(
-                seq(hws1, this.clauseSlots()).map(([, names]) => names as string[]),
-                epsilon<string[]>([]),
-            ),
+            // The head is a `(hws1 slot)*` run, which is exactly what
+            // `bindings()` is, and it may be empty — the arrow's own `hws`
+            // supplies the space in that case. No `hws1` is written here:
+            // `bindings()` already carries one per slot, and adding another
+            // would let a single run of spaces split between the two.
+            this.clauseSlots(),
             hws,
             literal("->"),
-            this.armBody(),
+            // A clause body is the one body in which a slot name is in scope, so
+            // it is the one body where a bare `old` must be readable.
+            this.armBody(true),
             // A clause owns its line terminator, exactly as an arm and a
             // transform do. Without it the `gap` that follows would read this
             // clause's own newline as the break, and a body with no blank line
@@ -583,43 +582,22 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * A clause's parameter list. Keywords are admitted because a clause head
-     * names the machinery's own arguments — `self`, `old`, `result`, `err`,
-     * `retry` — which are keywords everywhere else.
+     * A clause's parameter list — **the same production an arm head uses**.
      *
-     * `_` is a slot like any other: it discards the argument in that position,
-     * exactly as an arm head's `_` discards a field. A clause head is a pattern
-     * over the argument list it is checked against (`surface-grammar.md` §4.5),
-     * so it admits the same discard token `bindings()` does.
+     * A head is a binder list, so juxtaposition in it never means a send
+     * (`surface-grammar.md` §2.2.1): every slot carries the `:` marker, and `_`
+     * discards one. `ensures :self :old :result -> …` therefore reads as a head
+     * for exactly the reason `M :a :b -> …` does, and no slot's spelling can
+     * collide with a keyword in the body — `:old` binds the name, and `old` in
+     * the body is then an ordinary name in scope.
      *
      * The separator is `hws1`, not `hws`: an empty-matching separator inside a
      * repetition makes the segmentation ambiguous (n names, hundreds of
-     * derivations, one list).
+     * derivations, one list). `bindings()` already uses `hws1`, which is why the
+     * two heads can share it.
      */
     private clauseSlots(): Parser<string[]> {
-        const slot = or(this.bindingName(), underscore)
-        return seq(
-            slot,
-            seq(hws1, slot).map(([, n]) => n as string).many(),
-        )
-            .map(([first, rest]) => [first as string, ...(rest as string[])])
-    }
-
-    /**
-     * A binding name that is not followed by `:` — a clause head ends where its
-     * `|` separator begins, and `|` is a symbolic-operator character (§2.3), so
-     * without this guard it reads as one more binding.
-     *
-     * This is the **clause** head's name, which is bare; a binder that introduces
-     * an author's name takes the `:` marker instead (§2.2.1), so the two shapes
-     * cannot be confused.
-     */
-    private bindingName(): Parser<string> {
-        return this.binderName().bind((name) =>
-            seq(hws, or(char(":"), char("|"))).opt().bind((stop) =>
-                stop === undefined ? epsilon(name) : empty<string>()
-            )
-        )
+        return this.bindings()
     }
 
     /** `caseArm ::= armHead "->" armBody` */
@@ -680,11 +658,15 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * lines ... are indented further"). It is the body's own column, so a
      * continuation pair sits where the body does — there is no extra tier.
      */
-    private armBody(): Parser<Expr> {
+    private armBody(clause = false): Parser<Expr> {
         return or(
-            seq(hws, lineEnd, spaces(ARM_BODY_COLUMN), this.exprProd(ARM_BODY_COLUMN))
-                .map(([, , , e]) => e as Expr),
-            seq(hws1, this.exprProd(ARM_BODY_COLUMN)).map(([, e]) => e as Expr),
+            seq(
+                hws,
+                lineEnd,
+                spaces(ARM_BODY_COLUMN),
+                this.exprProd(ARM_BODY_COLUMN, clause),
+            ).map(([, , , e]) => e as Expr),
+            seq(hws1, this.exprProd(ARM_BODY_COLUMN, clause)).map(([, e]) => e as Expr),
         )
     }
     // ── Spec records (§3.7) ──────────────────────────────────────────────────
@@ -795,17 +777,30 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
 
     // ── Expressions (§3) ─────────────────────────────────────────────────────
 
-    /** `expr ::= keywordExpr` (§3.2). */
+    /**
+     * `expr ::= keywordExpr` (§3.2).
+     *
+     * `clause` says the expression sits in a **contract clause's** body, which
+     * is the only position where `old` is the snapshot slot rather than the
+     * paramorphism read (§4.5). It threads through every level because a clause
+     * body may nest: `(old size)` and `Roots plus: old size` both have to know.
+     */
     @rule
-    protected exprProd(continuation?: ConstructionContinuation): Parser<S["expr"]> {
-        return this.keywordExprProd(continuation)
+    protected exprProd(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<S["expr"]> {
+        return this.keywordExprProd(continuation, clause)
     }
 
     /** Three strictly ordered levels; binary is one flat left-associative level. */
     @rule
-    protected keywordExprProd(continuation?: ConstructionContinuation): Parser<Expr> {
-        return this.binaryExprProd(continuation).bind((receiver) =>
-            this.keywordParts(receiver as S["expr"]).map((parts) => {
+    protected keywordExprProd(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<Expr> {
+        return this.binaryExprProd(continuation, clause).bind((receiver) =>
+            this.keywordParts(receiver as S["expr"], clause).map((parts) => {
                 const keyArgs = parts as KeyArg[]
                 return keyArgs.length === 0 ? receiver : this.call(asPrimary(receiver), keyArgs, [])
             })
@@ -818,9 +813,11 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * `a: (b c: d)`, the reading the greedy rule forbids. And a construction
      * receiver takes no parts: its own production has this same shape.
      */
-    private keywordParts(receiver: S["expr"]): Parser<KeyArg[]> {
+    private keywordParts(receiver: S["expr"], clause = false): Parser<KeyArg[]> {
         if (takesNoKeywordParts(receiver)) return epsilon([])
-        return seq(hws1, ident, hws, char(":"), hws, this.binaryExprProd())
+        // No continuation column, deliberately: a keyword part's value stays
+        // inline (`x a: B b: C` is one call and its value may not continue).
+        return seq(hws1, ident, hws, char(":"), hws, this.binaryExprProd(undefined, clause))
             .map(([, key, , , , value]) => ({ key: key as string, value: value as Expr }))
             .many()
     }
@@ -831,8 +828,14 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * Left-associative by construction: the tail is `(op rhs)*`, folded left.
      */
     @rule
-    protected binaryExprProd(continuation?: ConstructionContinuation): Parser<Expr> {
-        return seq(this.unaryExprProd(continuation), this.binaryTail(continuation))
+    protected binaryExprProd(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<Expr> {
+        return seq(
+            this.unaryExprProd(continuation, clause),
+            this.binaryTail(continuation, clause),
+        )
             .map(([first, rest]) => {
                 let acc = first as Expr
                 for (const [op, rhs] of rest as [string, Expr][]) {
@@ -843,8 +846,11 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /** The `(op unaryExpr)*` tail of a binary expression. */
-    private binaryTail(continuation?: ConstructionContinuation): Parser<[string, Expr][]> {
-        return seq(hws1, this.binaryOpProd(), hws1, this.unaryExprProd(continuation))
+    private binaryTail(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<[string, Expr][]> {
+        return seq(hws1, this.binaryOpProd(), hws1, this.unaryExprProd(continuation, clause))
             .map(([, op, , rhs]) => [op as string, rhs as Expr] as [string, Expr])
             .many()
     }
@@ -868,8 +874,11 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * yields itself.
      */
     @rule
-    protected unaryExprProd(continuation?: ConstructionContinuation): Parser<Expr> {
-        return seq(this.primaryProd(continuation), this.unaryMessages())
+    protected unaryExprProd(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<Expr> {
+        return seq(this.primaryProd(continuation, clause), this.unaryMessages())
             .map(([first, messages]) => {
                 const msgs = messages as string[]
                 return msgs.length === 0 ? first : this.call(first as Primary, [], msgs)
@@ -895,19 +904,22 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * `ident` (which admits lowercase names only).
      */
     @rule
-    protected primaryProd(continuation?: ConstructionContinuation): Parser<S["primary"]> {
+    protected primaryProd(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<S["primary"]> {
         return or(
-            this.parenOrRecord(),
-            this.constructionOrVariantRef(continuation),
-            this.referenceProd(),
+            this.parenOrRecord(clause),
+            this.constructionOrVariantRef(continuation, clause),
+            this.referenceProd(clause),
             this.literalProd(),
             ident.map((name) => opRef(name)),
         )
     }
 
     /** `( expr )` — parentheses re-open the message chain. */
-    private parenOrRecord(): Parser<Primary> {
-        return seq(char("("), hws, this.exprProd(), hws, char(")"))
+    private parenOrRecord(clause = false): Parser<Primary> {
+        return seq(char("("), hws, this.exprProd(undefined, clause), hws, char(")"))
             .map(([, , inner]) => ({ kind: "paren", inner: inner as Expr }) as Primary)
     }
 
@@ -920,8 +932,9 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      */
     private constructionOrVariantRef(
         continuation?: ConstructionContinuation,
+        clause = false,
     ): Parser<Primary> {
-        return seq(pascalIdent, this.qualifierOrFields(continuation))
+        return seq(pascalIdent, this.qualifierOrFields(continuation, clause))
             .map(([first, tail]) => {
                 const rest = tail as
                     | { kind: "qualified"; variant: string; fields: KeyArg[] }
@@ -951,7 +964,10 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /** What follows a leading PascalCase name: a qualifier + variant, or fields. */
-    private qualifierOrFields(continuation?: ConstructionContinuation): Parser<
+    private qualifierOrFields(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<
         | { kind: "qualified"; variant: string; fields: KeyArg[] }
         | { kind: "bare"; fields: KeyArg[] }
     > {
@@ -959,12 +975,14 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             | { kind: "qualified"; variant: string; fields: KeyArg[] }
             | { kind: "bare"; fields: KeyArg[] }
         >(
-            seq(hws1, pascalIdent, this.namedFields(continuation)).map(([, variant, fields]) => ({
+            seq(hws1, pascalIdent, this.namedFields(continuation, clause)).map((
+                [, variant, fields],
+            ) => ({
                 kind: "qualified" as const,
                 variant: variant as string,
                 fields: fields as KeyArg[],
             })),
-            this.namedFields(continuation).map((fields) => ({
+            this.namedFields(continuation, clause).map((fields) => ({
                 kind: "bare" as const,
                 fields: fields as KeyArg[],
             })),
@@ -986,8 +1004,11 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * productions would let one run split between them, multiplying the
      * derivation count. Without a continuation column no pair may span lines.
      */
-    private namedFields(continuation?: ConstructionContinuation): Parser<KeyArg[]> {
-        const pair = seq(ident, hws, char(":"), hws, this.binaryExprProd()).bind(
+    private namedFields(
+        continuation?: ConstructionContinuation,
+        clause = false,
+    ): Parser<KeyArg[]> {
+        const pair = seq(ident, hws, char(":"), hws, this.binaryExprProd(undefined, clause)).bind(
             ([key, , , , value]) =>
                 containsUnparenthesizedConstruction(value)
                     ? empty<KeyArg>()
@@ -1000,8 +1021,27 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         return seq(separator, pair).map(([, p]) => p).many()
     }
 
-    /** `self` | `in` | `Family` | `Self` | `old x` | `prev x` | `aux x` */
-    private referenceProd(): Parser<Primary> {
+    /**
+     * `self` | `in` | `Family` | `Self` | `old` | `old x` | `prev x` | `aux x`
+     *
+     * **A clause head binds its slots with `:` (§4.5), and that is what makes a
+     * bare slot name readable in the body — but it is not enough on its own.**
+     * `old` is a keyword whose prefixed form is the paramorphism read, so in an
+     * arm `old p` is a read. A clause body that binds `:old` means `old` to be an
+     * ordinary value, so `old p` there is a **send to the snapshot** — the same
+     * shape as `result p`. One token sequence, two meanings, so `clause` picks
+     * one and the other is not derivable:
+     *
+     * - clause body: bare `old` is the slot; `old x` is a send, not a read.
+     * - arm: no bare `old`; `old x` is the paramorphism read.
+     *
+     * They cannot both be offered: a bare reference followed by a name is already
+     * a unary send (`in p` sends `p` to `in`), so admitting the bare form beside
+     * the prefix one would give `old p` two derivations meaning different things.
+     * A head's `:` is what says the body's `old` is a *name*; this is where that
+     * name gets a reading.
+     */
+    private referenceProd(clause = false): Parser<Primary> {
         return or(
             keyword("self").map(() => ({ kind: "ref", name: "self" }) as Primary),
             // The fold's extra argument, read like `self`: machinery-supplied, so
@@ -1009,16 +1049,37 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             keyword("in").map(() => ({ kind: "ref", name: "in" }) as Primary),
             keyword("Family").map(() => ({ kind: "ref", name: "Family" }) as Primary),
             keyword("Self").map(() => ({ kind: "ref", name: "Self" }) as Primary),
-            seq(keyword("old"), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `old ${n}` }) as Primary
-            ),
-            seq(keyword("prev"), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `prev ${n}` }) as Primary
-            ),
-            seq(keyword("aux"), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `aux ${n}` }) as Primary
-            ),
+            // `old` has two readings and they are exclusive by position: a
+            // clause head binds it as a **slot**, so a clause body's bare `old`
+            // is a value (and `old p` sends `p` to it, like `result p`); an arm
+            // has no slot and derives only the prefixed read.
+            //
+            // The whole read family is excluded in a clause, not just `old`,
+            // because the three are one production (`prefixedReadProd`). A
+            // clause runs once per call rather than once per subterm, so `prev`
+            // and `aux` have no subject there either — and gating `old` alone is
+            // what once left `aux d` readable in a clause while `old p` meant a
+            // send.
+            clause
+                ? keyword("old").map(() => ({ kind: "ref", name: "old" }) as Primary)
+                : this.prefixedReadProd(),
         )
+    }
+
+    /**
+     * The recursion-scheme reads — `old f`, `prev f`, `aux d` (§2.9).
+     *
+     * One production for all three, because they are one family and a caller
+     * that wants to exclude one of them must exclude the family: gating `old`
+     * alone is what made a clause body read `aux` while `old` became
+     * unspellable.
+     */
+    private prefixedReadProd(): Parser<Primary> {
+        const read = (word: string) =>
+            seq(keyword(word), hws1, ident).map(([, , n]) =>
+                ({ kind: "ref", name: `${word} ${n}` }) as Primary
+            )
+        return or(read("old"), read("prev"), read("aux"))
     }
 
     /**
