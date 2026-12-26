@@ -977,6 +977,39 @@ single group.
   declaration order — for every type that happens to be a parent. One group, ordered internally,
   keeps both facts.
 
+## Fold inheritance is resolved at elaboration, not in the core
+
+`elaboration.md` §9.1 left this open between two options: (a) give the core a method-dispatch
+flavour so a handler is found through the delegation chain at run time, or (b) resolve inherited
+handlers at **elaboration** time, inlining the delegated body into a static handler list.
+
+- **Decision: (b), elaboration-time resolution.** The core keeps static, variant-keyed dispatch
+  (`lc.md` §3.1). A child's fold emits a handler for **every** variant in its lineage: its own arms
+  for the variants it declares, and the parent's arm — re-emitted with the child's binders — for
+  each inherited variant it does not re-declare. Nothing about `E-Fold` changes.
+- **Why not (a).** The core's soundness story is a structural induction over a _finite_ handler list
+  keyed by constructor (`T-Fold`, `lc.md` §5.2). A run-time chain walk makes the handler set depend
+  on the value's runtime type, so exhaustiveness would stop being a typing premise and become a
+  dynamic failure — the class of defect this repository has spent v0.4.0 removing. Option (b) keeps
+  totality a static property and needs no core change at all.
+- **Why the "large code" objection does not bind.** §9.1 worried that inlining produces large terms.
+  The duplication is one handler per inherited variant, and a handler is already emitted once per
+  fold; the growth is linear in the ancestor count, which data declarations bound to a single chain.
+  Correctness-of-proof beats a constant factor here, and the elaboration is text the core re-parses
+  regardless.
+- **Substitution is the trap, and it is why this is not a merge of arm lists.** The parent's arm was
+  written against the parent's carrier: a `Family` field there means "a Parent", `Self` there means
+  `Parent`. Re-emitting it under the child must rebind both to the child — otherwise a recursive
+  field arrives as the wrong type and the definition fails its own signature check. The _binder
+  names_ stay the parent's (they are the parent author's, and an arm body reads them), while the
+  _types_ become the child's.
+- **An override is by variant name.** A child arm naming an inherited variant replaces the parent's
+  for that variant outright (`surface-syntax.md` §4.1, "The child may also override an inherited arm
+  outright"). It is not an extension of the parent's body: there is no `super`.
+- **What is not inherited.** A child fold whose name matches no ancestor fold stands alone and must
+  be exhaustive on its own — a same-named parent fold is what supplies handlers, not the ancestry
+  itself. A fold on a type whose ancestor declares a fold of another name is unaffected.
+
 ## Elaboration has a verdict
 
 Elaboration is not a text emitter that leaves correctness to a later stage. `elaborateProgram`

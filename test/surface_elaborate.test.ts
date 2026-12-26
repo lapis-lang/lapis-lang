@@ -4439,31 +4439,185 @@ data Derived <: Base
     )
 })
 
-Deno.test("elaborate: fold dispatch over the chain is not implemented yet", () => {
-    // The test above proves *resolution* accepts an inherited arm. It does not
-    // prove the fold elaborates, and it does not: §4.1's fold inheritance is
-    // override mode — a child declares arms only for its new variants and the
-    // inherited ones dispatch through the parent's handlers — and that
-    // delegation is absent. Exhaustiveness is still all-or-nothing over the
-    // combined set, so this source resolves clean and then reports
-    // `not-well-formed`.
-    //
-    // Asserted as a fact rather than left implicit so that implementing
-    // dispatch (the open half of #86) turns this test red and the change is
-    // forced to say so.
-    const program = new SurfaceParse().parseProgram(`data Base
+Deno.test("elaborate: a child fold inherits its parent's handlers", () => {
+    // §4.1 fold inheritance, override mode: the child writes arms only for its
+    // new variants and the inherited ones dispatch to the parent's handlers.
+    // The core's dispatch is static and variant-keyed (`lc.md` §3.1), so the
+    // emitter inlines a handler per combined variant — `elaboration.md` §9.1
+    // option (b).
+    const { operations, registry, opRegistry } = pipeline(`data Base
     A
     B
+    fold show <out: Any>
+        A -> A
+        B -> B
 data Derived <: Base
     C
     fold show <out: Any>
+        C -> C
+`)
+    const derived = operations.find((op) => op.paramTypes[0]?.toString() === "Derived")!
+    // Every variant has a handler, in the child's carrier, from the child's arms
+    // plus the parent's.
+    assertEquals(
+        derived.definition,
+        "\\e:Derived. fold [Derived] e { C() -> #Derived C(), A() -> #Derived A(), " +
+            "B() -> #Derived B() }",
+    )
+    // And it computes: an inherited-variant value runs the parent's arm.
+    const run = (term: string) =>
+        [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ][0]
+    assertEquals((run("#show(#Derived A())") as VariantVal).variantName, "A")
+    assertEquals((run("#show(#Derived C())") as VariantVal).variantName, "C")
+})
+
+Deno.test("elaborate: an inherited arm rebinds `Family` to the child", () => {
+    // The parent's arm was written against the parent's carrier, where `Family`
+    // means "a Parent". Re-emitted under the child it must mean "a Child", or a
+    // recursive field arrives at the wrong type and the definition fails its own
+    // signature. The narrowing makes the two observable apart.
+    const { operations } = pipeline(`data Base
+    Box v: Any rest: Family
+    Empty
+    fold rewrap <out: Base>
+        Box :v :rest -> Box v: v rest: rest
+        Empty -> Empty
+data Derived <: Base
+    Extra
+    fold rewrap <out: Base>
+        Extra -> Extra
+`)
+    const derived = operations.find((op) => op.paramTypes[0]?.toString() === "Derived")!
+    // The inherited arm's UNQUALIFIED construction now names the child, because
+    // the emitting declaration is the child. A qualifier the author wrote is
+    // honoured verbatim, so the test deliberately leaves it off: the carrier
+    // choice is what is under test, not the qualifier.
+    assertEquals(
+        derived.definition.includes("Box(v rest) -> #Derived Box(v, rest)"),
+        true,
+        derived.definition,
+    )
+    // And `Family` rebound: the parent's recursive field arrives at the child,
+    // which is only visible because `Base` and `Derived` are distinct carriers.
+    assertEquals(derived.definition.includes("#Base"), false, derived.definition)
+})
+
+Deno.test("elaborate: a child arm overrides the inherited one for its variant", () => {
+    // "The child may also override an inherited arm outright" (§4.1). One
+    // variant, one handler — the child's — not both.
+    const { operations, registry, opRegistry } = pipeline(`data Base
+    A
+    B
+    fold show <out: Any>
         A -> A
+        B -> B
+data Derived <: Base
+    C
+    fold show <out: Any>
+        B -> C
+        C -> C
+`)
+    const derived = operations.find((op) => op.paramTypes[0]?.toString() === "Derived")!
+    assertEquals(
+        derived.definition,
+        "\\e:Derived. fold [Derived] e { B() -> #Derived C(), C() -> #Derived C(), " +
+            "A() -> #Derived A() }",
+    )
+    // `B` runs the child's arm (producing `C`), not the parent's (producing `B`).
+    const value = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith("#show(#Derived B())", new ValueEnv()),
+    ][0]
+    assertEquals((value as VariantVal).variantName, "C")
+})
+
+Deno.test("elaborate: a fold with no matching ancestor fold must be exhaustive alone", () => {
+    // Inheritance supplies handlers only from an ancestor that declares the
+    // SAME fold. Without one, the child is an ordinary fold over the combined
+    // variant set and owes an arm per variant.
+    const program = new SurfaceParse().parseProgram(`data Base
+    A
+data Derived <: Base
+    C
+    fold show <out: Any>
         C -> C
 `)!
-    assertEquals(resolveProgram(program).errors.map((e) => e.reason), [])
     const { ok, errors } = elaborateProgram(program)
     assertEquals(ok, false)
-    assertEquals(errors.map((e) => e.reason), ["not-well-formed"])
+    // The diagnostic names the variant, not just "not well-formed".
+    const message = errors[0]?.message ?? ""
+    assert(message.includes('"A"'), message)
+})
+
+Deno.test("elaborate: an intermediate ancestor that adds a variant owes it a fold", () => {
+    // The grandparent declares `show`; the middle type adds `B` but no fold, so
+    // nothing anywhere supplies a `B` handler. Reported at the variant, because
+    // the core's whole-definition verdict names neither it nor the omission.
+    const program = new SurfaceParse().parseProgram(`data A0
+    A
+    fold show <out: Any>
+        A -> A
+data B0 <: A0
+    B
+data C0 <: B0
+    C
+    fold show <out: Any>
+        C -> C
+`)!
+    const { ok, errors } = elaborateProgram(program)
+    assertEquals(ok, false)
+    const message = errors[0]?.message ?? ""
+    assert(message.includes('"B"'), message)
+    // Giving the middle type the fold closes it.
+    const fixed = elaborateProgram(
+        new SurfaceParse().parseProgram(`data A0
+    A
+    fold show <out: Any>
+        A -> A
+data B0 <: A0
+    B
+    fold show <out: Any>
+        B -> B
+data C0 <: B0
+    C
+    fold show <out: Any>
+        C -> C
+`)!,
+    )
+    assertEquals(fixed.ok, true)
+})
+
+Deno.test("elaborate: an inherited fold must agree on `out:` and `in:`", () => {
+    // An inherited arm is typed against the parent's signature. A child that
+    // changes either cannot be covered by it, and the mismatch is reported
+    // naming both folds rather than as a definition that fails its own check.
+    const base = `data Base
+    A
+    fold show <out: Any>
+        A -> A
+`
+    const outMismatch = elaborateProgram(
+        new SurfaceParse().parseProgram(`${base}data Derived <: Base
+    C
+    fold show <out: Base>
+        C -> Base A
+`)!,
+    )
+    assertEquals(outMismatch.ok, false)
+    assert((outMismatch.errors[0]?.message ?? "").includes("out:"), "expected `out:` named")
+
+    const inMismatch = elaborateProgram(
+        new SurfaceParse().parseProgram(`${base}data Derived <: Base
+    C
+    fold show <in: Any, out: Any>
+        C :i -> C
+`)!,
+    )
+    assertEquals(inMismatch.ok, false)
+    assert((inMismatch.errors[0]?.message ?? "").includes("in:"), "expected `in:` named")
 })
 
 Deno.test("resolve: `[<: Any]` and `[<: Nothing]` are rejected", () => {
