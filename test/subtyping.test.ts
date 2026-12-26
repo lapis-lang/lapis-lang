@@ -136,6 +136,32 @@ function listCarrier(name: string): DataType {
         .build()
 }
 
+/**
+ * `Nil | Cons head: Any rest: <closed>`, where `closed` is a **published**
+ * carrier named by reference rather than the μ-bound.
+ *
+ * This is the surface's `Cons head: Any rest: List` — the closed recursive
+ * spelling `surface-syntax.md` §4.1 permits as a covariant narrowing of a
+ * parent's `Family` field. `S-Data-Depth` had no way to relate the two, which is
+ * what made a declared `<:` child fail to be a subtype of its own parent.
+ *
+ * The carrier must already be built, because a closed field names a concrete
+ * instance.
+ */
+function closedListCarrier(
+    name: string,
+    closed: DataType,
+    parent: DataType | null = null,
+): DataType {
+    const builder = parent === null ? DataType.define(name) : DataType.define(name, parent)
+    return builder
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", closed)]),
+        )
+        .build()
+}
+
 /** One observer, `head: Any`, under a chosen name — the codata analogue. */
 function streamCarrier(name: string): CodataType {
     return CodataType.define(name)
@@ -300,6 +326,168 @@ Deno.test("family: Nothing and Any still relate to every carrier", () => {
     // narrow them.
     assert(isSubtype(Nothing, alpha))
     assert(isSubtype(alpha, Any))
+})
+
+// ── S-Data-Depth: the recursive position across a narrowing (#102) ───────────
+//
+// `S-Data-Depth` is stated at α (`lc.md` §4.2: `Δ, α <: T' ⊢ Fᵢ(α) <: F'ᵢ(α)`).
+// A field typed `Family` is that α and the premise fixes it at `T'`, so a
+// subtype's open `rest` relates to a supertype's closed `rest` — which is what
+// makes covariant field narrowing (`surface-syntax.md` §4.1) mean anything.
+//
+// Before the fix, the depth loop compared the raw field types, so `Family`
+// against a `DataType` fell through every arm of `isSubtype` to `false`. The
+// first two tests below failed then; the rest passed and stay as controls, so a
+// later change cannot buy the positive case by breaking the rejection or the
+// ordinary structural comparison.
+
+Deno.test("depth: an open recursive field relates to its carrier's closed one", () => {
+    // The surface program this mirrors: `data BoundedList <: List` with the
+    // child narrowing `rest` from `Family` to `List`.
+    const parent = listCarrier("List")
+    const child = closedListCarrier("BoundedList", parent, parent)
+
+    // The positive case. This is the only assertion here that the defect got
+    // wrong in the direction a fix has to move.
+    assertEquals(isSubtype(child, parent), true, "a narrowing child is a subtype of its parent")
+
+    // Deliberately also true: a `List`'s `rest` may be any `List`, and a
+    // `BoundedList`'s `rest` is any `List`, so the pair is *mutually* a subtype.
+    // Asserted so nobody later "fixes" this to `false` by reaching for identity.
+    assertEquals(isSubtype(parent, child), true, "the pair is mutually a subtype")
+})
+
+Deno.test("depth: the lattice agrees with the narrowing pair", () => {
+    // `join`/`meet` read the subtype relation, so a broken relation shows up
+    // here as `Any`/`Nothing` — the shape a wrong answer takes rather than a
+    // boolean a caller might not consult.
+    //
+    // The pair is *mutually* a subtype (see the positive-case test), so the
+    // least upper bound is both operands and the implementation answers with
+    // whichever it reaches first. Asserting an operand rather than one specific
+    // name is therefore the honest claim, and it is still discriminating: under
+    // the defect these were `Any` and `Nothing`.
+    const parent = listCarrier("List")
+    const child = closedListCarrier("BoundedList", parent, parent)
+
+    assert(typeEquals(join(child, parent), parent), "join(child, parent) is an operand")
+    assert(typeEquals(join(parent, child), child), "join(parent, child) is an operand")
+    assert(typeEquals(meet(child, parent), child), "meet(child, parent) is an operand")
+    assert(typeEquals(meet(parent, child), parent), "meet(parent, child) is an operand")
+})
+
+Deno.test("depth: both fields open is unchanged", () => {
+    // The control the defect did *not* break: `Family` against `Family` is the
+    // premise at itself and was already admitted. It must stay admitted, so a
+    // fix that special-cased identity would regress here.
+    const parent = listCarrier("L2")
+    const child = DataType.define("B2", parent)
+        // Re-declaring `Cons` with the same open field is a narrowing that
+        // narrows nothing, which §4.1 permits.
+        .addVariant(
+            new Variant("Cons", [new Field("head", Any), new Field("rest", Family)]),
+        )
+        .build()
+
+    assertEquals(isSubtype(child, parent), true)
+})
+
+Deno.test("depth: a foreign carrier at a closed position is still rejected", () => {
+    // The reading a fix must not take: resolving the μ-bound to `Any`, or
+    // dropping the comparison, would admit this pair. `X`'s `rest` is a
+    // `Family` (open to any `X`), the child narrows it to an unrelated `Y` — not
+    // a narrowing at all, so it is not a subtype.
+    const x = listCarrier("X")
+    const y = listCarrier("Y")
+    const child = closedListCarrier("Z", y, x)
+
+    assertEquals(isSubtype(child, x), false)
+})
+
+Deno.test("depth: a concrete carrier at an open position is not resolved away", () => {
+    // Only the μ-bound side is instantiated at `T'` (see `isDataTypeSubtype`): a
+    // field that already names a concrete type keeps that name. `F`'s `rest` is
+    // `O`, an unrelated declaration, while the parent's is open — so the check is
+    // `O <: P`, not `P <: P`. Resolving *both* sides at `T'` would make every
+    // closed field admissible and silently drop the narrowing requirement.
+    const parent = listCarrier("P")
+    const other = listCarrier("O")
+    const child = closedListCarrier("F", other, parent)
+
+    assertEquals(isSubtype(child, parent), false)
+})
+
+Deno.test("depth: declarations that name each other's recursive field terminate", () => {
+    // `S-Data-Depth`'s premise is an ASSUMPTION (`Δ, α <: T'`), so a nested pair
+    // whose first member is a carrier already under analysis is discharged, not
+    // re-proved. Without that, two children of one parent that each narrow `rest`
+    // to the other expand forever:
+    //
+    //   isSubtype(A, P) → A.rest = B vs P.rest = Family → B <: P
+    //                   → B.rest = A vs P.rest = Family → A <: P → …
+    //
+    // Two children of one parent is the ordinary comb-inheritance shape, so the
+    // declarations are legal (`resolve` and `elaborateProgram` both accept them).
+    // Two siblings must be built in ONE group: each names the other's field, so
+    // neither can be published before the other exists.
+    //
+    // Without the guard this test fails by stack overflow rather than by
+    // assertion — there is no wrong value to assert against, which is why the
+    // test exists at all.
+    const parentBuilder = DataType.define("Root")
+    const firstBuilder = DataType.define("First").withParent(parentBuilder)
+    const secondBuilder = DataType.define("Second").withParent(parentBuilder)
+    const [root, first, second] = DataType.buildAll(
+        parentBuilder.addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", Family)]),
+        ),
+        firstBuilder.addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", secondBuilder)]),
+        ),
+        secondBuilder.addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any), new Field("rest", firstBuilder)]),
+        ),
+    )
+
+    // The knot really is closed the way the divergence needs: each sibling's
+    // `rest` is the other published instance, so neither field is the μ-bound.
+    const restOf = (t: DataType) => t.allVariants().find((v) => v.name === "Cons")!.fields[1]!.type
+    assertEquals(restOf(first!), second)
+    assertEquals(restOf(second!), first)
+
+    assertEquals(isSubtype(first!, root!), true, "a narrowing child is a subtype of its parent")
+    assertEquals(isSubtype(second!, root!), true, "and so is its sibling")
+    assertEquals(isSubtype(root!, first!), false, "but not conversely")
+
+    // The lattice reads the same relation, so it must terminate too.
+    assert(typeEquals(join(first!, root!), root!))
+    assert(typeEquals(meet(first!, root!), first!))
+})
+
+Deno.test("depth: a non-recursive field still narrows and still may not widen", () => {
+    // Neither field here is the μ-bound, so every `resolveFamily` call in the
+    // changed loop is the identity and this exercises the plain structural
+    // comparison. That is the point: it is a control over the comparison the fix
+    // rewrote *around*, not over the recursive path itself (the first four tests
+    // in this group cover that).
+    const tight = DataType.define("Tight")
+        .addVariant(new Variant("B", [new Field("head", Nothing)]))
+        .build()
+    const narrow = DataType.define("Narrow", tight)
+        // `Nothing <: Nothing`, the narrowest a field may get.
+        .addVariant(new Variant("B", [new Field("head", Nothing)]))
+        .build()
+    const widen = DataType.define("Widen", tight)
+        // `Any` where the parent demands `Nothing`: the field check is
+        // `Any <: Nothing`, which is false.
+        .addVariant(new Variant("B", [new Field("head", Any)]))
+        .build()
+
+    assertEquals(isSubtype(narrow, tight), true, "an equal field is admitted")
+    assertEquals(isSubtype(widen, tight), false, "widening a field is rejected")
 })
 
 // ── Nothing propagation tests ─────────────────────────────────────────────────
