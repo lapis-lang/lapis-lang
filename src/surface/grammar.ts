@@ -1049,18 +1049,37 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             keyword("in").map(() => ({ kind: "ref", name: "in" }) as Primary),
             keyword("Family").map(() => ({ kind: "ref", name: "Family" }) as Primary),
             keyword("Self").map(() => ({ kind: "ref", name: "Self" }) as Primary),
+            // `old` has two readings and they are exclusive by position: a
+            // clause head binds it as a **slot**, so a clause body's bare `old`
+            // is a value (and `old p` sends `p` to it, like `result p`); an arm
+            // has no slot and derives only the prefixed read.
+            //
+            // The whole read family is excluded in a clause, not just `old`,
+            // because the three are one production (`prefixedReadProd`). A
+            // clause runs once per call rather than once per subterm, so `prev`
+            // and `aux` have no subject there either — and gating `old` alone is
+            // what once left `aux d` readable in a clause while `old p` meant a
+            // send.
             clause
                 ? keyword("old").map(() => ({ kind: "ref", name: "old" }) as Primary)
-                : seq(keyword("old"), hws1, ident).map(([, , n]) =>
-                    ({ kind: "ref", name: `old ${n}` }) as Primary
-                ),
-            seq(keyword("prev"), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `prev ${n}` }) as Primary
-            ),
-            seq(keyword("aux"), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `aux ${n}` }) as Primary
-            ),
+                : this.prefixedReadProd(),
         )
+    }
+
+    /**
+     * The recursion-scheme reads — `old f`, `prev f`, `aux d` (§2.9).
+     *
+     * One production for all three, because they are one family and a caller
+     * that wants to exclude one of them must exclude the family: gating `old`
+     * alone is what made a clause body read `aux` while `old` became
+     * unspellable.
+     */
+    private prefixedReadProd(): Parser<Primary> {
+        const read = (word: string) =>
+            seq(keyword(word), hws1, ident).map(([, , n]) =>
+                ({ kind: "ref", name: `${word} ${n}` }) as Primary
+            )
+        return or(read("old"), read("prev"), read("aux"))
     }
 
     /**

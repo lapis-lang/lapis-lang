@@ -1015,3 +1015,44 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
 `))
     assertEquals(map.transforms[0]?.body.kind, "paren")
 })
+
+/**
+ * No doc teaches a bare clause head.
+ *
+ * A clause head is a binder list, so every slot is `:`-marked (§4.5) — which
+ * makes its spelling load-bearing in a way `ident` never was. A bare head is a
+ * *parse failure*, not a rejection: nothing resolves it, so a doc that still
+ * writes `ensures self old result -> …` teaches dead syntax and no compiler
+ * message can say so. This is a **textual** check and says so: it does not parse
+ * the fences (most of the corpus fails for unrelated, already-recorded reasons —
+ * `old rest` has no core form, `Error` is undeclared, `...` is a placeholder),
+ * it asserts only the one fact it can decide, over every ```` ```lapis ````
+ * fence and `.lapis` fixture under `_docs/` and `examples/`.
+ */
+Deno.test("corpus: no doc teaches a bare clause head", () => {
+    // `clauseKind`, then one or more bare lowercase slots, then the arrow.
+    const bareHead =
+        /^\s*(demands|ensures|rescue)\s+(?!:)[a-z_][A-Za-z0-9_]*(\s+[a-z_][A-Za-z0-9_]*)*\s*->/m
+    const offenders: string[] = []
+    const roots = ["../_docs", "../_docs/theory", "../_docs/users", "../examples"]
+    for (const root of roots) {
+        let names: string[]
+        try {
+            names = [...Deno.readDirSync(new URL(root, import.meta.url))].map((e) => e.name)
+        } catch {
+            continue
+        }
+        for (const name of names) {
+            if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
+            const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
+            if (!bareHead.test(text)) continue
+            offenders.push(`${root}/${name}`.replace("../", ""))
+        }
+    }
+    assertEquals(
+        offenders,
+        [],
+        "a doc writes a bare clause head, which is a parse failure — every slot " +
+            "takes the `:` marker (`surface-grammar.md` §4.5): " + offenders.join(", "),
+    )
+})

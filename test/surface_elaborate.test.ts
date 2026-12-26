@@ -3871,12 +3871,17 @@ data S
     )
 })
 
-Deno.test("resolve: a clause body reads its fold's schemes", () => {
-    // A clause body runs inside the operation (`elaboration.md` §5.2), so the
-    // schemes the declaration states are in force there too. A clause reading
-    // `prev` in a `<histo>` fold names the prior result, and has one to read.
-    assertEquals(
-        reasonsOf(`data Nat
+Deno.test("grammar: a clause body derives no prefixed read", () => {
+    // A clause runs once per call, not once per subterm, so the three reads have
+    // no subject there: `old` is the slot its head binds, and `prev`/`aux` would
+    // name a prior result and a companion that no clause ever sees. The family is
+    // gated as a whole (`surface-grammar.md` §2.9), which is why this is a parse
+    // failure in every position rather than a rejection in some and a reading in
+    // others — gating `old` alone is what left `aux d` readable in a clause while
+    // `old p` meant a send.
+    for (const body of ["prev p", "aux d"]) {
+        assertEquals(
+            new SurfaceParse().parseToTree(`data Nat
     Zero
     Succ pred: Family
 
@@ -3885,14 +3890,15 @@ data S
     fold d <out: Nat>
         E -> Zero
 
-    fold f <aux: #d, in: Nat, out: Nat>
-        ensures :self :old :result :in -> aux d
+    fold f <aux: #d, histo, para, in: Nat, out: Nat>
+        ensures :self :old :result :in -> ${body}
 
         E -> in
-`),
-        [],
-        "`aux` in an <aux:> fold's clause",
-    )
+`).forest.size,
+            0,
+            `a clause body must derive no read: ${body}`,
+        )
+    }
 })
 
 Deno.test("resolve: a scheme read outside its scheme's fold is rejected", () => {
@@ -3991,24 +3997,42 @@ Deno.test("resolve: a clause body's bare `old` is the slot", () => {
     )
 })
 
-Deno.test("resolve: a clause body's `old <operand>` is judged like an arm's", () => {
-    // The exemption is gone. A fold declaring no `<para>` has no pre-call
-    // snapshot to hand back, so a clause body writing the *paramorphism read*
-    // is rejected on the same premises an arm body is. The spelling below
-    // cannot be the slot: the slot is bare `old`, and this is a prefixed read.
-    //
-    // One diagnostic, not two: the scheme check returns at the missing warrant,
-    // so it never reaches the operand. The arm body's `old p` behaves the same
-    // way.
+Deno.test("resolve: a clause body cannot spell a prefixed read at all", () => {
+    // `prev` and `aux` have no slot, so in a clause they have no reading at all:
+    // the derivation is gone, which is stronger than a rejection. `old` is the
+    // exception and cannot be used here — a clause head binds it, so `old p` is a
+    // *send to the slot*, not a read.
+    assertEquals(
+        new SurfaceParse().parseToTree(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <histo, out: Nat>
+        ensures :self :old :result -> prev p
+
+        Zero -> Zero
+        Succ :p -> Zero
+`).forest.size,
+        0,
+    )
+    // The arm control: same spelling, one body over, and it resolves.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+    fold f <para, out: Nat>
+        Zero -> Zero
+        Succ :p -> old p
+`),
+        [],
+    )
+    // ...and without `<para>` the arm is rejected, not unparsable.
     assertEquals(
         reasonsOf(`data Nat
     Zero
     Succ pred: Family
     fold f <out: Nat>
-        ensures :self :old :result -> old missing
-
         Zero -> Zero
-        Succ :p -> Zero
+        Succ :p -> old p
 `),
         ["unknown-operation"],
     )

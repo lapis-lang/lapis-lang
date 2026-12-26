@@ -1885,11 +1885,10 @@ function rejectUnintroducedReference(
 ): void {
     const prefix = name.match(/^(old|prev|aux) (.+)$/)
     if (prefix !== null) {
-        // A prefixed read is judged the same in an arm and in a clause. `old` in
-        // a clause is not a read at all — the parser builds a bare reference for
-        // it there (`grammar.ts`'s `referenceProd`) — so anything that arrives
-        // here spelling `old <operand>` meant the paramorphism and must satisfy
-        // its premises.
+        // A prefixed read only ever arrives from an arm or a transform: a clause
+        // body derives none of the three (`grammar.ts`'s `referenceProd` gates the
+        // family, so `old` there is the slot instead). Nothing this function can
+        // do makes a clause weaker than an arm — the grammar already did.
         const read = prefix[1] as SchemeRead
         requireSchemeRead(read, prefix[2]!, context, scope, table, errors)
         return

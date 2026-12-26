@@ -1276,6 +1276,14 @@ things. The exemption is gone, so a prefixed read anywhere is judged by its two 
 - **Rejected: drop `old` from `CLAUSE_SLOTS`.** It makes `ensures` unable to state the one property
   the docs use to motivate `ensures`, and contradicts §5.2.
 
+- **A clause head may take a machinery name; an arm head may not.** `ensures :self :old :result` is
+  legal and `Cons :h :old` is `reserved-binding-name`. The names are not the same kind of thing: a
+  clause slot's name identifies _which argument the machinery passes_, so `old` there is the
+  argument's own name, and the marker says only "binder, not send". An arm binder is the author's,
+  read only inside its own arm, so a machinery name there would shadow the read for that arm.
+  Sharing `bindings()` gives the two heads one _production_, not one _verdict_; §4.2 owns the arm's
+  rule and §4.5 owns the clause's.
+
 **A note for the next head kind.** The question to ask is never "did the author choose this name?"
 but "is this position a binder list?" Every production left of `->` is, so every one marks.
 
