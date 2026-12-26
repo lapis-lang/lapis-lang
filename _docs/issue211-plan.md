@@ -54,7 +54,22 @@ function coreSpelling(name: Name, ctx: RenderCtx): string
 else → itself. Because there is one function, a caller **cannot** forget a rename: there is no
 second path. That is the same reasoning as `bindings()` sharing one production, applied to names.
 
-## 3. The stages
+## 3. Where the implementation landed
+
+Two commits, both green (973 pass / 0 fail / 2 ignored, check + lint + fmt clean):
+
+| Commit    | Contents                                                                                                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `72fcb2e` | Stage 1 — `Name { text, space }` through the AST; `coreSpelling` is the only place a surface name becomes emitted text. A pure refactor: no string changed.                                                                                                                           |
+| `104803e` | Stages 2, 3 and 6 — label-keyed arm heads, `@name` machine parameters extra to field arity, and the five names un-reserved. These cannot be separate green commits: label-keying forces `:p` → `:pred`, and the reservation assertion that dies is the same one un-reserving removes. |
+
+**Stage 3's `label: name` / `label: _` syntax is not implemented.** `:name` (label = the name) and
+bare `_` (positional discard) are; the labelled-rename form is still open, and the plan below is
+where it goes.
+
+Remaining: the `@old`-declaration rule (§ stage 7), the docs, and the guard tests.
+
+## 3b. The stages as originally planned
 
 Each stage is one commit with the suite green. A stage that cannot be green by construction says so.
 
