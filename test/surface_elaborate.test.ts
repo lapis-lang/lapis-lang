@@ -3273,6 +3273,336 @@ Deno.test("resolve: an unknown operation's message names the name and the positi
     assert(error.message.includes("binding in scope"), error.message)
 })
 
+// ── A prefixed read's operand, and the scheme that gives it a meaning ────────
+
+/**
+ * `Nat` plus one carrier holding a single-field variant, so an arm head binds
+ * exactly one author-chosen name.
+ *
+ * The spec record is the variable: every test below differs only in which scheme
+ * the fold declares, which is what `surface-grammar.md` §2.9 makes the operand's
+ * meaning depend on.
+ */
+const SCHEME_READ = (spec: string, body: string) =>
+    `data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+    Q a: Nat
+
+    fold f <${spec}>
+        E -> Zero
+        Q :a -> ${body}
+`
+
+/**
+ * `S` declaring a legitimate companion `d`, so an `aux` read has a carrier-local
+ * operation to name.
+ *
+ * A companion cannot be the fold itself (`requireCompanion`), and it cannot be
+ * another carrier's operation (`elaboration.md` §4.3) — so a fixture wanting a
+ * readable `aux` needs a sibling on the same type.
+ */
+const AUX_SCHEME = (body: string) =>
+    `data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+    Q a: Nat
+
+    fold d <out: Nat>
+        E -> Zero
+        Q :a -> Zero
+
+    fold f <aux: #d, out: Nat>
+        E -> Zero
+        Q :a -> ${body}
+`
+
+Deno.test("resolve: a scheme read's operand is checked, per scheme", () => {
+    // `old`/`prev` take a binder in scope; `aux` takes a carrier-local operation.
+    // All three resolved clean before, and surfaced as one whole-definition type
+    // error at elaboration with no span (`surface-grammar.md` §2.9).
+    assertEquals(
+        reasonsOf(SCHEME_READ("para, out: Nat", "old notAField")),
+        ["unknown-operation"],
+    )
+    assertEquals(
+        reasonsOf(SCHEME_READ("histo, out: Nat", "prev notAField")),
+        ["unknown-operation"],
+    )
+    assertEquals(
+        reasonsOf(AUX_SCHEME("aux notARealFold")),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: a scheme read's operand is accepted where it names something", () => {
+    // The positive control for each rule: a binder for `old`/`prev`, a declared
+    // operation for `aux`. Without these the rejections above could pass for the
+    // wrong reason (the gate firing rather than the operand check).
+    assertEquals(reasonsOf(SCHEME_READ("para, out: Nat", "old a")), [])
+    assertEquals(reasonsOf(SCHEME_READ("histo, out: Nat", "prev a")), [])
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+    Q a: Nat
+
+    fold d <out: Nat>
+        E -> Zero
+        Q :a -> Zero
+
+    fold f <aux: #d, out: Nat>
+        E -> Zero
+        Q :a -> aux d
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: `aux` reads an operation, not a binder of the same name", () => {
+    // `elaboration.md` §4.3 requires the auxiliary fold to be declared, and §4.1
+    // records the hazard: `aux length` denotes the fold `length` even when the
+    // arm binds that name. So a binder is NOT a legal operand — even though `d`
+    // is both a declared companion and (here) the field's name, the check is
+    // against the operations the carrier declares.
+    assertEquals(
+        reasonsOf(AUX_SCHEME("aux a")),
+        ["unknown-operation"],
+    )
+    assertEquals(reasonsOf(AUX_SCHEME("aux d")), [])
+})
+
+/**
+ * The arm binds `:v` while the variant's field is called `a`, so the operand's
+ * two candidate readings have different spellings.
+ *
+ * This is what makes the rule observable. A fixture whose binder and field share
+ * a name — `Q a: Nat` with `Q :a` — cannot distinguish "the operand is a binder in
+ * scope" from "the operand is a field of the carrier", because both readings
+ * agree on every input.
+ */
+const SCHEME_DISCRIMINATING = (spec: string, body: string) =>
+    `data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+    Q a: Nat
+
+    fold f <${spec}>
+        E -> Zero
+        Q :v -> ${body}
+`
+
+Deno.test("resolve: `old` and `prev` read a binder, not a field of the carrier", () => {
+    // The binder is `v`, the field is `a`. A scope rule accepts `v` and rejects
+    // `a`; a field rule would do the opposite. `surface-grammar.md` §2.9 states
+    // the former, because an arm head's names are the author's and need not match
+    // the declaration's.
+    for (const read of ["old", "prev"]) {
+        assertEquals(
+            reasonsOf(SCHEME_DISCRIMINATING("para, histo, out: Nat", `${read} v`)),
+            [],
+            `${read} of the binder`,
+        )
+        assertEquals(
+            reasonsOf(SCHEME_DISCRIMINATING("para, histo, out: Nat", `${read} a`)),
+            ["unknown-operation"],
+            `${read} of the field`,
+        )
+    }
+})
+
+Deno.test("resolve: `aux` names an operation on the declaration's own carrier", () => {
+    // `elaboration.md` §4.3 requires the auxiliary fold to be declared "on the
+    // same type", so a name-only check is wrong two ways. Both fixtures declare
+    // a legitimate companion (`#d`), which isolates the READ SITE: the spec
+    // record is satisfied, so the only error left is this rule's.
+    //
+    // (1) An operation on another carrier is not this type's companion.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+
+data Other
+    O
+    fold size <out: Nat>
+        O -> Zero
+
+data S
+    E
+    Q a: Nat
+    fold d <out: Nat>
+        E -> Zero
+        Q :a -> Zero
+    fold f <aux: #d, out: Nat>
+        E -> Zero
+        Q :v -> aux size
+`),
+        ["unknown-operation"],
+        "a foreign carrier's operation",
+    )
+    // (2) A name nothing declares at all.
+    assertEquals(
+        reasonsOf(AUX_SCHEME("aux notUsed")),
+        ["unknown-operation"],
+        "an undeclared name",
+    )
+    // The control: the declared companion resolves.
+    assertEquals(reasonsOf(AUX_SCHEME("aux d")), [], "the carrier's own companion")
+})
+
+Deno.test("resolve: `aux:`'s spec-record operand names a carrier-local operation", () => {
+    // The declaration side of the same read. Without this the read site trusts a
+    // companion name nothing declares, and `fold f <aux: #f>` claims a companion
+    // that is itself.
+    const decl = (spec: string) =>
+        `data Nat
+    Zero
+    Succ pred: Family
+
+data Other
+    O
+    fold size <out: Nat>
+        O -> Zero
+
+data S
+    E
+    fold f <${spec}>
+        E -> Zero
+`
+    // A declaration has to denote something; an undeclared name is the plain case.
+    assertEquals(reasonsOf(decl("aux: #noSuchFold, out: Nat")), ["unknown-operation"])
+    // A fold cannot be its own companion — there is nothing to fuse it with.
+    assertEquals(reasonsOf(decl("aux: #f, out: Nat")), ["unknown-operation"])
+    // A real operation on ANOTHER carrier is still not this type's companion.
+    assertEquals(reasonsOf(decl("aux: #size, out: Nat")), ["unknown-operation"])
+    // The control: a sibling fold on the same type is exactly what `aux:` names.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+    fold d <out: Nat>
+        E -> Zero
+    fold f <aux: #d, out: Nat>
+        E -> Zero
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a clause body reads its fold's schemes", () => {
+    // A clause body runs inside the operation (`elaboration.md` §5.2), so the
+    // schemes the declaration states are in force there too. A clause reading
+    // `prev` in a `<histo>` fold names the prior result, and has one to read.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+    fold d <out: Nat>
+        E -> Zero
+
+    fold f <aux: #d, in: Nat, out: Nat>
+        ensures self old result in -> aux d
+
+        E -> in
+`),
+        [],
+        "`aux` in an <aux:> fold's clause",
+    )
+})
+
+Deno.test("resolve: a scheme read outside its scheme's fold is rejected", () => {
+    // Each prefixed read denotes something only under the scheme that gives it a
+    // subject (`surface-grammar.md` §2.9). `fold f` declares none of the three,
+    // so `f` has no snapshot, no history and no companion to read.
+    for (const body of ["old a", "prev a", "aux a"]) {
+        assertEquals(
+            reasonsOf(SCHEME_READ("out: Nat", body)),
+            ["unknown-operation"],
+            body,
+        )
+    }
+})
+
+Deno.test("resolve: a scheme's own read is unaffected by another scheme", () => {
+    // The gate is per scheme, not "declares any of the three": a `<para>` fold
+    // gains `old` and nothing else.
+    assertEquals(
+        reasonsOf(SCHEME_READ("para, histo, out: Nat", "prev a")),
+        [],
+        "<histo> admits `prev`",
+    )
+    assertEquals(
+        reasonsOf(SCHEME_READ("para, out: Nat", "prev a")),
+        ["unknown-operation"],
+        "<para> alone does not admit `prev`",
+    )
+})
+
+Deno.test("resolve: a clause body's `old` is a slot, not a scheme read", () => {
+    // In a clause, `ensures` binds `old` (`surface-grammar.md` §4.5), and the
+    // parser builds the same prefix-read node it does in an arm. Gating it on
+    // `<para>` here would report a missing scheme for a body that meant the
+    // snapshot — so the clause position is exempt.
+    assertEquals(
+        reasonsOf(`data Nat
+    Zero
+    Succ pred: Family
+
+data S
+    E
+
+    fold f <in: Nat, out: Nat>
+        ensures self old result in -> old size
+
+        E -> in
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a scheme read's rejection names the read and its subject", () => {
+    const program = new SurfaceParse().parseProgram(
+        SCHEME_READ("para, out: Nat", "old notAField"),
+    )!
+    const error = resolveProgram(program).errors.find(
+        (e) => e.reason === "unknown-operation",
+    )
+    assert(error !== undefined)
+    assert(error.message.includes('"notAField"'), error.message)
+    assert(error.message.includes("old f"), error.message)
+})
+
+Deno.test("resolve: a read with no scheme says the fold declares none", () => {
+    const program = new SurfaceParse().parseProgram(
+        SCHEME_READ("out: Nat", "old a"),
+    )!
+    const error = resolveProgram(program).errors.find(
+        (e) => e.reason === "unknown-operation",
+    )
+    assert(error !== undefined)
+    assert(error.message.includes("paramorphism"), error.message)
+    assert(error.message.includes("<para>"), error.message)
+})
+
 // ── A keyword part's key is a selector, not a binding ────────────────────────
 
 /**

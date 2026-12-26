@@ -898,6 +898,19 @@ of "is this well formed" is the defect, not the fix.
   (`surface-grammar.md` §2.8). A **clause head** joins the construction side: its slots are the
   machinery's names, so they are bare and compared as a **set** — `ensures self result old` is the
   same clause as `ensures self old result`.
+- **A recursion scheme's read is rejected outside the scheme that gives it a subject.** `old f`,
+  `prev f` and `aux d` each read a value the fold's own machinery produces — the raw pre-fold
+  sub-node, the prior results, the companion fold's result — so a fold declaring none of `<para>`,
+  `<histo>`, `<aux: …>` has nothing for the read to denote, and it is `unknown-operation` naming the
+  scheme the fold would have to declare. The alternative is to accept the read and let elaboration
+  fail later, which reports a mistake in the declaration at a word in the body. The operand is
+  resolved too, and its subject differs by read: `old`/`prev` take a **binder in scope**, because an
+  arm head's names are the author's and need not match the fields' spelling, while `aux` takes a
+  **declared operation on the declaring type**, because the companion fold is named rather than
+  bound and `elaboration.md` §4.3 requires it on the same carrier. A clause body is the one
+  exception, and only for `old`: there it is a slot its head binds, not a read (`surface-grammar.md`
+  §4.5), so it is judged with the clause's own names. `prev` and `aux` stay reads inside a clause,
+  since a clause body runs within the operation.
 - **`_` is a token, and it has one meaning per position.** It is a **discard** as a binding in an
   arm head: the binding names nothing, so nothing can read it and the emitter spells the slot —
   preferring the field's declared name, but falling back along a suffixed chain when that name is

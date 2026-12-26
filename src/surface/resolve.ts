@@ -139,6 +139,15 @@ export interface DeclarationTable {
      */
     readonly operations: ReadonlySet<string>
     /**
+     * A carrier's name → the operation names that carrier declares.
+     *
+     * `aux d` resolves against this, not against `operations`:
+     * `elaboration.md` §4.3 requires the auxiliary fold to be declared on the
+     * same type as the primary one, so a companion belonging to another carrier
+     * is not the companion the read names.
+     */
+    readonly operationsByCarrier: ReadonlyMap<string, ReadonlySet<string>>
+    /**
      * A field name → the variants that declare it, in declaration order.
      *
      * A field is **not** a selector (`elaboration.md` §2.5: a unary send names a
@@ -278,9 +287,13 @@ function collectTable(
     // A `map` contributes an entry just as a fold does: it elaborates to an
     // operation (`elaboration.md` §4.4), so its name is one a body may send to.
     const operations = new Set<string>()
+    const operationsByCarrier = new Map<string, Set<string>>()
     for (const data of types.values()) {
-        for (const fold of data.folds) operations.add(fold.name)
-        for (const map of data.maps) operations.add(map.name)
+        const owned = new Set<string>()
+        for (const fold of data.folds) owned.add(fold.name)
+        for (const map of data.maps) owned.add(map.name)
+        operationsByCarrier.set(data.name, owned)
+        for (const name of owned) operations.add(name)
     }
 
     // Field names, for the diagnostic that tells a field apart from a selector.
@@ -298,7 +311,14 @@ function collectTable(
         }
     }
 
-    return { types, variants, ambiguousVariants: ambiguous, operations, fields }
+    return {
+        types,
+        variants,
+        ambiguousVariants: ambiguous,
+        operations,
+        operationsByCarrier,
+        fields,
+    }
 }
 
 /**
@@ -528,7 +548,15 @@ function validateBodyItem(
             // rules — the same four kinds, the same order, one of each, and the
             // same scope for a clause body (`elaboration.md` §5).
             if (item.spec !== undefined) {
-                validateSpec(item.spec, `map "${item.name}"`, "map", table, errors)
+                validateSpec(
+                    item.spec,
+                    `map "${item.name}"`,
+                    "map",
+                    decl.name,
+                    item.name,
+                    table,
+                    errors,
+                )
             }
             validateContractClauses(
                 item.contractClauses,
@@ -536,6 +564,11 @@ function validateBodyItem(
                 declaresInParameter(item),
                 table,
                 errors,
+                {
+                    owner: "clause",
+                    schemes: declaredSchemes(item.spec),
+                    carrier: decl.name,
+                },
             )
             // A transform's key names the field it rewrites, so it must be a field
             // the declaring type actually has. A key that matches no field would
@@ -581,7 +614,7 @@ function validateBodyItem(
                     declaresInParameter(item)
                         ? new Set([transform.param, "in"])
                         : new Set([transform.param]),
-                    "map-transform",
+                    { owner: "map-transform", schemes: NO_CONTEXT.schemes, carrier: decl.name },
                 )
             }
             // `inverse: #f` is a pairing claim (laws.ts's `inverse` kind,
@@ -642,7 +675,15 @@ function validateFold(
     errors: ResolutionError[],
 ): void {
     if (fold.spec !== undefined) {
-        validateSpec(fold.spec, `fold "${fold.name}"`, "fold", table, errors)
+        validateSpec(
+            fold.spec,
+            `fold "${fold.name}"`,
+            "fold",
+            decl.name,
+            fold.name,
+            table,
+            errors,
+        )
     }
     const resolved = table.types.get(decl.name)
     const declaresIn = declaresInParameter(fold)
@@ -659,6 +700,11 @@ function validateFold(
         declaresIn,
         table,
         errors,
+        {
+            owner: "clause",
+            schemes: declaredSchemes(fold.spec),
+            carrier: decl.name,
+        },
     )
 
     // One arm per variant. The core's handler list is a dispatch table keyed by
@@ -861,6 +907,7 @@ function validateContractClauses(
     declaresIn: boolean,
     table: DeclarationTable,
     errors: ResolutionError[],
+    context: ReferenceContext = NO_CONTEXT,
 ): void {
     let previous = -1
     let rescueSeen = false
@@ -894,7 +941,7 @@ function validateContractClauses(
             }
             rescueSeen = true
         }
-        validateContractClause(clause, label, declaresIn, table, errors)
+        validateContractClause(clause, label, declaresIn, table, errors, context)
     }
 }
 
@@ -907,6 +954,7 @@ function validateContractClause(
     declaresIn: boolean,
     table: DeclarationTable,
     errors: ResolutionError[],
+    context: ReferenceContext = NO_CONTEXT,
 ): void {
     const slots = clauseSlots(clause.kind, declaresIn)
     requireClauseHead(clause, slots, label, errors)
@@ -932,7 +980,11 @@ function validateContractClause(
             errors,
         )
     }
-    validateExpression(clause.body, table, errors, scope, "clause")
+    validateExpression(clause.body, table, errors, scope, {
+        owner: "clause",
+        schemes: context.schemes,
+        carrier: context.carrier,
+    })
 }
 
 /**
@@ -954,6 +1006,13 @@ function validateArm(
     // arm's bindings are NOT in scope — each arm is a separate clause.
     const scope = new Set(arm.head.bindings)
     if (declaresIn) scope.add("in")
+    // The prefixed reads are only meaningful in the scheme their fold declares,
+    // which the fold's own spec record states (`surface-grammar.md` §2.9).
+    const context: ReferenceContext = {
+        owner: "fold-arm",
+        schemes: declaredSchemes(fold.spec),
+        carrier: decl.name,
+    }
 
     if (arm.head.variant === undefined) {
         // `_` is exhaustiveness over an *open* variant set, which is comb
@@ -966,7 +1025,7 @@ function validateArm(
                 `counterpart yet — name each variant, or wait for comb inheritance ` +
                 `to give \`_\` a semantics`,
         })
-        validateExpression(arm.body, table, errors, scope, "fold-arm")
+        validateExpression(arm.body, table, errors, scope, context)
         return
     }
 
@@ -982,7 +1041,7 @@ function validateArm(
         validateArmBindings(fold, variant, arm, errors)
     }
 
-    validateExpression(arm.body, table, errors, scope, "fold-arm")
+    validateExpression(arm.body, table, errors, scope, context)
 }
 
 /**
@@ -1062,6 +1121,8 @@ function validateSpec(
     spec: SpecRecord,
     owner: string,
     ownerKind: "fold" | "map",
+    carrier: string,
+    selfName: string,
     table: DeclarationTable,
     errors: ResolutionError[],
 ): void {
@@ -1091,10 +1152,24 @@ function validateSpec(
             const context = `the "${entry.key}" of ${owner}`
             validateType(entry.type, context, table, errors)
         }
+        // `aux: #d` names the companion fold, and the read site resolves `aux d`
+        // against it — so the declaration has to denote an operation on this
+        // carrier, or the companion the body reads is one nothing declares.
+        // Its counterpart `inverse: #f` is checked the same way below.
+        if (entry.kind === "ref" && entry.key === "aux") {
+            requireCompanion(
+                entry.name,
+                `the \`aux:\` of ${owner}`,
+                carrier,
+                selfName,
+                table,
+                errors,
+            )
+            continue
+        }
         // `expr` values (a `properties` record) name operations rather than
         // types; validating those belongs to the law machinery, not to name
-        // resolution. The same holds for `aux`'s fold reference: it is a name in
-        // a spec record, not a name in a body.
+        // resolution.
     }
 }
 
@@ -1119,8 +1194,8 @@ function validateType(
  * the `scope` set carries.
  */
 /**
- * Which body a reference occurs in, for the one name whose meaning depends on
- * it (`rejectUnintroducedReference`).
+ * Which body a reference occurs in, for the names whose meaning depends on it
+ * (`rejectUnintroducedReference`).
  *
  * - **`fold-arm`** — a fold's case arm. `self` names nothing here: the core binds
  *   it only for an unfold generator.
@@ -1133,6 +1208,73 @@ function validateType(
  *   receiver and is legal (`surface-grammar.md` §4.2).
  */
 type BodyOwner = "fold-arm" | "map-transform" | "clause" | "other"
+
+/**
+ * The recursion schemes a `fold` may declare, each contributing one prefixed read
+ * (`surface-grammar.md` §2.9).
+ *
+ * `aux` is keyed by its read name rather than by its spec key because that is what
+ * the body writes: a fold declares `<aux: #d>` and reads `aux d`.
+ */
+type SchemeRead = "old" | "prev" | "aux"
+
+/**
+ * What a reference's meaning depends on, beyond the scope: the body it sits in,
+ * and the schemes the enclosing declaration declares.
+ *
+ * These travel together because the prefixed reads need both — `old` is a scheme
+ * read in a fold arm and a clause slot in a clause body, and which one it is
+ * decides everything else about it (`surface-grammar.md` §2.9, §4.5).
+ */
+interface ReferenceContext {
+    readonly owner: BodyOwner
+    /** The schemes the enclosing declaration declares. Empty elsewhere. */
+    readonly schemes: ReadonlySet<SchemeRead>
+    /**
+     * The type the enclosing declaration is declared on.
+     *
+     * `aux d` resolves against this carrier's own operations, because
+     * `elaboration.md` §4.3 requires the companion fold to be on the same type.
+     */
+    readonly carrier: string | undefined
+}
+
+/** A context that declares no schemes and sits in no particular body. */
+const NO_CONTEXT: ReferenceContext = {
+    owner: "other",
+    schemes: new Set(),
+    carrier: undefined,
+}
+
+/**
+ * The spec key that declares each scheme, paired with the name its read uses.
+ *
+ * The two differ for one scheme: a fold declares `<histo>` and reads `prev`, and
+ * declares `<aux: #d>` while reading `aux d`.
+ */
+const SCHEME_SPEC_KEYS: Readonly<Record<SchemeRead, string>> = {
+    old: "para",
+    prev: "histo",
+    aux: "aux",
+}
+
+/**
+ * The schemes a declaration's spec record declares.
+ *
+ * `para` and `histo` are bare flags; `aux` carries the auxiliary fold's name, and
+ * the *declaration* is what makes `aux d` readable — the read site names the
+ * companion rather than declaring it.
+ */
+function declaredSchemes(spec: SpecRecord | undefined): ReadonlySet<SchemeRead> {
+    const schemes = new Set<SchemeRead>()
+    const entries = spec?.entries ?? []
+    for (const [scheme, key] of Object.entries(SCHEME_SPEC_KEYS)) {
+        if (entries.some((entry) => entry.key === key)) {
+            schemes.add(scheme as SchemeRead)
+        }
+    }
+    return schemes
+}
 
 /**
  * Validate an expression's names: its constructor references and its operation
@@ -1163,18 +1305,18 @@ function validateExpression(
     table: DeclarationTable,
     errors: ResolutionError[],
     scope: ReadonlySet<string> = new Set(),
-    owner: BodyOwner = "other",
+    context: ReferenceContext = NO_CONTEXT,
 ): void {
     switch (expr.kind) {
         case "binop":
             // `a add b` and `a + b` are the same shape: the operator is a send, so
             // it names an operation and admits no binding either.
             requireOperationName(expr.op, "operator", table, errors)
-            validateExpression(expr.lhs, table, errors, scope, owner)
-            validateExpression(expr.rhs, table, errors, scope, owner)
+            validateExpression(expr.lhs, table, errors, scope, context)
+            validateExpression(expr.rhs, table, errors, scope, context)
             return
         case "call":
-            validatePrimary(expr.receiver, table, errors, scope, owner)
+            validatePrimary(expr.receiver, table, errors, scope, context)
             // Both send spellings name an operation and are checked whatever the
             // receiver is. The parser decides which node a send becomes, not the
             // semantics: a `pascalIdent` receiver in head position builds a
@@ -1186,11 +1328,11 @@ function validateExpression(
             }
             requireKeywordSelector(expr.parts, table, errors)
             for (const part of expr.parts) {
-                validateExpression(part.value, table, errors, scope, owner)
+                validateExpression(part.value, table, errors, scope, context)
             }
             return
         default:
-            validatePrimary(expr, table, errors, scope, owner)
+            validatePrimary(expr, table, errors, scope, context)
     }
 }
 
@@ -1361,14 +1503,14 @@ function validatePrimary(
     table: DeclarationTable,
     errors: ResolutionError[],
     scope: ReadonlySet<string> = new Set(),
-    owner: BodyOwner = "other",
+    context: ReferenceContext = NO_CONTEXT,
 ): void {
     switch (primary.kind) {
         case "paren":
-            validateExpression(primary.inner, table, errors, scope, owner)
+            validateExpression(primary.inner, table, errors, scope, context)
             return
         case "construction":
-            validateConstruction(primary, table, errors, scope, owner)
+            validateConstruction(primary, table, errors, scope, context)
             return
         case "variantRef":
             validateConstruction(
@@ -1381,7 +1523,7 @@ function validatePrimary(
                 table,
                 errors,
                 scope,
-                owner,
+                context,
             )
             return
         // A bare lowercase name is an operation reference: a function value named
@@ -1400,7 +1542,7 @@ function validatePrimary(
         // and `self` names nothing in a fold arm or a map transform; see
         // `rejectUnintroducedReference`.
         case "ref":
-            rejectUnintroducedReference(primary.name, owner, scope, errors)
+            rejectUnintroducedReference(primary.name, context, scope, table, errors)
             return
     }
 }
@@ -1408,37 +1550,67 @@ function validatePrimary(
 /**
  * Reject a machinery-supplied name a body has nothing to read.
  *
- * `in` names the operation's `in:` argument. It reaches a body two ways, and
- * both put it in `scope`: the declaration writes `in: <type>` (a fold's arms
- * and a map's transforms, `surface-grammar.md` §4.1) or a clause head binds it
- * (`surface-grammar.md` §4.5). A body reading it with no `in` in scope has
- * nothing to read.
+ * Two families reach a body this way, and they fail for different reasons.
  *
- * `self` names the codata value an **unfold** generator constructs. A fold arm
- * has no such value: the core builds a fold handler's context from the
- * variant's field bindings and nothing else (`typing_grammar.ts`'s
- * `spanFoldHandler`; the one `self` binding is `typedUnfoldGenerator`). Writing
- * it in a fold arm therefore names nothing the emitter can spell, and the
- * emitted term fails as one whole-definition type error.
- *
- * A map transform has no `self` either, but for its own reason: it receives one
+ * **The bare machinery names.** `in` names the operation's `in:` argument, and it
+ * reaches a body two ways that both put it in `scope`: the declaration writes
+ * `in: <type>` (`surface-grammar.md` §4.1) or a clause head binds it (§4.5). A
+ * body reading it with no `in` in scope has nothing to read. `self` names the
+ * codata value an **unfold** generator constructs; a fold arm has none, because
+ * the core builds a fold handler's context from the variant's field bindings and
+ * nothing else (`spanFoldHandler`; the one `self` binding is
+ * `typedUnfoldGenerator`). A map transform has none either — it receives one
  * field's value rather than the instance being rebuilt.
  *
- * **A contract clause's own names are not checked here.** A clause head is a
- * parameter list (`surface-grammar.md` §4.5), so `requireClauseHead` polices it
- * and the head's bindings are ordinary entries in `scope`; nothing about a
- * clause is ambient.
+ * **The prefixed reads.** `old f`, `prev f` and `aux d` are the paramorphism,
+ * histomorphism and zygomorphism reads (`surface-grammar.md` §2.9). Each names
+ * something, so its operand is checkable here; leaving it to elaboration would
+ * report a mistaken operand as one whole-definition `not-well-formed` with no
+ * span and no name. The subject differs by read:
  *
- * `Family` and `Self` are unconditional — they are the recursive references —
- * and so are the `old`/`prev`/`aux` prefixes, which name a fold or field that
- * the enclosing declaration declares.
+ * - `old` and `prev` take a **binder in the enclosing body's scope**. They do NOT
+ *   take a field of the carrier: since the binder marker an arm head's names are
+ *   the author's and need not match the fields' spelling, so "a field of the
+ *   carrier" would reject the natural `Push :v :r -> old r`.
+ * - `aux` takes a **declared operation**, never a scope name.
+ *   `elaboration.md` §4.3 requires the auxiliary fold to be declared on the
+ *   same carrier, and `surface-grammar.md` §4.1 records the hazard this rule
+ *   keeps: `aux length` reads the fold `length` even when a binder carries that
+ *   name.
+ *
+ * **A clause's own names are not checked here.** A clause head is a parameter
+ * list (`surface-grammar.md` §4.5), so `requireClauseHead` polices it and its
+ * bindings are ordinary entries in `scope`; nothing about a clause is ambient.
+ * That matters for `old`: in a clause it is a *slot*, not a scheme read, so this
+ * function must leave it alone even though the same spelling is a read in an
+ * arm.
+ *
+ * **A read outside its scheme's fold names nothing.** Each prefixed form only has
+ * a meaning where its scheme is declared — `old` under `<para>`, `prev` under
+ * `<histo>`, `aux` under `<aux: …>` — so a read in a fold declaring none of them
+ * denotes nothing even when its operand resolves.
  */
 function rejectUnintroducedReference(
     name: string,
-    owner: BodyOwner,
+    context: ReferenceContext,
     scope: ReadonlySet<string>,
+    table: DeclarationTable,
     errors: ResolutionError[],
 ): void {
+    const prefix = name.match(/^(old|prev|aux) (.+)$/)
+    if (prefix !== null) {
+        const read = prefix[1] as SchemeRead
+        // In a clause body `old` is a **slot**, not a scheme read: `ensures`
+        // binds `self old result` (`surface-grammar.md` §4.5). The parser cannot
+        // tell the two apart — `old size` builds the prefix read either way — so
+        // judging it as a read here would report a missing `<para>` for a body
+        // that meant the snapshot. Whether a clause can read that slot is a
+        // separate defect (`overview.md` §12.107).
+        if (!(read === "old" && context.owner === "clause")) {
+            requireSchemeRead(read, prefix[2]!, context, scope, table, errors)
+            return
+        }
+    }
     if (name === "in" && !scope.has("in")) {
         errors.push({
             reason: "unknown-operation",
@@ -1449,7 +1621,7 @@ function rejectUnintroducedReference(
         return
     }
     if (name !== "self") return
-    if (owner === "clause") {
+    if (context.owner === "clause") {
         // A clause head is a parameter list, so `self` is readable exactly when
         // the head binds it (`surface-grammar.md` §4.5). Nothing in a clause is
         // ambient: the head is the scope.
@@ -1462,10 +1634,10 @@ function rejectUnintroducedReference(
         })
         return
     }
-    if (owner === "other") return
+    if (context.owner === "other") return
     errors.push({
         reason: "unknown-operation",
-        message: owner === "map-transform"
+        message: context.owner === "map-transform"
             ? `\`self\` denotes the instance an operation was sent to, and a map ` +
                 `transform receives one field's value rather than the instance ` +
                 `being rebuilt — name the transform's own parameter instead`
@@ -1473,6 +1645,127 @@ function rejectUnintroducedReference(
                 `constructs, so a fold arm has nothing to read it as — a fold's ` +
                 `arm binds the variant's fields`,
     })
+}
+
+/** How each prefixed read is spelled with an operand, for a diagnostic. */
+const SCHEME_EXAMPLE: Readonly<Record<SchemeRead, string>> = {
+    old: "old f",
+    prev: "prev f",
+    aux: "aux d",
+}
+
+/**
+ * Require an `aux` operand — at the read site or in the spec record — to name an
+ * operation the declaring type has.
+ *
+ * `elaboration.md` §4.3 says the auxiliary fold "must be declared on the same
+ * type", so the lookup is scoped to the carrier rather than to every operation
+ * the program declares: a companion on another carrier is not the fold the read
+ * means. **Both ends are checked here** so the read site cannot rest on a
+ * declaration the spec record never validated.
+ *
+ * @param label How the position reads in a diagnostic — `\`aux\`` at the read
+ * site, or the spec record's key with its owner.
+ * @param selfName The declaration's own name, so a fold cannot name itself as its
+ * own companion; `undefined` at the read site, where that case cannot arise.
+ */
+function requireCompanion(
+    name: string,
+    label: string,
+    carrier: string | undefined,
+    selfName: string | undefined,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (name === selfName) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `"${name}" is the declaring fold itself — ${label} names a ` +
+                `COMPANION, so it is a different operation on the same type`,
+        })
+        return
+    }
+    const owned = carrier === undefined ? undefined : table.operationsByCarrier.get(carrier)
+    if (owned?.has(name)) return
+    errors.push({
+        reason: "unknown-operation",
+        message: owned === undefined || carrier === undefined
+            ? `"${name}" names no operation — ${label} reads the auxiliary ` +
+                `fold's result, so it must be an operation the declaring type ` +
+                `declares`
+            : `"${name}" is not an operation \`${carrier}\` declares — ${label} ` +
+                `reads a companion fold on the SAME type, so both folds belong ` +
+                `to one carrier`,
+    })
+}
+
+/**
+ * Require a prefixed read's operand to name what that read reads from, and the
+ * enclosing fold to declare the scheme that gives the read a meaning.
+ *
+ * The scheme gate is deliberately first: a read in a fold that declares none of
+ * the three has no subject at all, so reporting a mistyped operand before saying
+ * the read is misplaced would send the author to fix the wrong word.
+ */
+function requireSchemeRead(
+    read: SchemeRead,
+    operand: string,
+    context: ReferenceContext,
+    scope: ReadonlySet<string>,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (!context.schemes.has(read)) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`${read}\` is the ${SCHEME_DESCRIPTION[read]} read, and ` +
+                `this \`fold\` declares no ${SCHEME_WARRANT[read]} — a body ` +
+                `outside that scheme has no such value to read`,
+        })
+        return
+    }
+    if (read === "aux") {
+        // `aux` names a companion operation, so the operand resolves against the
+        // operations the fold's own carrier declares — `elaboration.md` §4.3
+        // requires the auxiliary fold to be declared on the same type, and a
+        // companion on another carrier is not the one the read names.
+        requireCompanion(
+            operand,
+            `\`aux\``,
+            context.carrier,
+            undefined,
+            table,
+            errors,
+        )
+        return
+    }
+    if (scope.has(operand)) return
+    errors.push({
+        reason: "unknown-operation",
+        message: `"${operand}" is not a binding in scope — \`${SCHEME_EXAMPLE[read]}\` ` +
+            `reads the value bound under that name, and ${SCHEME_SUBJECT[read]}`,
+    })
+}
+
+/** How each read names its result, for a diagnostic. */
+const SCHEME_DESCRIPTION: Readonly<Record<SchemeRead, string>> = {
+    old: "paramorphism",
+    prev: "histomorphism",
+    aux: "zygomorphism",
+}
+
+/** The spec record key that declares each scheme. */
+const SCHEME_WARRANT: Readonly<Record<SchemeRead, string>> = {
+    old: "`<para>`",
+    prev: "`<histo>`",
+    aux: "`<aux: …>`",
+}
+
+/** What an arm head has to bind for each read's operand to resolve. */
+const SCHEME_SUBJECT: Readonly<Record<SchemeRead, string>> = {
+    old: "an arm head binds the variant's fields under names the author chooses",
+    prev: "an arm head binds the variant's fields under names the author chooses",
+    aux: "an arm head binds the variant's fields, not the auxiliary fold",
 }
 
 /**
@@ -1505,11 +1798,13 @@ function validateConstruction(
     table: DeclarationTable,
     errors: ResolutionError[],
     scope: ReadonlySet<string> = new Set(),
-    owner: BodyOwner = "other",
+    context: ReferenceContext = NO_CONTEXT,
 ): void {
     const { qualifier, variant: name, fields } = construction
 
-    for (const field of fields) validateExpression(field.value, table, errors, scope, owner)
+    for (const field of fields) {
+        validateExpression(field.value, table, errors, scope, context)
+    }
 
     const declarers = qualifier === undefined
         ? resolveBareConstructor(name, table, errors)

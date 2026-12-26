@@ -439,7 +439,7 @@ data Stack
         value: Any
         rest:  Family
 
-    fold pop <out: List>
+    fold pop <para, out: List>
         demands self -> self size > 0
         ensures self old result -> result size = 2
         rescue self err retry -> err
