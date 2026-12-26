@@ -67,7 +67,10 @@ Two commits, both green (973 pass / 0 fail / 2 ignored, check + lint + fmt clean
 bare `_` (positional discard) are; the labelled-rename form is still open, and the plan below is
 where it goes.
 
-Remaining: the `@old`-declaration rule (§ stage 7), the docs, and the guard tests.
+All eight stages landed, across six commits. The one design correction the `spec-review` pass
+forced: a shorthand `:name` **is** a claim that the named field exists, so `unknown-field` covers
+every binding (a bare `_` exempt, since it names no field). Renaming is `label: name` and nothing
+else.
 
 ## 3b. The stages as originally planned
 
