@@ -415,34 +415,38 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   declaration — which is what makes it carry a declared type, membership in `Ω`, a law set
   (`properties:`), and a memoized cost summary. Nothing introduces a name by assignment: the core
   has `let` and no store (`lc.md` §3, `E-Let` and no `E-Assign`).
-- **Every binding site introduces a name once.** The sites are a variant's fields, a fold arm's
-  head, a contract clause's head, and a `map` transform's key, and each is a _declaration_: a second
-  introduction of one name in one scope is rejected there (`duplicate-field`, `duplicate-arm`,
-  `duplicate-binding`, `duplicate-transform`). The rule is the same one read at four places, not
-  four rules. A duplicate arm is included even when the two bodies are textually identical — a
-  fold's arms are a dispatch table keyed by variant (`lc.md` §3.1), so the second arm has no scope
-  to override and is simply unreachable, and "the same body, so it does not matter" would reward the
-  copy-paste the rule exists to catch. An _inherited_ arm's override is a different relationship,
-  owned by comb inheritance (`surface-syntax.md` §4.1, "Extension semantics"). `Family` and `Self`
-  are references the language defines, so no binding site may take either name
-  (`reserved-binding-name`) — the same rule `RESERVED_DECLARATION_NAMES` applies to declarations
-  (`overview.md` §12.16), read from the other side. A `map` transform's parameter is author-chosen
-  and may take no machinery name at all; a clause head names those same words for a different reason
-  — it is a positional parameter list, so `self` in slot 1 names the argument the machinery passes
-  there rather than borrowing a name from somewhere else (`surface-grammar.md` §4.5).
+- **Every binding site introduces a name once.** The sites are a variant's field, an arm head's
+  binders, a contract clause's head, and a `map` transform, and each is a _declaration_: a second
+  introduction of one name in one scope is rejected there (`duplicate-field`, `duplicate-binding`,
+  `duplicate-transform`, `duplicate-arm`). The rule is the same one read at each site, not one rule
+  per site. An arm head's binders joined that list when they stopped being the declaration's field
+  names (`surface-grammar.md` §4.1, `overview.md` §12.105): field names are distinct by
+  construction, an author's `:`-marked names are not. A duplicate arm is included even when the two
+  bodies are textually identical — a fold's arms are a dispatch table keyed by variant (`lc.md`
+  §3.1), so the second arm has no scope to override and is simply unreachable, and "the same body,
+  so it does not matter" would reward the copy-paste the rule exists to catch. An _inherited_ arm's
+  override is a different relationship, owned by comb inheritance (`surface-syntax.md` §4.1,
+  "Extension semantics"). `Family` and `Self` are references the language defines, so no binding
+  site may take either name (`reserved-binding-name`) — the same rule `RESERVED_DECLARATION_NAMES`
+  applies to declarations (`overview.md` §12.16), read from the other side. A `map` transform's
+  parameter is author-chosen and may take no machinery name at all; a clause head names those same
+  words for a different reason — it is a parameter list, so `self` names the argument the machinery
+  passes in the slot that word denotes rather than borrowing a name from somewhere else
+  (`surface-grammar.md` §4.5).
 - **A clause head is a parameter list, and nothing in a clause is ambient.** A clause's body is
   applied to the arguments its kind is declared with (`elaboration.md` §5.1–§5.3), so the head is
-  that argument list: one name per argument, in order, with the operation's `in:` last where it
-  declares one and `rescue`'s `retry` after it because a retry is the closure the handler returns
-  rather than an argument it is passed. Three consequences follow, and each exists because the
-  alternative made a head decorative. **The count is exact** — a head one short leaves a slot
-  unnamed and one over names an argument nothing passes. **Each name is checked against its own
-  position** — a name in the wrong slot reads a different argument than the author meant, which is
-  the same defect #143 closed for an arm head, so a transposition is two errors rather than a
-  rename. **Nothing is supplied invisibly** — `self` is readable because the head wrote it, and
+  that argument list: one name per argument, with the operation's `in:` last where it declares one
+  and `rescue`'s `retry` after it because a retry is the closure the handler returns rather than an
+  argument it is passed. Three consequences follow, and each exists because the alternative made a
+  head decorative. **The count is exact** — a head one short leaves a slot unnamed and one over
+  names an argument nothing passes. **The names are compared as a set, not a position** — a slot
+  name is the machinery's, so `old` identifies the pre-call snapshot wherever it is written, and
+  `ensures self result old` is the same clause as `ensures self old result` rather than a swap that
+  reads the wrong argument. What is reported is a name that is no slot at all, or a slot no name
+  covers. **Nothing is supplied invisibly** — `self` is readable because the head wrote it, and
   declaring `in:` does not put `in` in a clause body, which is what makes the head the single place
-  a reader sees what the body may use. `_` discards a slot exactly as an arm head's `_` discards a
-  field.
+  a reader sees what the body may use. `_` discards the slot at its own position, exactly as an arm
+  head's `_` discards a field.
 - **There is no arm-level binding form.** No `let … in`, no `name ::= expr` header, no
   initialised-slot block, and no default-valued block parameter used as a binder. Each candidate was
   rejected on its own terms:
@@ -883,26 +887,31 @@ of "is this well formed" is the defect, not the fix.
   parameter, and an arm head's binding beyond the variant's field count _names_ that lambda — it is
   not a handler binding, because the core supplies values for the variant's fields only. The
   resolver enforces the count exactly.
-- **A fold arm's head is a pattern, so it spells the fields' names.** Each binding for a variant's
-  field must be that field's declared name; `M a b -> …` is the only spelling for `M`'s two fields,
-  and `M x y -> …` is an error rather than a rename. The check is **positional**: the emitted
-  handler is positional, so a head that reorders the names would read another field's value — a case
-  arm _is_ a pattern-matching form, and a pattern that renames its subjects is not a destructuring
-  of the declared variant but a fresh set of bindings that happens to have the right arity. A
-  construction's selector is the opposite case: it names each slot (`x: … y: …`), so it is compared
-  as a set and a reorder denotes the same value (`surface-grammar.md` §2.8). An **unfold** arm is
-  exempt: it binds the seed, which no variant declares, so its name is the author's choice.
+- **An arm head's binders are author-chosen names, written with a `:` marker.** `M :a :b -> …` binds
+  the variant's two fields to `a` and `b`; position alone ties a binder to its field, and the
+  emitter builds the handler from the same binders the typing read, so no rule can disagree about
+  which slot a name denotes. A head may therefore rename (`M :x :y`) or reorder (`M :b :a`) its
+  binders — both are legal and compute what they say, which is why `field-name-mismatch` no longer
+  exists. The marker is what keeps this honest: a binder is an act of naming by the author, so it
+  makes no claim about the declaration's spelling. A construction's selector is the opposite case:
+  it names each slot (`x: … y: …`), so it is compared as a set and a reorder denotes the same value
+  (`surface-grammar.md` §2.8). A **clause head** joins the construction side: its slots are the
+  machinery's names, so they are bare and compared as a **set** — `ensures self result old` is the
+  same clause as `ensures self old result`.
 - **`_` is a token, and it has one meaning per position.** It is a **discard** as a binding in an
-  arm head: the binding names nothing, so nothing can read it and the emitter spells the slot with
-  the field's declared name. It is the **wildcard arm** as a head by itself (`_ -> …`), which is
-  exhaustiveness over an open variant set and is reported until comb inheritance gives it a
-  semantics. Everywhere else it is **reserved** — it is no identifier, so a field, operation, spec
-  key, or clause binding cannot be named `_`, and no production admits it in term position (writing
-  `x + _` or `Point x: 3 y: _` is a parse failure). A discard can therefore never collide with a
-  declaration, and the arm-head exemption in the checker is the rule's second alternative rather
-  than a hole in it. The meaning `_` is held for in term position is partial application, and
-  whatever spelling that decision picks either adopts this token or leaves it unused; a reservation
-  is not a promise that the token will be spent.
+  arm head: the binding names nothing, so nothing can read it and the emitter spells the slot —
+  preferring the field's declared name, but falling back along a suffixed chain when that name is
+  already bound in the same handler, because a repeated binder in a positional list silently makes
+  the body read the other slot (`surface-grammar.md` §4.1). It is the **wildcard arm** as a head by
+  itself (`_ -> …`), which is exhaustiveness over an open variant set and is reported until comb
+  inheritance gives it a semantics. Everywhere else it is **reserved** — it is no identifier, so a
+  field, operation, spec key, or clause binding cannot be named `_`, and no production admits it in
+  term position (writing `x + _` or `Point x: 3 y: _` is a parse failure). A discard can therefore
+  never collide with a _declaration_; the collision it can have is with the author's own binders,
+  which is why the fallback is hygienic rather than read off the declaration. The meaning `_` is
+  held for in term position is partial application, and whatever spelling that decision picks either
+  adopts this token or leaves it unused; a reservation is not a promise that the token will be
+  spent.
 - **The one non-field binding is `in`.** A fold's extra argument has no declaration to agree with,
   so the language fixes its name: `in`, matching the spec record's key and the name a protocol
   default body uses — the same word in all three positions. The emitter must translate it when
@@ -965,15 +974,18 @@ mean rather than adding a rule to remember.
   assertion built from several clauses is. So for those two the rule constrains where a clause goes,
   never how many may declare it; `rescue` is the exception, stated below.
 
-`demands`/`ensures`/`rescue` are consequently **keywords**, and the reason is `map` specifically. A
-fold does not need it — an arm head is a `pascalIdent`, so no arm can collide with a clause kind. A
-map does: a transform is `ident param -> expr` and a clause is `clauseKind names -> expr`, so the
-two productions accept byte-identical token sequences (`demands self -> f`) whenever `demands` is a
-legal `ident`. No lookahead separates them, because there is nothing to look ahead _at_ — the
-distinction is the entire token sequence, so preferring one reading would silently reinterpret a
-transform named `demands` as a clause. Reserving the four names is the only remedy that leaves both
-forms unambiguous, and the cost is that a field, operation, or declaration may not be called
-`demands`, exactly as none may be called `fold`.
+`demands`/`ensures`/`rescue` are consequently **keywords**, and the reservation is now a decision
+rather than a necessity. Its original ground was `map`: a transform was `ident param -> expr` and a
+clause is `clauseKind names -> expr`, so the two productions accepted byte-identical token sequences
+(`demands self -> f`) whenever `demands` were a legal `ident`, and no lookahead could separate them
+— the distinction was the entire sequence, so preferring one reading would silently reinterpret a
+transform named `demands` as a clause. **The binder marker removed that ground:** a transform's
+second token is `:`, so `demands :self -> f` (a transform over a field named `demands`) and
+`demands self -> f` (a clause) are different sequences. The names stay reserved because a clause
+should be recognizable at its first token, and because releasing them would let a
+field/operation/`map` be called `demands` while `fold` stays reserved — a distinction with no
+principle. The cost is unchanged: a field, operation, or declaration may not be called `demands`,
+exactly as none may be called `fold`.
 
 **`rescue` is one handler, not a repeatable claim.** `demands` and `ensures` state a claim, and
 Design by Contract composes several clauses of one claim with `and`, so a repeat there is a

@@ -66,7 +66,6 @@ export interface ResolutionError {
         | "selector-mismatch"
         | "arity-mismatch"
         | "selector-arity"
-        | "field-name-mismatch"
         | "unknown-field"
         | "duplicate-spec-key"
         | "duplicate-field"
@@ -452,10 +451,10 @@ function declareBinding(
  * name.
  *
  * A `map` transform's parameter is chosen by the author and read only inside
- * that transform, so no machinery name may take it — `bindingName` admits every
- * keyword (`grammar.ts`), which means `in`, `self`, `old`, `prev` and `aux` all
- * reach resolution as ordinary parameters and would shadow the meaning each has
- * everywhere else.
+ * that transform, so no machinery name may take it — `fieldTransformProd` admits
+ * every name after the `:` marker (`grammar.ts`), which means `in`, `self`,
+ * `old`, `prev` and `aux` all reach resolution as ordinary parameters and would
+ * shadow the meaning each has everywhere else.
  *
  * `Family` and `Self` are rejected at *every* site that admits a name, including
  * the clause head: `RESERVED_DECLARATION_NAMES` forbids both as declaration
@@ -463,10 +462,9 @@ function declareBinding(
  * clause head's set is a different question — `demands:` legitimately binds
  * `self` and `old` because the machinery supplies them — and pinning that closed
  * set is the clause-head rule's job, not this one's
- * (`surface-grammar.md` §4.2). An arm head needs no check at all: its bindings
- * are the declaration's own field names, and no field can be any of these names
- * because `fieldDecls` admits `ident` only (`grammar.ts`), which the keyword
- * list excludes.
+ * (`surface-grammar.md` §4.2). An arm head reaches this check too: its binders
+ * are `:`-marked author names, so `in`/`self`/`old`/`prev`/`aux` are spellable
+ * there and would shadow the machinery for the whole arm.
  */
 function rejectReservedBinding(
     name: string,
@@ -761,13 +759,24 @@ function clauseSlots(
 }
 
 /**
- * Check a clause head against its kind's slots: the count, then each position's
- * name.
+ * Check a clause head against its kind's slots: the count, then the names.
  *
- * Both halves are one rule read twice — a head is a parameter list, so a wrong
- * length has no position to compare and a wrong name has no argument to name.
- * `_` is exempt from the name half: it discards the slot, exactly as an arm
- * head's `_` discards a field.
+ * The count is exact, because a head one short leaves a slot unnamed and one
+ * over names an argument nothing passes.
+ *
+ * The names are compared as a **set**, not positionally. A slot name is the
+ * machinery's, so it identifies its argument wherever it is written — `old` is
+ * the pre-call snapshot in any position — which makes name→argument a total
+ * function that never consults order. Requiring a canonical order would report
+ * a permutation as an error while meaning the same clause, and it would report
+ * it twice (once per misplaced name) for a single harmless reordering. What IS
+ * reported is a name that is no slot at all, and a slot no name covers: those
+ * are the two ways a head can fail to denote the argument list.
+ *
+ * `_` is exempt from the name half: it discards the slot **in its own
+ * position**, exactly as an arm head's `_` discards a field. It carries no name
+ * to identify a slot by, so it covers the slot it sits at and nothing else —
+ * `ensures _ _ result` discards both the receiver and the snapshot.
  */
 function requireClauseHead(
     clause: ContractClause,
@@ -786,21 +795,37 @@ function requireClauseHead(
                     wrote < slots.length ? ", naming `_` for any it does not use" : ""
                 }`,
         })
-        // A wrong count leaves positions that do not line up, so the name check
-        // would report against a name the author wrote for a different slot.
+        // A wrong count leaves slots unaccounted for, so the name check has no
+        // honest set to compare against.
         return
     }
-    for (const [position, slot] of slots.entries()) {
-        const written = clause.bindings[position] as string
-        if (written === "_" || written === slot) continue
-        errors.push({
-            reason: "clause-name",
-            message: `the \`${clause.kind}\` clause of \`${label}\` binds ` +
-                `"${written}" in position ${position + 1}, where the machinery ` +
-                `passes "${slot}" — a clause head binds each argument by the name ` +
-                `the machinery gives it (${slotsText(slots)}), or \`_\` to discard it`,
-        })
+    const bound = new Set(clause.bindings.filter((name) => name !== "_"))
+    const unknown = [...bound].filter((name) => !slots.includes(name))
+    // `_` discards the slot **in its own position**, so it covers that slot
+    // without naming it: it is the way to say "this argument exists and I do not
+    // read it", and it carries no name to identify a slot by.
+    const covered = new Set<string>()
+    for (const [position, binding] of clause.bindings.entries()) {
+        const slot = slots[position]
+        if (binding === "_") {
+            if (slot !== undefined) covered.add(slot)
+            continue
+        }
+        covered.add(binding)
     }
+    const uncovered = slots.filter((slot) => !covered.has(slot))
+    if (unknown.length === 0 && uncovered.length === 0) return
+
+    const problems = [
+        ...unknown.map((name) => `"${name}" names no argument the machinery passes`),
+        ...uncovered.map((slot) => `"${slot}" is a passed argument the head does not name`),
+    ]
+    errors.push({
+        reason: "clause-name",
+        message: `the \`${clause.kind}\` clause of \`${label}\` binds ` +
+            `${problems.join("; ")} — a clause head binds each argument by the name ` +
+            `the machinery gives it (${slotsText(slots)}), or \`_\` to discard it`,
+    })
 }
 
 /** `self`, `self and old`, `self, old and result` — a slot list in prose. */
@@ -961,26 +986,25 @@ function validateArm(
 }
 
 /**
- * An arm head binds exactly the variant's fields, by the fields' own names.
+ * An arm head binds exactly as many names as the variant has fields.
  *
  * The count is exact, not a minimum. Too few leaves a field unnamed; too many
  * names a slot the emitted handler does not have, which the emitter would
  * silently drop — the failure mode that made a two-parameter fold elaborate to
  * a one-parameter definition.
  *
- * The names are exact too, and positionally so. The emitted handler is
- * positional — `fold [M] e { M(b a) -> … }` binds `b` to the variant's first
- * field — so a head that spells the fields in another order, or renames them,
- * does not fail: it reads a different field and computes a different value. A
- * construction's selector is compared as a *set* because there `x: … y: …`
- * names each slot, but an arm head is a positional pattern with no `field:`
- * tokens, so only the declared name at that position denotes the field.
+ * The **names** are the author's, chosen freely: a binder is written `:name`,
+ * and the marker says the name belongs to nobody else. Position alone ties the
+ * `i`th binder to the `i`th field, which is sound rather than lossy — the
+ * emitter builds the handler from the same binders the typing read (both call
+ * `armBinderNames`), so no two rules can disagree about which slot a name
+ * denotes. A head that reorders its binders therefore computes something else,
+ * visibly, instead of contradicting a name it was required to spell.
  *
- * `_` is exempt from the name comparison at any position. It is the discard
+ * `_` is exempt from the duplicate rule at any position. It is the discard
  * token, not a name (`surface-grammar.md` §2.2): it binds nothing, so it can be
- * read nowhere and — because it is no identifier — no field can be declared with
- * it either. The exemption is therefore not a hole in the rule but the rule's
- * second alternative, and the slot is left for the emitter to spell.
+ * written more than once and read nowhere, and the slot it leaves is the
+ * emitter's to spell from the declaration.
  */
 function validateArmBindings(
     fold: FoldDecl,
@@ -995,7 +1019,7 @@ function validateArmBindings(
             reason: "arity-mismatch",
             message: bound < fields
                 ? `the arm for "${variant.name}" binds ${bound} name(s), but the variant has ` +
-                    `${fields} field(s) — every field must be named`
+                    `${fields} field(s) — every field must be bound`
                 : `the arm for "${variant.name}" binds ${bound} name(s), but the variant has ` +
                     `${fields} field(s) and \`fold ${fold.name}\` binds no extra argument — ` +
                     `the \`in:\` value is read from the body as \`in\``,
@@ -1003,24 +1027,26 @@ function validateArmBindings(
         return
     }
 
-    const mismatched = variant.fields
-        .map((field, i) => ({
-            position: i + 1,
-            declared: field.name,
-            written: arm.head.bindings[i]!,
-        }))
-        .filter(({ declared, written }) => written !== "_" && written !== declared)
-    if (mismatched.length === 0) return
-
-    const problems = mismatched.map(({ position, declared, written }) =>
-        `position ${position} is \`${written}\`, but the field there is \`${declared}\``
-    )
-    errors.push({
-        reason: "field-name-mismatch",
-        message: `the arm for "${variant.name}" binds ${problems.join("; ")} — an arm head ` +
-            `is a pattern over the declaration, so each binding is its field's own name, ` +
-            `or \`_\` to discard it`,
-    })
+    // A `:`-marked binder introduces a name, so two of them in one head is the
+    // same duplicate-introduction every other binding site rejects. It became
+    // possible when the names stopped being the fields': field names are
+    // distinct by construction, an author's need not be.
+    const seen = new Set<string>()
+    for (const binding of arm.head.bindings) {
+        if (binding === "_") continue
+        declareBinding(
+            binding,
+            seen,
+            "duplicate-binding",
+            `the arm for "${variant.name}" binds "${binding}" more than once — an arm head ` +
+                `binds one name per field, so the second would shadow the first`,
+            errors,
+        )
+        // A binder is now an author's name, so the machinery's names are
+        // reachable here for the first time: `M :in` would shadow the fold's own
+        // argument for the whole arm.
+        rejectReservedBinding(binding, `the arm for "${variant.name}"`, errors, true)
+    }
 }
 
 /**
@@ -1303,9 +1329,8 @@ function requireKeywordSelector(
  * The message does not claim the **receiver** has this field. Resolution knows
  * the receiver's spelling, not its type, and a field name is not unique across
  * variants, so "`x` is a field of `Point2D`" is the accurate claim — and it holds
- * whether the name was reached as a field or as the binding an arm head created
- * for it, since an arm head binds each field to the field's own name
- * (`surface-grammar.md` §4.1).
+ * whether the name was reached as a field or as the binder an arm head created
+ * for it, since a binder may take the field's name (`surface-grammar.md` §4.1).
  */
 function fieldRemedy(
     name: string,
@@ -1468,6 +1493,12 @@ function rejectUnintroducedReference(
  *    construction supplies a set of `field: value` pairs, and elaboration emits
  *    them in declaration order. A name that is missing, duplicated, or undeclared
  *    leaves a slot unbound or a value without a slot — `selector-mismatch`.
+ *
+ * This is a **construction**'s rule, and it is the contrast that makes an arm
+ * head's spelling matter: a construction identifies each slot by name (`x: …`),
+ * so its order is free and its names must be the fields'. An arm head binds a
+ * bare positional list of `:`-marked names, so its order is the meaning and its
+ * names are the author's (`surface-grammar.md` §4.1).
  */
 function validateConstruction(
     construction: Construction,

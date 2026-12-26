@@ -249,7 +249,7 @@ const STACK = `data Stack
     Push value: Any rest: Family
     fold size <in: Stack, out: Any>
         Empty -> nil
-        Push _ rest -> rest
+        Push _ :rest -> rest
 `
 
 Deno.test("foldDecl: the name, spec, and arms parse", () => {
@@ -271,7 +271,7 @@ Deno.test("foldDecl: a bare flag spec entry parses", () => {
     const fold = foldOf(dataOf(`data Box
     Wrap x: Any
     fold f <para>
-        Wrap x -> x
+        Wrap :x -> x
 `))
     assertEquals(fold.spec?.entries, [{ key: "para", kind: "flag" }])
 })
@@ -280,7 +280,7 @@ Deno.test("foldDecl: an `aux` spec entry carries a `#name` reference", () => {
     const fold = foldOf(dataOf(`data Box
     Wrap x: Any
     fold f <aux: #other>
-        Wrap x -> x
+        Wrap :x -> x
 `))
     assertEquals(fold.spec?.entries, [{ key: "aux", kind: "ref", name: "other" }])
 })
@@ -293,7 +293,7 @@ Deno.test("foldDecl: a typed spec entry has exactly one derivation", () => {
     const { forest } = new SurfaceParse().parseToTree(`data Box
     Wrap x: Box
     fold m <in: Box, out: Box>
-        Wrap x -> x
+        Wrap :x -> x
 `)
     assertEquals(forest.size, 1)
 })
@@ -304,7 +304,7 @@ Deno.test("foldDecl: a non-type `in:` value is a parse failure, never an express
     // was silently accepted as a type entry — the hole that let a function type
     // reach a spec at all.
     assertEquals(
-        parses("data Box\n    Wrap x: Box\n    fold m <in: 5>\n        Wrap x -> x\n"),
+        parses("data Box\n    Wrap x: Box\n    fold m <in: 5>\n        Wrap :x -> x\n"),
         false,
     )
 })
@@ -316,7 +316,7 @@ Deno.test("foldDecl: every `properties:` law spelling is a parse failure", () =>
     // change shape — silently: closing it must flip these assertions.
     const law = (value: string) =>
         parses(
-            `data Box\n    Wrap x: Box\n    fold m <out: Box, properties: ${value}>\n        Wrap x -> x\n`,
+            `data Box\n    Wrap x: Box\n    fold m <out: Box, properties: ${value}>\n        Wrap :x -> x\n`,
         )
     // The corpus's canonical comma-separated flag list.
     assertEquals(law("(commutative, associative)"), false)
@@ -331,7 +331,7 @@ Deno.test("foldDecl: every `properties:` law spelling is a parse failure", () =>
     const fold = foldOf(dataOf(`data Box
     Wrap x: Box
     fold m <out: Box, properties: (commutative)>
-        Wrap x -> x
+        Wrap :x -> x
 `))
     assertEquals(
         fold.spec?.entries.find((e) => e.key === "properties"),
@@ -369,7 +369,7 @@ Deno.test("foldDecl: a discard is one derivation of the binding production", () 
     Push value: Any rest: Family
     fold top <out: Any>
         Empty -> Empty
-        Push _ rest -> rest
+        Push _ :rest -> rest
 `)
     assertEquals(forest.size, 1)
 })
@@ -417,7 +417,7 @@ ${arm}
 }
 
 Deno.test("continuation: pairs at the arm body's column parse", () => {
-    const body = armBodyOf(`        Coeffs a b -> Roots
+    const body = armBodyOf(`        Coeffs :a :b -> Roots
             plus: a
             minus: b`)
     assertEquals(body?.kind, "construction")
@@ -429,11 +429,11 @@ Deno.test("continuation: a pair may be the first thing on the body's line", () =
     // The continuation is a property of the pair list, not of the construction
     // as a whole, so no pair is privileged — the first may sit on the body's
     // line just as the later ones do.
-    const body = armBodyOf(`        Coeffs a b -> Roots
+    const body = armBodyOf(`        Coeffs :a :b -> Roots
             plus: a
             minus: b`)
     assertEquals(body?.kind, "construction")
-    const onItsOwnLine = armBodyOf(`        Coeffs a b ->
+    const onItsOwnLine = armBodyOf(`        Coeffs :a :b ->
             Roots
             plus: a`)
     assertEquals(onItsOwnLine?.kind, "construction")
@@ -456,7 +456,7 @@ data Coeffs
     Coeffs a: Nat b: Nat
 
     fold roots <out: Roots>
-        Coeffs a b -> Roots${trailing}
+        Coeffs :a :b -> Roots${trailing}
             plus: a
             minus: b
 `).forest.size
@@ -479,7 +479,7 @@ data Coeffs
     Coeffs a: Nat b: Nat
 
     fold roots <out: Roots>
-        Coeffs a b -> Roots
+        Coeffs :a :b -> Roots
 ${" ".repeat(column)}plus: a
 ${" ".repeat(column)}minus: b
 `)
@@ -503,7 +503,7 @@ data Coeffs
     Coeffs a: Nat b: Nat
 
     fold roots <out: Roots>
-        Coeffs a b ->
+        Coeffs :a :b ->
             Roots
                 plus: a
                 minus: b
@@ -530,7 +530,7 @@ Deno.test("continuation: a map transform body may continue", () => {
     const map = dataOf(`data Box
     Wrap x: Any y: Any
     map m
-        x v -> Wrap
+        x :v -> Wrap
             x: v
             y: v
 `).items.find((i) => i.kind === "mapDecl")
@@ -548,7 +548,7 @@ data Coeffs
     Coeffs a: Any b: Any c: Any
 
     fold roots <aux: #discriminant, out: QuadraticRoots>
-        Coeffs a b c -> Roots
+        Coeffs :a :b :c -> Roots
             plus: (b negate)
             minus: (c negate)
 `).declarations
@@ -560,6 +560,80 @@ data Coeffs
     }
     assertEquals(body.kind, "construction")
     assertEquals(body.fields.map((f) => f.key), ["plus", "minus"])
+})
+
+Deno.test("binder: a `:`-marked head has exactly one derivation", () => {
+    // `:` is not a symbolic-operator character and not an identifier start, so a
+    // leading colon has one reading. The forest's size is what proves it — a
+    // second derivation would still yield an equal AST.
+    const { forest } = new SurfaceParse().parseToTree(`data A
+    X a: Any b: Any
+    fold f <out: Any>
+        X :a :b -> a
+`)
+    assertEquals(forest.size, 1)
+})
+
+Deno.test("binder: an unmarked head has no derivation at all", () => {
+    // The old spelling is gone rather than deprecated: a bare binder was the
+    // ambiguity, so tolerating it would preserve it. Nothing to resolve, so the
+    // forest is empty rather than a resolution error.
+    assertEquals(
+        new SurfaceParse().parseToTree(`data A
+    X a: Any b: Any
+    fold f <out: Any>
+        X a b -> a
+`).forest.size,
+        0,
+    )
+})
+
+Deno.test("binder: a marker before a keyword is still one derivation", () => {
+    // A head may spell a keyword as a name (`M :self`), which is a name position
+    // rather than a keyword position. Whether the name is allowed is the
+    // resolver's call; the parse must stay single-valued either way.
+    const { forest } = new SurfaceParse().parseToTree(`data A
+    X a: Any
+    fold f <out: Any>
+        X :self -> self
+`)
+    assertEquals(forest.size, 1)
+})
+
+Deno.test("binder: only a keyword the body could read is admitted", () => {
+    // The keyword alternative is the set `reference` and `in` account for, so
+    // those parse and are rejected at the name by `reserved-binding-name`. A
+    // declaration keyword parses nowhere: `X :data` would bind a value the body
+    // has no spelling for, and admitting it would be silent permissiveness.
+    const head = (name: string) =>
+        `data A
+    X a: Any
+    fold f <in: Any, out: Any>
+        X :${name} -> a
+`
+    for (const readable of ["self", "in", "old", "prev", "aux", "Family", "Self"]) {
+        assertEquals(new SurfaceParse().parseToTree(head(readable)).forest.size, 1, readable)
+    }
+    for (const unreadable of ["data", "fold", "map", "demands", "ensures", "rescue"]) {
+        assertEquals(new SurfaceParse().parseToTree(head(unreadable)).forest.size, 0, unreadable)
+    }
+})
+
+Deno.test("binder: a message name still admits every keyword", () => {
+    // The narrowed production is the *binder*'s. A message name is a different
+    // position — `b not` sends the fold named `not` — so it keeps the wider set
+    // and this change must not reach it.
+    for (const name of ["not", "self", "data"]) {
+        assertEquals(
+            new SurfaceParse().parseToTree(`data A
+    X a: Any
+    fold f <out: Any>
+        X :a -> a ${name}
+`).forest.size,
+            1,
+            name,
+        )
+    }
 })
 
 Deno.test("foldDecl: a contract clause parses with its bindings and body", () => {
@@ -609,7 +683,7 @@ Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
         ${clause}
 
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `
         const { forest } = new SurfaceParse().parseToTree(source)
         assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
@@ -652,7 +726,7 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
         ensures ${head} -> Zero
 
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `
         const { forest } = new SurfaceParse().parseToTree(source)
         assertEquals(forest.size, 1, `expected one derivation for head: ${head}`)
@@ -687,7 +761,7 @@ Deno.test("foldDecl: a clause block and the arms are separated by a gap", () => 
         demands self -> Zero
 ${breakTo}
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `
         const { forest } = new SurfaceParse().parseToTree(source)
         assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
@@ -703,7 +777,7 @@ Deno.test("foldDecl: a clause without the gap is not a production", () => {
     fold size <out: Nat>
         demands self -> Zero
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `
     assertEquals(new SurfaceParse().parseToTree(source).forest.size, 0)
 })
@@ -718,7 +792,7 @@ Deno.test("foldDecl: a clause may not follow an arm", () => {
         Zero -> Zero
         demands self -> Zero
 
-        Succ pred -> pred
+        Succ :pred -> pred
 `
     assertEquals(new SurfaceParse().parseToTree(source).forest.size, 0)
 })
@@ -901,7 +975,7 @@ Deno.test("mapDecl: the body is FIELD-keyed, not variant-keyed (§5.3)", () => {
     Nil
     Cons head: Any rest: Family
     map double <out: Family>
-        head x -> (x + 1)
+        head :x -> (x + 1)
 `))
     assertEquals(map.name, "double")
     assertEquals(map.transforms.map((t) => t.field), ["head"])
@@ -912,8 +986,8 @@ Deno.test("mapDecl: several transforms are recorded in source order", () => {
     const map = mapOf(dataOf(`data Pair
     MakePair first: Any second: Any
     map widen <out: Family>
-        first x -> x
-        second y -> y
+        first :x -> x
+        second :y -> y
 `))
     assertEquals(map.transforms.map((t) => t.field), ["first", "second"])
     assertEquals(map.transforms.map((t) => t.param), ["x", "y"])
@@ -923,7 +997,7 @@ Deno.test("mapDecl: the spec carries the result type", () => {
     const map = mapOf(dataOf(`data Box
     Nil
     map double <out: Family>
-        value x -> x
+        value :x -> x
 `))
     assertEquals(
         map.spec?.entries.find((e) => e.key === "out"),
@@ -937,7 +1011,7 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
     const map = mapOf(dataOf(`data Box
     Nil
     map double <out: Family>
-        head x -> (x + 1)
+        head :x -> (x + 1)
 `))
     assertEquals(map.transforms[0]?.body.kind, "paren")
 })

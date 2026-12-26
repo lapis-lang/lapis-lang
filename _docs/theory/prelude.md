@@ -211,18 +211,18 @@ data Nat
 
     fold add <in: Self, out: Self>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 ```
 
 This is `users/rationale.md` §4's worked example, and it is the shape the law suite already
 exercises. Five things about the spelling are load-bearing:
 
-- **An arm head is a pattern, so it spells the fields' names.** The arm head's first bindings are
-  the variant's fields, in declaration order, and each is written with that field's own name — that
-  is what makes `Succ pred in` read as a destructuring of `Succ pred: Family`. `Succ p i` is not an
-  alternative spelling, it is an error, and `_` — the discard token, not a name — is the only way to
-  drop a field (`Cons _ rest -> rest`). A head binds nothing else; the `in:` value is read from the
-  body.
+- **An arm head's binders are the author's names, marked with `:`.** The arm head binds the
+  variant's fields in declaration order, and each binder is written `:name` — position alone ties it
+  to its field (`surface-grammar.md` §4.1). So `Succ :pred` reads as a destructuring of
+  `Succ pred: Family` when the author wants that spelling, and `Succ :p` is equally legal. `_` is
+  the discard token, not a name, and is the only way to drop a field (`Cons _ :rest -> rest`). A
+  head binds nothing else; the `in:` value is read from the body.
 - **The extra argument is read as `in`.** It is machinery-supplied, so it appears in no arm head —
   the body reads it the way it reads `self`. The word matches the spec record's key and a protocol
   default body's scope (`elaboration.md` §3.3), and being a keyword it can also name no variant
@@ -247,10 +247,10 @@ exercises. Five things about the spelling are load-bearing:
 
 > **Runnable.** `Succ pred: pred` needs no self-reference, so `Ω`'s acyclicity rule (`lc.md` §2.5)
 > does not apply: the recursion is the fold's induction. `size <out: Nat>` over `List` reaches the
-> same conclusion (`Cons head rest -> Succ pred: rest`) and installs the same way: a recursive field
-> binds the fold's result, so the arm's use of it under a non-carrier σ is a normal typing premise
-> of `T-Fold` (`lc.md` §5.2), not a restriction on what may be written. A binder named `in` has no
-> core spelling (`LC_RESERVED_WORDS`), so the emitter renames it (§12.63).
+> same conclusion (`Cons :head :rest -> Succ pred: rest`) and installs the same way: a recursive
+> field binds the fold's result, so the arm's use of it under a non-carrier σ is a normal typing
+> premise of `T-Fold` (`lc.md` §5.2), not a restriction on what may be written. A binder named `in`
+> has no core spelling (`LC_RESERVED_WORDS`), so the emitter renames it (§12.63).
 
 ### 3.3 `Bool` — connectives
 
@@ -286,7 +286,7 @@ Declared because the corpus's canonical examples depend on them and none was eve
 | `notEmpty` | `<out: Bool>`   | `<out: Bool>`, a default over `isEmpty`: `self isEmpty not`    |
 | `first`    | `<out: Any>`    | partial on `Nil` — a `demands:` clause, so **deferred** (§5.1) |
 | `tail`     | `<out: Family>` | partial on `Nil`, same                                         |
-| `size`     | `<out: Int>`    | `Nil -> 0`, `Cons _ rest -> 1 + rest`                          |
+| `size`     | `<out: Int>`    | `Nil -> 0`, `Cons _ :rest -> 1 + rest`                         |
 | `length`   | `<out: Int>`    | alias of `size`, pending §12.33                                |
 | `,`        | `cons`          | `a , b` builds `Cons head: a rest: b`                          |
 

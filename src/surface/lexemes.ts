@@ -61,11 +61,11 @@ export const isUpperStart = (c: string): boolean => /[A-Z]/.test(c)
  * The discard token (`surface-grammar.md` §2.2): a lone `_`, which is not an
  * identifier and not a keyword.
  *
- * One token, two meanings, decided by position. In an **arm head** it discards
- * the field at that slot — the author names nothing, so nothing can be read and
- * no field's name can collide with it. In **term position** it is reserved and
- * has no production at all: the meaning it is held for is partial application,
- * which no spelling has yet.
+ * One token, two meanings, decided by position. In a **head** it discards the slot at that position —
+ * the author names nothing, so nothing can be read and no field's name can collide with it. Since a
+ * real binder is written `:name` (`surface-grammar.md` §2.2.1), `_` is the one binder that
+ * introduces nothing. In **term position** it is reserved and has no production at all: the meaning
+ * it is held for is partial application, which no spelling has yet.
  */
 export const underscore: Parser<string> = literal("_")
 
@@ -114,6 +114,28 @@ export const ident: Parser<string> = pred(isLowerStart, "<ident-start>")
             return SURFACE_KEYWORDS.includes(name) ? empty<string>() : epsilon(name)
         })
     )
+
+/**
+ * The keywords a **head** may write as a name.
+ *
+ * Only the ones a term can read: `reference` (`surface-grammar.md` §2.3) spells
+ * `self`, `Family`, `Self`, `old`, `prev` and `aux`, and `in` is read from a
+ * body as a keyword of its own. A head that binds one of these is rejected at the
+ * name by `reserved-binding-name` rather than at the parse, which is the better
+ * diagnostic — so they parse and the resolver reports them.
+ *
+ * Every other keyword names nothing a body could write, so a binder spelling one
+ * is a parse failure rather than a name that binds an unreadable value.
+ */
+export const HEAD_KEYWORDS: readonly string[] = [
+    "self",
+    "in",
+    "old",
+    "prev",
+    "aux",
+    "Family",
+    "Self",
+] as const
 
 /**
  * A PascalCase identifier: an upper-case start, then `alnum` (§2.2).

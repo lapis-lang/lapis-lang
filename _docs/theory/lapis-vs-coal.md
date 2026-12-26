@@ -251,7 +251,7 @@ decision.
 2. **Coal's `@`-pattern syntax is elegant.** The `@` prefix on a pattern variable marks it as "the
    result of recursively folding this position." This is a clean surface syntax for the fold
    mechanism — worth studying as Lapis refines its own case-arm syntax. Lapis's
-   `Variant fields -> body` with implicit recursion into `Family` fields is more declarative but
+   `Variant :fields -> body` with implicit recursion into `Family` fields is more declarative but
    less explicit about _which_ fields recurse.
 
 3. **Coal's `Machine` abstraction is well-designed.** The separation of internal state from

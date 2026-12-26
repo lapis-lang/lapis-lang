@@ -43,11 +43,11 @@ data IntList
 
     fold sum <out: Int>
         Nil -> 0
-        Cons head tail -> head + tail
+        Cons :head :tail -> head + tail
 
     fold scaleEach <in: Int, out: Family, properties: (distributive: #sum)>
-        Nil x -> Family Nil
-        Cons head tail x -> Family Cons head: head * x tail: (tail scaleEach: x)
+        Nil :x -> Family Nil
+        Cons :head :tail :x -> Family Cons head: head * x tail: (tail scaleEach: x)
 
     merge scaledSum <#scaleEach, #sum>
 ```

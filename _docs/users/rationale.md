@@ -132,7 +132,7 @@ data Nat
 
     fold add <in: Nat, out: Nat, properties: (associative, commutative, identity: Zero)>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 ```
 
 The `properties: (associative, commutative, identity: Zero)` is not a comment. It is a
@@ -245,15 +245,15 @@ data Stack
 
     fold size <out: Int>
         Empty -> 0
-        Push _ rest -> 1 + rest
+        Push _ :rest -> 1 + rest
 
     fold peek
         Empty -> Empty
-        Push value -> value
+        Push :value -> value
 
     fold pop <para>
         Empty -> Empty
-        Push value rest -> value , old rest
+        Push :value :rest -> value , old rest
 ```
 
 `Stack` is a data type with two variants: `Empty` (no fields) and `Push` (a value and a recursive
@@ -301,7 +301,7 @@ data Nat
 
     fold add <in: Nat, out: Nat, properties: (associative, commutative, identity: Zero)>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 
 (Nat Succ pred: (Nat Succ pred: (Nat Succ pred: Nat Zero))) add (Nat Zero)
     /* three — the identity guard fires, no traversal */
@@ -326,11 +326,11 @@ data IntList
 
     fold sum <out: Int>
         Nil -> 0
-        Cons head tail -> head + tail
+        Cons :head :tail -> head + tail
 
     fold scaleEach <in: Int, out: Family, properties: (distributive: #sum)>
-        Nil x -> Family Nil
-        Cons head tail x -> Family Cons head: head * x tail: (tail scaleEach: x)
+        Nil :x -> Family Nil
+        Cons :head :tail :x -> Family Cons head: head * x tail: (tail scaleEach: x)
 
     merge scaledSum <#scaleEach, #sum>
 ```
@@ -387,12 +387,12 @@ relation Ancestor
     Transitive hop: Family rest: Family
 
     fold origin <out: String>
-        Direct from _ -> from
-        Transitive hop _ -> hop
+        Direct :from _ -> from
+        Transitive :hop _ -> hop
 
     fold destination <out: String>
-        Direct _ to -> to
-        Transitive _ rest -> rest
+        Direct _ :to -> to
+        Transitive _ :rest -> rest
 ```
 
 The `origin` and `destination` folds project each variant to its endpoints. For `Transitive`, the
@@ -513,7 +513,7 @@ data Stack
         rescue self err retry -> err
 
         Empty -> Error signal: "Cannot pop empty stack"
-        Push value rest -> value , old rest
+        Push :value :rest -> value , old rest
 ```
 
 - `demands:` — a precondition. If the caller violates it, it's the caller's fault (`DemandsError`).
