@@ -449,7 +449,7 @@ function elaborateFold(
         decl,
         published,
         carrier: self,
-        inBinding: emittedInBinding(fold),
+        inBinding: emittedInBinding(fold, self),
         unresolvedConstructions: new Set(),
     }
     const handlers = fold.arms.map((arm) => renderArm(arm, ctx))
@@ -620,8 +620,9 @@ function elaborateMap(
     // none of them uses — a field called `in_` would otherwise shadow it and a
     // transform writing `in` would read the field instead (`emittedInBinding`'s
     // hygiene rule, applied to a map's field set).
-    const inBinding = freeInBinding(
+    const inBinding = freeBinderName(
         new Set(carrier.variants.flatMap((v) => v.fields.map((f) => f.name))),
+        ["in_"],
     )
     const signature = {
         name: map.name,
@@ -843,7 +844,7 @@ function armBodyType(arm: CaseArm, context: FoldContext): Type | undefined {
     const fieldTypes = variant.fields.map((field) =>
         field.type instanceof FamilyType ? context.substitution : field.type
     )
-    const binders = fieldTypes.map((type, i) => `\\${armBinderName(arm, variant, i)}:${type}. `)
+    const binders = armBinderNames(arm, variant).map((name, i) => `\\${name}:${fieldTypes[i]}. `)
     const parameters = context.parameterTypes.map((type) =>
         `\\${context.render.inBinding}:${type}. `
     )
@@ -895,29 +896,42 @@ function ambiguousOutMessage(fold: FoldDecl): string {
  * variant's fields do not already use wins. The last candidate needs no check —
  * only one field name is tried against it.
  */
-function emittedInBinding(fold: FoldDecl): string {
-    const bound = new Set<string>()
+function emittedInBinding(fold: FoldDecl, carrier: DataType): string {
+    const taken = new Set<string>()
     for (const arm of fold.arms) {
-        for (const binding of arm.head.bindings) bound.add(binding)
+        const variant = carrier.findVariant(arm.head.variant ?? "")
+        // A name no arm binds is still taken: the lambda encloses every handler,
+        // so a collision in any arm would shadow it there. An arm whose variant
+        // is unresolvable contributes its written names, which is the
+        // conservative reading for a name that must not collide.
+        const names = variant === undefined ? arm.head.bindings : armBinderNames(arm, variant)
+        for (const name of names) taken.add(name)
     }
-    return freeInBinding(bound)
+    return freeBinderName(taken, ["in_"])
 }
 
 /**
- * The first `in_`-suffixed spelling that `bound` does not already use.
+ * The first spelling `bound` does not already use, preferring `seed`.
  *
- * A `map` needs the same hygiene as a fold: its handler binds the variant's
- * fields, so a field named `in_` would shadow the lambda that carries the map's
- * extra argument, and a transform that wrote `in` would silently read the field.
- * The candidates are checked in order and the first free one wins.
+ * One rule for every name the emitter mints, because the failure it prevents is
+ * one failure: a binder the author never wrote must not shadow a name that is
+ * already bound in the same handler or the lambda enclosing it. Both callers
+ * have the same shape — a preferred spelling plus suffixed fallbacks — and both
+ * consult a set gathered from the emitted term rather than from the source,
+ * because the source's names are not the term's.
  */
-function freeInBinding(bound: ReadonlySet<string>): string {
-    for (const candidate of ["in_", "in__", "in___", "in____"]) {
+function freeBinderName(bound: ReadonlySet<string>, seed: readonly string[]): string {
+    for (const candidate of seed) {
         if (!bound.has(candidate)) return candidate
     }
-    // Four `in_`-suffixed fields in one variant is not a case worth carrying
-    // more candidates for; a collision here is a name the author chose.
-    return "in_____"
+    const base = seed[seed.length - 1] ?? "_unused"
+    for (const suffix of ["_", "__", "___", "____"]) {
+        const candidate = `${base.replace(/_+$/, "")}${suffix}`
+        if (!bound.has(candidate)) return candidate
+    }
+    // More than five collisions on one name is not a case worth carrying more
+    // candidates for; a collision here is a name the author chose.
+    return `${base.replace(/_+$/, "")}_____`
 }
 
 /**
@@ -1065,34 +1079,39 @@ function renderArm(arm: CaseArm, ctx: RenderCtx): string {
     // The resolver guarantees a named variant; `_` is rejected there because the
     // core's fold form cannot express an open wildcard.
     const variant = declaringVariant(arm, ctx)
-    const binders = variant.fields.map((_, i) => armBinderName(arm, variant, i))
+    const binders = armBinderNames(arm, variant)
     return `${arm.head.variant}(${binders.join(" ")}) -> ${body}`
 }
 
 /**
- * The core binder for one positional slot of an arm head.
+ * The core binders for one arm's handler, in field order.
  *
- * A binding that spells the field's name is used as written. A discard (`_`)
- * binds nothing, so it has no name to carry into the handler: the slot takes the
- * field's **declared** name instead. The handler stays canonical, and a slot the
- * body never reads cannot observe the name it was given. Reusing `_` verbatim
- * would not do — the core lexes `_` as an ordinary identifier, so two discards in
- * one head would both bind it and a read would silently see the second.
+ * Every name in the list must be distinct, because the core reads a handler's
+ * binding list positionally and a repeat binds the same variable twice — the
+ * second occurrence wins, so the first slot becomes unreadable and a body that
+ * names it silently reads the other field.
+ *
+ * Two sources of a name make that a live hazard rather than a theoretical one.
+ * A `:`-marked binder is the author's, but it is not the only name in the list:
+ * a discarded slot is spelled with the field's declared name, which the author
+ * never wrote and so could not have collided on purpose. `X :b _` over
+ * `X a: … b: …` wants `b` for the first slot and the fallback for the second
+ * would also be `b`. The fallback therefore has to be chosen against the names
+ * it lands beside, exactly as the `in:` binder is (`freeBinderName`), and not
+ * merely read off the declaration.
  */
-function armBinderName(
-    arm: CaseArm,
-    variant: Variant,
-    position: number,
-): string {
-    const written = arm.head.bindings[position]
-    if (written !== undefined && written !== "_") return written
-    const declared = variant.fields[position]
-    if (declared === undefined) {
-        throw new Error(
-            `arm for "${variant.name}" has no field at position ${position + 1}`,
-        )
-    }
-    return declared.name
+function armBinderNames(arm: CaseArm, variant: Variant): string[] {
+    const written = arm.head.bindings
+    // The author-chosen names first: they are what the body reads, so they are
+    // the ones a fallback must avoid, never the other way round.
+    const taken = new Set(written.filter((name) => name !== "_"))
+    return variant.fields.map((field, position) => {
+        const binder = written[position]
+        if (binder !== undefined && binder !== "_") return binder
+        const name = freeBinderName(taken, [field.name])
+        taken.add(name)
+        return name
+    })
 }
 
 /**

@@ -271,8 +271,8 @@ data Plane
     Polar r: Float theta: Float
 
     fold x <out: Float>
-        Cartesian x y -> x
-        Polar r theta -> r * theta cos
+        Cartesian :x :y -> x
+        Polar :r :theta -> r * theta cos
 ```
 
 On `Cartesian` the arm is a projection; on `Polar` it is `r · cos θ`, a computation. So `x` is a
@@ -291,9 +291,11 @@ Three things follow, and they are why the rule is a rule rather than a convenien
   only spelling that works for both representations.
 - **The accessor may still be called `x`.** A fold's name and a field's name are in different
   namespaces (`Ω` keyed per carrier, `lc.md` §2.5), so `fold x` is legal and `p x` reads as it would
-  have. The declaration is the price, not the call site. The arm head is unaffected: it is a pattern
-  over the variant, so it binds `Polar`'s own field names (`Polar r theta`, never `Polar x ...`),
-  and inside `Cartesian x y -> x` the binding shadows the fold.
+  have. The declaration is the price, not the call site. The arm head is a positional list of
+  binders, so `Polar`'s arm is written `Polar :r :theta` and a body reads whichever names the head
+  gave them — `Polar :x :theta -> x` is legal, and the binder then shadows the fold's own name
+  inside that arm (`surface-grammar.md` §2.2.1, §4.1). The names are the author's, so nothing ties
+  the head to the variant's spelling; what the head cannot do is change how many slots there are.
 
 A variant that carries no coordinate at all (say an `Origin` with no fields) has no such expression
 to write — its arm can only choose a stand-in value, and saying "undefined here" needs `demands:`,
@@ -422,7 +424,7 @@ data Stack
     Push value: Any rest: Family
     fold size <out: Int>
         Empty -> 0
-        Push _ rest -> 1 + rest
+        Push _ :rest -> 1 + rest
 ```
 
 Elaborates to:
@@ -551,11 +553,11 @@ relation Ancestor
     Direct from: String to: String
     Transitive hop: Family rest: Family
     fold origin <out: String>
-        Direct from _ -> from
-        Transitive hop _ -> hop
+        Direct :from _ -> from
+        Transitive :hop _ -> hop
     fold destination <out: String>
-        Direct _ to -> to
-        Transitive _ rest -> rest
+        Direct _ :to -> to
+        Transitive _ :rest -> rest
 ```
 
 Elaborates to:
@@ -636,7 +638,7 @@ An `io` declaration elaborates to a **Mealy machine data value** — a pure reco
 ```lapis
 io Counter
     state: Int
-    Increment state -> (state: state + 1, output: state + 1)
+    Increment :state -> (state: state + 1, output: state + 1)
     Reset _ -> (state: 0, output: 0)
 ```
 
@@ -672,9 +674,9 @@ data Num
     N value: Int
     satisfies: Ordered
     fold equals <in: Self, out: Bool>
-        N value -> value = in value
+        N :value -> value = in value
     fold compare <in: Self, out: Int>
-        N value -> value - in value
+        N :value -> value - in value
 ```
 
 Elaborates to:
@@ -711,7 +713,7 @@ A paramorphism gives the handler both the folded result _and_ the raw sub-node (
 ```lapis
 fold pop <para>
     Empty -> Empty
-    Push value rest -> value , old rest
+    Push :value :rest -> value , old rest
 ```
 
 **Elaboration:** The fold's result type becomes a pair `(Result, Raw)`:
@@ -749,7 +751,7 @@ A histomorphism gives the handler access to all prior fold results (`prev field`
 fold fib <histo, out: Int>
     Zero -> 0
     One -> 1
-    Succ pred -> pred + prev pred
+    Succ :pred -> pred + prev pred
 ```
 
 **Elaboration:** The fold's result type becomes a stream of results:
@@ -802,7 +804,7 @@ A zygomorphism fuses a primary fold with an auxiliary fold.
 ```lapis
 fold average <aux: #length, out: Int>
     Nil -> 0
-    Cons head tail -> head + tail / aux length
+    Cons :head :tail -> head + tail / aux length
 ```
 
 **Elaboration:** The fold's result type becomes a pair `(PrimaryResult, AuxResult)`:
@@ -882,7 +884,7 @@ state that. That case is a fold, whose arms name every variant and may return an
 ```lapis
 fold flatten <out: List>
     Leaf -> Nil
-    Node left right -> left
+    Node :left :right -> left
 ```
 
 So `out:` naming a differently-shaped carrier is not a map, and that is checked **at elaboration**
@@ -1107,7 +1109,7 @@ fold pop <out: List>
     demands self -> self size > 0
 
     Empty -> Error signal: 'Cannot pop empty stack'
-    Push value rest -> value , old rest
+    Push :value :rest -> value , old rest
 ```
 
 **Elaboration:** The fold body is wrapped in a guard:

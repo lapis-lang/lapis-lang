@@ -30,14 +30,14 @@ data Quadratic
 
     /* b² − 4ac — the root discriminant. Also the sign test for real roots. */
     fold discriminant <out: Number>
-        Coeffs a b c -> (b * b) - (4 * a * c)
+        Coeffs :a :b :c -> (b * b) - (4 * a * c)
 
     /*
      * Whether the equation has real roots. Uses `<aux: #discriminant>` so the
      * discriminant rides the same traversal instead of being recomputed.
      */
     fold hasRealRoots <aux: #discriminant, out: Bool>
-        Coeffs a b c -> (aux discriminant) >= 0
+        Coeffs :a :b :c -> (aux discriminant) >= 0
 
     /*
      * The two real roots.
@@ -55,7 +55,7 @@ data Quadratic
     fold roots <aux: #discriminant, out: QuadraticRoots>
         demands self -> self hasRealRoots
 
-        Coeffs a b c -> Roots
+        Coeffs :a :b :c -> Roots
             plus: (((b negate) + ((aux discriminant) sqrt)) / (2 * a))
             minus: (((b negate) - ((aux discriminant) sqrt)) / (2 * a))
 

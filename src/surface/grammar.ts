@@ -23,18 +23,20 @@
  * foldBody       ::= contractBlock? caseArmBlock
  * caseArmBlock   ::= ␣(8) caseArm ( trivia caseArm )*
  * caseArm        ::= armHead "->" armBody
- * armHead        ::= pascalIdent ( ␣ binding )* | "_" ( ␣ binding )*
- * binding        ::= armBindingName | "_"                (* `_` is a token, not an ident *)
+ * armHead        ::= pascalIdent binder* | "_" binder*
+ * binder         ::= ␣ ":" name | ␣ "_"                    (* `_` is a token, not a name *)
+ * name           ::= ident | keyword                     (* a head may spell a keyword *)
  * armBody        ::= expr | ⏎ ␣(12) expr
  *                  (* a construction's pairs may each begin a line at ␣(12) *)
  *
  * mapDecl        ::= "map" ident specRecord? ⏎ mapBody
  * mapBody        ::= contractBlock? transformBlock
  * transformBlock ::= ␣(8) fieldTransform ( trivia fieldTransform )*
- * fieldTransform ::= ident ␣ binding "->" ␣ expr
+ * fieldTransform ::= ident ␣ ":" name "->" ␣ expr
  *
  * contractBlock  ::= ␣(8) contractClause ( trivia contractClause )* gap
- * contractClause ::= clauseKind ␣ binding* ␣ "->" ␣ armBody
+ * contractClause ::= clauseKind ␣ clauseSlot* ␣ "->" ␣ armBody
+ * clauseSlot     ::= name | "_"
  * clauseKind     ::= "demands" | "ensures" | "invariant" | "rescue"
  * gap            ::= ( blank line | comment-only line )+
  *
@@ -147,6 +149,7 @@ import type {
 } from "./ast.ts"
 import {
     charLiteral,
+    HEAD_KEYWORDS,
     ident,
     keyword,
     pascalIdent,
@@ -238,7 +241,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * A name where the grammar also admits a keyword.
      *
      * `ident` excludes keywords, but some positions legitimately spell one as a
-     * name: a clause's bindings are `self`/`old`, a spec's keys include `in`/`aux`.
+     * name: a spec's keys include `in`/`aux`.
      */
     @rule
     protected nameOrKeyword(): Parser<string> {
@@ -249,34 +252,25 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * A name an arm head may bind.
+     * A name a **head** may write: `ident`, or a keyword a body could read.
      *
-     * An arm head's bindings are the variant's field names, so a keyword is
-     * admissible only where a variant could have declared one (it cannot — a
-     * field is an `ident`). The machinery-supplied names are therefore excluded
-     * here: `in`, `self`, `old`, `prev`, and `aux` are read from a body, never
-     * declared in a head, which is what keeps a field from colliding with one.
+     * Narrower than `nameOrKeyword`, and deliberately so. A head binds a value a
+     * body is meant to use, so the only keywords worth admitting are the ones a
+     * term can spell at all — `self`, `in`, `old`, `prev`, `aux`, `Family`,
+     * `Self` (the `reference` production, §2.3). Each of those is then rejected
+     * at the name by `reserved-binding-name`, which is a better diagnostic than
+     * a parse failure, so they must parse.
+     *
+     * Every other keyword is a parse error here, because nothing could read what
+     * it bound: `X :data` would name a value inexpressible in the body, and
+     * admitting it would be silent permissiveness — the binder would bind
+     * nothing usable and no pass would say so.
      */
-    private armBindingName(): Parser<string> {
+    @rule
+    protected binderName(): Parser<string> {
         return or(
             ident,
-            or(...this.bindableKeywords().map((word) => keyword(word))),
-        )
-    }
-
-    /**
-     * The keywords a name position admits besides an `ident`.
-     *
-     * `demands`/`ensures`/`invariant`/`rescue` are keywords because they open a
-     * clause, but a clause head may still bind a name that spells one — the
-     * head is a list of author-chosen names, not a keyword position. Every other
-     * keyword stays excluded: `in`/`self`/`old`/`prev`/`aux` are machinery
-     * names, and the declaration keywords have no business as a binding.
-     */
-    private bindableKeywords(): readonly string[] {
-        return SURFACE_KEYWORDS.filter((word) =>
-            word !== "in" && word !== "self" && word !== "old" && word !== "prev" &&
-            word !== "aux"
+            or(...HEAD_KEYWORDS.map((word) => keyword(word))),
         )
     }
 
@@ -519,19 +513,23 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         )
     }
 
-    /** `fieldTransform ::= ident ␣ binding "->" ␣ expr` — the field's value binds to `param`. */
+    /**
+     * `fieldTransform ::= ident ␣ ":" name "->" ␣ expr` — the field's value binds
+     * to the marked name.
+     */
     @rule
     protected fieldTransformProd(column: number): Parser<FieldTransform> {
         return seq(
             spaces(column),
             ident,
             hws1,
-            this.bindingName(),
+            char(":"),
+            this.binderName(),
             hws,
             literal("->"),
             this.armBody(),
             lineEnd,
-        ).map(([, field, , param, , , body]) => ({
+        ).map(([, field, , , param, , , body]) => ({
             field: field as string,
             param: param as string,
             body: body as Expr,
@@ -611,9 +609,13 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * A binding name that is not followed by `:` — a clause head ends where its
      * `|` separator begins, and `|` is a symbolic-operator character (§2.3), so
      * without this guard it reads as one more binding.
+     *
+     * This is the **clause** head's name, which is bare; a binder that introduces
+     * an author's name takes the `:` marker instead (§2.2.1), so the two shapes
+     * cannot be confused.
      */
     private bindingName(): Parser<string> {
-        return this.nameOrKeyword().bind((name) =>
+        return this.binderName().bind((name) =>
             seq(hws, or(char(":"), char("|"))).opt().bind((stop) =>
                 stop === undefined ? epsilon(name) : empty<string>()
             )
@@ -651,16 +653,20 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * The bindings an arm head carries, each preceded by horizontal space.
+     * The binders an arm head carries, each preceded by horizontal space.
      *
-     * `_` is its own token, so the two alternatives are disjoint: `_` is no
-     * identifier start, and a keyword cannot be one either. A head's bindings
-     * are therefore exactly the fields' names plus any discards, with no input
-     * reachable by both branches.
+     * A binder is the marker `:` with a name the author chose, or the discard
+     * `_`, which introduces no name. The marker is what says the name is the
+     * author's rather than the declaration's, so a head never reads as a
+     * construction's selector while behaving positionally.
+     *
+     * The two alternatives are disjoint on their first character — `:` is not an
+     * identifier start and `_` is no identifier either — so no input is reachable
+     * by both branches.
      */
     private bindings(): Parser<string[]> {
         return or(
-            seq(hws1, this.armBindingName()).map(([, name]) => name as string),
+            seq(hws1, char(":"), this.binderName()).map(([, , name]) => name as string),
             seq(hws1, underscore).map(() => "_"),
         ).many().map((names: string[]) => names)
     }

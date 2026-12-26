@@ -119,7 +119,7 @@ const STACK_TOP = `data Stack
     Push value: Any rest: Family
     fold top <out: Stack>
         Empty -> Empty
-        Push value rest -> rest
+        Push :value :rest -> rest
 `
 
 Deno.test("elaborate: a fold becomes an operation with the spec's types", () => {
@@ -162,7 +162,7 @@ const NAT_PICK = `data Nat
     Succ pred: Family
     fold pick <in: Self, out: Self>
         Zero -> in
-        Succ pred -> in
+        Succ :pred -> in
 `
 
 Deno.test("elaborate: `in:` adds a second parameter after the carrier", () => {
@@ -209,23 +209,27 @@ Deno.test("resolve: an arm may not bind more names than the variant has fields",
     Empty
     Fill a: Any b: Any
     fold f <out: Any>
-        Empty extra -> Empty
-        Fill a b extra -> a
+        Empty :extra -> Empty
+        Fill :a :b :extra -> a
 `),
         ["arity-mismatch", "arity-mismatch"],
     )
 })
 
-Deno.test("resolve: an arm head cannot bind the machinery's `in`", () => {
-    // `in` is read from the body like `self`, and it is a keyword, so an arm
-    // head cannot bind it at all — the declaration fails to parse.
+Deno.test("resolve: an arm head may not bind a machinery name", () => {
+    // A binder is now an author-chosen name, so `in` is spellable as `:in` in a
+    // way it was not when a head had to be the fields' own names. It would
+    // shadow the fold's argument for the whole arm, so it is rejected at the
+    // name rather than elaborated into something that reads the wrong value.
     assertEquals(
         reasonsOf(`data Box
     Empty
+    Fill a: Any
     fold f <in: Any, out: Any>
-        Empty in -> in
+        Empty -> Empty
+        Fill :in -> in
 `),
-        ["parse-failure"],
+        ["reserved-binding-name"],
     )
 })
 
@@ -249,7 +253,7 @@ Deno.test("elaborate: the emitted `in` binder is hygienic against the fields", (
     M in_: Any a: Any
     fold f <in: Self, out: Any>
         Z -> in
-        M in_ a -> in_
+        M :in_ :a -> in_
 `)
     assertEquals(
         operations[0]?.definition,
@@ -279,8 +283,8 @@ Deno.test("resolve: every arm must name the `in:` parameter the same", () => {
     Z
     S pred: Family
     fold f <in: Self, out: Self>
-        Z other -> other
-        S p alt -> p
+        Z :other -> other
+        S :p :alt -> p
 `),
         ["arity-mismatch", "arity-mismatch"],
     )
@@ -318,7 +322,7 @@ Deno.test("elaborate: a fold's arm bindings follow the declaration's field order
     Fill a: Any b: Any
     fold first <out: Any>
         Empty -> Empty
-        Fill a b -> a
+        Fill :a :b -> a
 `)
     const def = operations[0]?.definition ?? ""
     const value = evalOf(`(${def}) Fill(Empty(), Push(Empty(), Empty()))`, registry)[0]
@@ -342,7 +346,7 @@ Deno.test("elaborate: an arm reads the field its binding names", () => {
 data M
     X a: Nat b: Nat
     fold pick <out: Nat>
-        X a b -> ${selected}
+        X :a :b -> ${selected}
 `
     const magnitude = (value: unknown): number => {
         if (!(value instanceof VariantVal)) throw new Error("not a variant")
@@ -405,7 +409,7 @@ data Nat
     Succ pred: Family
     fold isZero <out: Bool>
         Zero -> True
-        Succ pred -> False
+        Succ :pred -> False
 `
 
 Deno.test("elaborate: a non-carrier `out:` installs and keeps its declared type", () => {
@@ -435,12 +439,97 @@ Deno.test("elaborate: a non-carrier fold's definition types as declared", () => 
     assertEquals(forest[0]?.toString(), "(Nat → Bool)")
 })
 
-// ── An omitted `out:` is inferred from the arms ─────────────────────────────
+// ── A binder is marked, so position is free ─────────────────────────────────
 //
-// A fold need not answer "what is my result?". The σ fixpoint already computes
-// the LUB of the arm bodies, so the answer is read off the emitted term rather
-// than substituted with `Any`. `Any` is never a default: it is `<:` every
-// declared type, so a silent `Any` accepts any use and hides a disagreement.
+// Two properties the marker buys, and neither is provable from the absence of an
+// error. A head that reorders its binders must *compute* the other field, and a
+// head that writes a bare name must not parse at all — the old spelling has to
+// be gone, not merely tolerated.
+
+Deno.test("elaborate: a reordered head binds by position, and the body sees the field it names", () => {
+    // `X :b :a` binds `b` to the FIRST field. The emitter builds the handler
+    // from the same binder list the typing read, so the value is field 1 under
+    // the name the author chose — which is what the reorder asks for. The two
+    // fields hold `Z` and `S(Z)`, so reading the wrong slot changes the value.
+    const { operations, registry, opRegistry } = pipeline(`data Nat
+    Z
+    S pred: Family
+data M
+    X a: Nat b: Nat
+    fold pick <out: Nat>
+        X :b :a -> b
+`)
+    assertEquals(operations[0]?.definition, "\\e:M. fold [M] e { X(b a) -> b }")
+    const [value] = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith("#pick(X(Z(), S(Z())))", new ValueEnv()),
+    ]
+    // `b` is the head's first binder, so it is field `a` — the `Z`.
+    assertEquals((value as { variantName?: string }).variantName, "Z")
+})
+
+Deno.test("grammar: an arm head without the binder marker does not parse", () => {
+    // The old spelling is gone rather than deprecated: a bare name in a head was
+    // the ambiguity, so tolerating it would keep the ambiguity. `X a b` has no
+    // derivation at all, which is a stronger statement than "resolution rejects
+    // it" — there is nothing to resolve.
+    assertEquals(
+        new SurfaceParse().parseToTree(`data A
+    X a: Any b: Any
+    fold f <out: Any>
+        X a b -> a
+`).forest.size,
+        0,
+    )
+})
+
+Deno.test("grammar: a map transform's parameter carries the marker too", () => {
+    // The transform is the third head that binds an author's name, so it takes
+    // the same marker: bare `contents c` is the collision being removed, not an
+    // older spelling to keep.
+    assertEquals(
+        new SurfaceParse().parseToTree(`data M
+    A x: Any
+    map m <out: M>
+        x c -> c
+`).forest.size,
+        0,
+    )
+    assertEquals(
+        reasonsOf(`data M
+    A x: Any
+    map m <out: M>
+        x :c -> c
+`),
+        [],
+    )
+})
+
+// ── A clause head is a set, so a permutation is the same clause ─────────────
+
+Deno.test("resolve: a clause head's order does not change what it means", () => {
+    // `old` identifies the pre-call snapshot wherever it is written, so the
+    // three spellings below are one clause. Nothing about the body changes: the
+    // name it reads denotes the same argument in each.
+    const orders = [
+        "ensures self old result -> Zero",
+        "ensures self result old -> Zero",
+        "ensures result old self -> Zero",
+    ]
+    for (const clause of orders) {
+        assertEquals(
+            reasonsOf(`data Nat
+    Zero
+    fold f <out: Nat>
+        ${clause}
+
+        Zero -> Zero
+`),
+            [],
+            clause,
+        )
+    }
+})
 
 const inferred = (arms: string, spec = "") => {
     const program = new SurfaceParse().parseProgram(`data Bool
@@ -459,7 +548,7 @@ ${arms}
 
 Deno.test("elaborate: an omitted `out:` infers the arms' common type", () => {
     // Both arms are `Nat`, so the fold is `Nat → Nat` — not `Nat → Any`.
-    const result = inferred("        Zero -> Zero\n        Succ pred -> pred")
+    const result = inferred("        Zero -> Zero\n        Succ :pred -> pred")
     assertEquals(result.ok, true)
     assertEquals(result.operations[0]?.resultType.toString(), "Nat")
 })
@@ -467,7 +556,7 @@ Deno.test("elaborate: an omitted `out:` infers the arms' common type", () => {
 Deno.test("elaborate: an omitted `out:` infers a non-carrier type", () => {
     // The case a carrier-based guess cannot reach: the arms are `Bool` while the
     // carrier is `Nat`.
-    const result = inferred("        Zero -> True\n        Succ pred -> False")
+    const result = inferred("        Zero -> True\n        Succ :pred -> False")
     assertEquals(result.ok, true)
     assertEquals(result.operations[0]?.resultType.toString(), "Bool")
 })
@@ -476,7 +565,7 @@ Deno.test("elaborate: an omitted `out:` whose arms disagree is rejected", () => 
     // `Nat` and `Bool` have no common supertype below `Any`, so the LUB is
     // `Any` — and an inferred `Any` would accept every use of `f`, including
     // uses the author cannot have meant. The author must say which they want.
-    const result = inferred("        Zero -> True\n        Succ pred -> Zero")
+    const result = inferred("        Zero -> True\n        Succ :pred -> Zero")
     assertEquals(result.ok, false)
     assertEquals(result.operations.length, 0)
     assertEquals(result.errors.length, 1)
@@ -487,7 +576,7 @@ Deno.test("elaborate: an omitted `out:` whose arms disagree is rejected", () => 
 Deno.test("elaborate: an explicit `out: Any` allows disagreeing arms", () => {
     // The escape hatch: naming `Any` is a decision, and a decision is honoured.
     // This is what distinguishes the rule from "divergence is illegal".
-    const result = inferred("        Zero -> True\n        Succ pred -> Zero", "<out: Any>")
+    const result = inferred("        Zero -> True\n        Succ :pred -> Zero", "<out: Any>")
     assertEquals(result.ok, true)
     assertEquals(result.operations[0]?.resultType.toString(), "Any")
 })
@@ -501,7 +590,7 @@ Deno.test("elaborate: an `Any`-typed arm is a legal inferred result", () => {
     Push value: Any rest: Family
     fold f
         Empty -> Empty
-        Push v r -> v
+        Push :v :r -> v
 `)!
     const result = elaborateProgram(program)
     assertEquals(result.ok, true)
@@ -516,10 +605,10 @@ Deno.test("elaborate: an arm that does not produce `out:` is named", () => {
     // only say "returns Any", naming neither the case nor the type. Checking the
     // arms first makes the message point at the mistake.
     //
-    // The body must produce a type that actually disagrees: `Succ pred -> pred`
+    // The body must produce a type that actually disagrees: `Succ :pred -> pred`
     // would NOT, because `T-Fold` substitutes σ (= `Bool`) for the recursive
     // field, so `pred` is a `Bool` and the arm produces one.
-    const result = inferred("        Zero -> True\n        Succ pred -> Zero", "<out: Bool>")
+    const result = inferred("        Zero -> True\n        Succ :pred -> Zero", "<out: Bool>")
     assertEquals(result.ok, false)
     assertEquals(result.errors.length, 1)
     const message = result.errors[0]?.message ?? ""
@@ -535,7 +624,7 @@ Deno.test("elaborate: a recursive field is bound to `out:`, not to the carrier",
     // unlike the carrier.
     //
     // `pred` is σ = `Bool` here, so returning it produces a `Bool`.
-    const accepted = inferred("        Zero -> True\n        Succ pred -> pred", "<out: Bool>")
+    const accepted = inferred("        Zero -> True\n        Succ :pred -> pred", "<out: Bool>")
     assertEquals(accepted.ok, true)
     assertEquals(accepted.operations[0]?.resultType.toString(), "Bool")
 })
@@ -558,7 +647,7 @@ data Tree
 
     fold flatten <out: List>
         Leaf -> Nil
-        Node left right -> left
+        Node :left :right -> left
 `)
     assertEquals(operations.length, 1)
     assertEquals(operations[0]?.resultType.toString(), "List")
@@ -566,7 +655,7 @@ data Tree
 
 Deno.test("elaborate: a fold whose arms all produce `out:` still installs", () => {
     // The no-false-positive half: the premise must not reject a correct fold.
-    const result = inferred("        Zero -> True\n        Succ pred -> False", "<out: Bool>")
+    const result = inferred("        Zero -> True\n        Succ :pred -> False", "<out: Bool>")
     assertEquals(result.ok, true)
     assertEquals(result.operations[0]?.resultType.toString(), "Bool")
 })
@@ -651,8 +740,8 @@ Deno.test("resolve: a duplicate field is reported once per repeat", () => {
     )
 })
 
-Deno.test("resolve: a duplicate field does not also report an arm mismatch", () => {
-    // The declared field list is kept whole, so an arm naming both positions is
+Deno.test("resolve: an arm's head and the variant's fields may disagree in name", () => {
+    // The declared field list is kept whole, so an arm binding both positions is
     // the right arity. Deduplicating the fields would make this report
     // `arity-mismatch` claiming the variant has one field — contradicting the
     // declaration the author is looking at.
@@ -660,7 +749,7 @@ Deno.test("resolve: a duplicate field does not also report an arm mismatch", () 
         reasonsOf(`data P1
     X x: Any x: Any
     fold f <out: Any>
-        X x x -> x
+        X :x :y -> x
 `),
         ["duplicate-field"],
     )
@@ -678,7 +767,7 @@ Deno.test("resolve: a fold cannot have two arms for one variant", () => {
     fold f <out: Nat>
         Zero -> Zero
         Zero -> Succ pred: Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `),
         ["duplicate-arm"],
     )
@@ -696,7 +785,7 @@ Deno.test("resolve: a duplicate arm is rejected even when both bodies are identi
     fold f <out: Nat>
         Zero -> Zero
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `),
         ["duplicate-arm"],
     )
@@ -724,8 +813,8 @@ Deno.test("resolve: a map cannot transform one field twice", () => {
         reasonsOf(`data M
     A x: Any
     map swap <out: M>
-        x a -> a
-        x b -> b
+        x :a -> a
+        x :b -> b
 `),
         ["duplicate-transform"],
     )
@@ -742,7 +831,7 @@ Deno.test("resolve: a map transform's key names a field of the declaring type", 
 data M
     A x: Any
     map f <out: M>
-        nope v -> v
+        nope :v -> v
 `),
         ["unknown-field"],
     )
@@ -753,7 +842,7 @@ data M
 data M
     A x: Any
     map f <out: M>
-        pred v -> v
+        pred :v -> v
 `),
         ["unknown-field"],
     )
@@ -762,7 +851,7 @@ data M
         reasonsOf(`data M
     A x: Any
     map f <out: M>
-        x v -> v
+        x :v -> v
 `),
         [],
     )
@@ -782,7 +871,7 @@ data List
     Nil
     Cons head: Nat rest: Family
     map inc <out: List>
-        head h -> Succ pred: h
+        head :h -> Succ pred: h
 `)
     assertEquals(operations.length, 1)
     const op = operations[0]!
@@ -803,7 +892,7 @@ data List
     Nil
     Cons head: Nat rest: Family
     map inc <out: List>
-        head h -> Succ pred: h
+        head :h -> Succ pred: h
 `)
     const eval_ = (
         source: string,
@@ -838,7 +927,7 @@ data IntList
     Cons head: Nat rest: Family
 
     map toStr <out: StrList>
-        head h -> Succ pred: h
+        head :h -> Succ pred: h
 `)
     assertEquals(operations.length, 1)
     assertEquals(operations[0]?.resultType.toString(), "StrList")
@@ -869,7 +958,7 @@ data Shape
     Label y: Nat
 
     map bump <out: Shape>
-        x v -> Succ pred: v
+        x :v -> Succ pred: v
 `)
     assertEquals(operations.length, 1)
     assertEquals(
@@ -896,7 +985,7 @@ data Tree
     Node left: Family right: Family
 
     map bad <out: List>
-        left l -> l
+        left :l -> l
 `)!,
     )
     assertEquals(result.ok, false)
@@ -934,7 +1023,7 @@ data List
     Nil
     Cons head: Nat rest: Family
     map bump <out: ${out}>
-        head h -> Succ pred: h
+        head :h -> Succ pred: h
 `)
         assertEquals(verdict.ok, false, `out: ${out} must be rejected`)
         assert(
@@ -960,7 +1049,7 @@ data Bool
 data Src
     Pair a: Nat b: Bool
     map swap <out: Dst>
-        a v -> v
+        a :v -> v
 
 data Dst
     Pair b: Bool a: Nat
@@ -985,7 +1074,7 @@ data Bool
 data Src
     Pair a: Nat b: Bool
     map swap <out: Dst>
-        a v -> v
+        a :v -> v
 
 data Dst
     Pair b: Bool a: Nat
@@ -1012,7 +1101,7 @@ Deno.test("elaborate: a map whose result variant has other fields is rejected", 
 data Src
     Pair a: Nat b: Nat
     map mk <out: Dst>
-        a v -> v
+        a :v -> v
 
 data Dst
     Pair x: Nat y: Nat
@@ -1044,7 +1133,7 @@ data A
     Wrap x: Nat
     Pair b: B
     map mk <out: A>
-        b v -> Wrap x: Zero
+        b :v -> Wrap x: Zero
 
 data B <: A
     Wrap y: Nat
@@ -1071,7 +1160,7 @@ data Box
     Box contents: Nat
 
     map wrap <in: Nat, out: Box>
-        contents c -> in
+        contents :c -> in
 `)
     assertEquals(operations.length, 1)
     assertEquals(operations[0]?.paramTypes.map((t) => t.toString()), ["Box", "Nat"])
@@ -1108,7 +1197,7 @@ data Box
     Box in_: Nat
 
     map scale <in: Nat, out: Box>
-        in_ c -> in
+        in_ :c -> in
 `)
     assertEquals(operations.length, 1)
     assertEquals(
@@ -1136,7 +1225,7 @@ Deno.test("resolve: reading `in` in a map transform names the missing key", () =
 data Box
     Box contents: Nat
     map wrap <out: Box>
-        contents c -> in
+        contents :c -> in
 `),
         ["unknown-operation"],
     )
@@ -1151,7 +1240,7 @@ Deno.test("resolve: `inverse:` is a map-only key", () => {
     Succ pred: Family
     fold f <inverse: #double, out: Nat>
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `).filter((r) => r === "unknown-spec-key"),
         ["unknown-spec-key"],
     )
@@ -1166,11 +1255,11 @@ Deno.test("resolve: an inverse pairs one-to-one, and a mutual claim is one pair"
 data Box
     Box contents: Nat
     map dbl <out: Box>
-        contents c -> c
+        contents :c -> c
     map half <out: Box, inverse: #dbl>
-        contents c -> c
+        contents :c -> c
     map third <out: Box, inverse: #dbl>
-        contents c -> c
+        contents :c -> c
 `),
         ["duplicate-inverse"],
     )
@@ -1181,9 +1270,9 @@ data Box
 data Box
     Box contents: Nat
     map a <out: Box, inverse: #b>
-        contents c -> c
+        contents :c -> c
     map b <out: Box, inverse: #a>
-        contents c -> c
+        contents :c -> c
 `),
         [],
     )
@@ -1207,7 +1296,7 @@ data Shape
     Lab x: Box
 
     map f <out: Shape>
-        x v -> v
+        x :v -> v
 `)!,
     )
     assertEquals(result.ok, false)
@@ -1230,10 +1319,10 @@ data List
     Nil
     Cons head: Nat rest: Family
     map inc <out: List>
-        head h -> Succ pred: h
+        head :h -> Succ pred: h
     fold incHead <out: List>
         Nil -> Nil
-        Cons head rest -> rest inc
+        Cons :head :rest -> rest inc
 `),
         [],
     )
@@ -1248,7 +1337,7 @@ Deno.test("resolve: a `map` parameter takes no machinery name", () => {
             reasonsOf(`data M
     A x: Any
     map m <out: M>
-        x ${name} -> Zero
+        x :${name} -> Zero
     Zero
 `).filter((r) => r === "reserved-binding-name"),
             ["reserved-binding-name"],
@@ -1258,10 +1347,8 @@ Deno.test("resolve: a `map` parameter takes no machinery name", () => {
 })
 
 Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
-    // Both are references the language defines, so a clause head or a transform
-    // parameter taking one would re-point every read beneath it. An arm head is
-    // not a case: its bindings are the declaration's field names, and no field
-    // can be either name.
+    // Both are references the language defines, so a clause head, an arm head,
+    // or a transform parameter taking one would re-point every read beneath it.
     assertEquals(
         reasonsOf(`data Nat
     Zero
@@ -1276,7 +1363,20 @@ Deno.test("resolve: `Family` and `Self` cannot name a binding", () => {
         reasonsOf(`data M
     A x: Any
     map m <out: M>
-        x Self -> Self
+        x :Self -> Self
+`),
+        ["reserved-binding-name"],
+    )
+    // An arm head reaches the same check now that a binder is `:`-marked: the
+    // field-name rule used to make both names unspellable, since no field could
+    // be either. `Self` is a `reference`, so it still parses; the resolver is
+    // what names it.
+    assertEquals(
+        reasonsOf(`data A
+    Y
+    X a: Any
+    fold f <out: Any>
+        X :Self -> Y
 `),
         ["reserved-binding-name"],
     )
@@ -1341,14 +1441,12 @@ Deno.test("resolve: a clause head binds its kind's argument count exactly", () =
     }
 })
 
-Deno.test("resolve: a clause head binds each argument by the name it is given", () => {
-    // A name in the wrong position reads a different argument than the author
-    // meant — `ensures self result old` would report the result where the
-    // pre-call snapshot belongs. Nothing is renaming, so the written name must
-    // be the slot's own.
+Deno.test("resolve: a clause head names its kind's arguments", () => {
+    // A slot name is the machinery's, so it identifies its argument wherever it
+    // is written: `old` is the pre-call snapshot in any position. What a head
+    // can get wrong is naming something that is no argument at all, or leaving
+    // one of the arguments unnamed.
     const cases: readonly [string, string[]][] = [
-        // Swapping a pair misplaces both names, so both positions are reported.
-        ["ensures self result old -> Zero", ["clause-name", "clause-name"]],
         ["demands err -> Zero", ["clause-name"]],
         ["ensures self old retry -> Zero", ["clause-name"]],
         ["rescue self err result -> Zero", ["clause-name"]],
@@ -1380,6 +1478,46 @@ Deno.test("resolve: a clause head binds each argument by the name it is given", 
     )
 })
 
+Deno.test("resolve: a clause head's order carries no meaning", () => {
+    // The names are a total function from name to argument, so a permutation is
+    // the same clause written differently — not a swap that reads the wrong
+    // thing. Comparing positionally would report one harmless reordering twice.
+    //
+    // The claim is about the *emitted term*, so this compares terms rather than
+    // resolutions. Two clauses that both resolve to `[]` could still elaborate
+    // differently — a resolution-only assertion cannot distinguish the design
+    // from a defect that emits the wrong argument. A clause-bearing operation
+    // also reports `unevaluated-contract`, which is about the clause never
+    // reaching the definition, not about the head; the definition is emitted
+    // either way, so the comparison is available.
+    const emitted = (clause: string) => {
+        const program = new SurfaceParse().parseProgram(`data Nat
+    Zero
+    S pred: Family
+    fold f <out: Nat>
+        ${clause}
+
+        Zero -> Zero
+        S :pred -> pred
+`)!
+        assertEquals(resolveProgram(program).errors, [], `expected \`${clause}\` to resolve`)
+        return elaborateProgram(program).operations[0]?.definition
+    }
+    const canonical = emitted("ensures self old result -> Zero")
+    assert(canonical !== undefined)
+    assertEquals(canonical, "\\e:Nat. fold [Nat] e { Zero() -> #Nat Zero(), S(pred) -> pred }")
+    for (
+        const clause of [
+            "ensures self result old -> Zero",
+            "ensures result old self -> Zero",
+            "ensures old self result -> Zero",
+            "ensures result self old -> Zero",
+        ]
+    ) {
+        assertEquals(emitted(clause), canonical, `\`${clause}\` must emit the canonical term`)
+    }
+})
+
 Deno.test("resolve: `in` is the last slot, and only when the fold declares one", () => {
     // The extra argument is the operation's own, so it comes after the names
     // the machinery always passes (`elaboration.md` §5.2 applies an `ensures`
@@ -1404,11 +1542,19 @@ Deno.test("resolve: `in` is the last slot, and only when the fold declares one",
         reasonsOf(source("in: Nat, out: Nat", "ensures self old result -> in")),
         ["clause-arity", "unknown-operation"],
     )
-    // `retry` stays last in a rescue, so the extra argument sits before it.
+    // `retry` stays last in a rescue, so the extra argument may name either of
+    // the two positions it does not collide with.
     assertEquals(reasonsOf(source("in: Nat, out: Nat", "rescue self err in retry -> retry")), [])
+    assertEquals(reasonsOf(source("in: Nat, out: Nat", "rescue self err retry in -> in")), [])
+    // A rescue with `in:` takes four slots, so `self err retry extra` is the
+    // right count with a wrong name, and a five-name head is the count error.
     assertEquals(
-        reasonsOf(source("in: Nat, out: Nat", "rescue self err retry in -> in")),
-        ["clause-name", "clause-name"],
+        reasonsOf(source("in: Nat, out: Nat", "rescue self err retry extra -> retry")),
+        ["clause-name"],
+    )
+    assertEquals(
+        reasonsOf(source("in: Nat, out: Nat", "rescue self bogus in retry extra -> retry")),
+        ["clause-arity"],
     )
 })
 
@@ -1488,19 +1634,18 @@ Deno.test("resolve: nothing is ambient in a clause body", () => {
     )
 })
 
-Deno.test("resolve: a clause-name error names the position, the slot, and the written name", () => {
+Deno.test("resolve: a clause-name diagnostic names the slot and the written name", () => {
     const program = new SurfaceParse().parseProgram(`data Nat
     Zero
     fold f <out: Nat>
-        ensures self result old -> Zero
+        ensures self result bogus -> Zero
 
         Zero -> Zero
 `)!
     const errors = resolveProgram(program).errors.filter((e) => e.reason === "clause-name")
-    assertEquals(errors.length, 2)
+    assertEquals(errors.length, 1)
     const message = errors[0]?.message ?? ""
-    assert(message.includes("position 2"), message)
-    assert(message.includes(`"result"`), message)
+    assert(message.includes(`"bogus"`), message)
     assert(message.includes(`"old"`), message)
 })
 
@@ -1512,8 +1657,8 @@ Deno.test("resolve: distinct binding sites stay silent", () => {
         reasonsOf(`data M
     A x: Any y: Any
     map swap <out: M>
-        x a -> a
-        y a -> a
+        x :a -> a
+        y :a -> a
 `),
         [],
     )
@@ -1533,7 +1678,7 @@ Deno.test("resolve: distinct binding sites stay silent", () => {
     Succ pred: Family
     fold f <out: Nat>
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 `),
         [],
     )
@@ -1574,7 +1719,7 @@ Deno.test("resolve: a function-typed SPEC entry is not even parseable", () => {
         reasonsOf(`data Box
     Wrap x: Any
     fold m <in: (Any -> Any), out: Any>
-        Wrap x -> x
+        Wrap :x -> x
 `),
         ["parse-failure"],
     )
@@ -1614,7 +1759,7 @@ Deno.test("elaborate: a fold over a user's `data Token` type-checks", () => {
     Wrap x: Any
     fold size <out: Any>
         Empty -> Empty
-        Wrap x -> x
+        Wrap :x -> x
 `)
     const op = operations[0]!
     assert(!op.definition.includes("@Token"), "a user type must not elaborate to @Token")
@@ -1637,59 +1782,65 @@ Deno.test("resolve: an arm binding fewer names than the variant has fields is re
         reasonsOf(`data A
     X a: Any b: Any
     fold f <out: Any>
-        X only -> only
+        X :only -> only
 `),
         ["arity-mismatch"],
     )
 })
 
-Deno.test("resolve: an arm head that renames its fields is reported", () => {
-    // The head is a pattern over the declaration, so a binding is that field's
-    // own name. A rename binds a name the variant does not declare, and the
-    // emitted handler — which is positional — would read a different field.
+Deno.test("resolve: an arm head names its binders freely", () => {
+    // A `:`-marked binder is the author's own name, so a head need not spell the
+    // declaration's field names. Position alone ties a binder to its field, and
+    // the emitter builds the handler from the same binders the typing read, so
+    // no rule can disagree about which slot a name denotes.
     assertEquals(
         reasonsOf(`data A
     X a: Any b: Any
     fold f <out: Any>
-        X x y -> x
+        X :x :y -> x
 `),
-        ["field-name-mismatch"],
+        [],
     )
 })
 
-Deno.test("resolve: an arm head that transposes its fields is reported", () => {
-    // The count matches, so only a positional name check catches this. The
-    // emitted handler keeps the written names and binds them positionally, so
-    // the body would read field `b` while naming field `a`.
+Deno.test("resolve: an arm head may reorder its binders", () => {
+    // `X :b :a -> b` binds `b` to the FIRST field, so the body computes field 1
+    // under a name the declaration spells `b`. That is a visible authorial
+    // choice, not a contradiction: nothing says a binder is the field's name.
+    // The elaboration test below asserts the emitted handler agrees.
     assertEquals(
         reasonsOf(`data A
     X a: Any b: Any
     fold f <out: Any>
-        X b a -> a
+        X :b :a -> b
 `),
-        ["field-name-mismatch"],
+        [],
     )
 })
 
-Deno.test("resolve: an arm head naming one field twice is reported", () => {
-    // Right count, wrong binding: field `b` is never named, so the emitted
-    // handler rebinds `a` over it.
+Deno.test("resolve: an arm head naming one binder twice is reported", () => {
+    // A `:`-marked binder introduces a name, so two of them in one head is the
+    // duplicate-introduction every other binding site rejects. It became
+    // possible when the names stopped being the fields' — field names are
+    // distinct by construction, an author's need not be.
     assertEquals(
         reasonsOf(`data A
     X a: Any b: Any
     fold f <out: Any>
-        X a a -> a
+        X :a :a -> a
 `),
-        ["field-name-mismatch"],
+        ["duplicate-binding"],
     )
 })
 
-Deno.test("resolve: an arm head binding the fields' names is accepted", () => {
+Deno.test("resolve: an arm head may spell the fields' names", () => {
+    // The common case, and not a requirement: a binder that happens to spell the
+    // field it binds is legal, since position is what ties them together.
     assertEquals(
         reasonsOf(`data A
     X a: Any b: Any
     fold f <out: Any>
-        X a b -> a
+        X :a :b -> a
 `),
         [],
     )
@@ -1697,9 +1848,8 @@ Deno.test("resolve: an arm head binding the fields' names is accepted", () => {
 
 Deno.test("resolve: `_` discards a field at any position", () => {
     // `_` is the discard token, not a name: it binds nothing, so it is legal
-    // wherever a field's name is, and the slot it leaves is the emitter's to
-    // spell.
-    for (const head of ["X a _ -> a", "X _ b -> b", "X _ _ -> Y"]) {
+    // wherever a binder is, and the slot it leaves is the emitter's to spell.
+    for (const head of ["X :a _ -> a", "X _ :b -> b", "X _ _ -> Y"]) {
         assertEquals(
             reasonsOf(`data A
     Y
@@ -1719,9 +1869,9 @@ const DISCARD = `data Nat
 data M
     X a: Nat b: Nat
     fold fst <out: Nat>
-        X a _ -> a
+        X :a _ -> a
     fold snd <out: Nat>
-        X _ b -> b
+        X _ :b -> b
     fold none <out: Nat>
         X _ _ -> Z
 `
@@ -1735,6 +1885,74 @@ Deno.test("elaborate: a discard emits the field's declared name, not `_`", () =>
     assertEquals(byName.get("fst"), "\\e:M. fold [M] e { X(a b) -> a }")
     assertEquals(byName.get("snd"), "\\e:M. fold [M] e { X(a b) -> b }")
     assertEquals(byName.get("none"), "\\e:M. fold [M] e { X(a b) -> #Nat Z() }")
+})
+
+Deno.test("elaborate: a discard's fallback avoids the binders it lands beside", () => {
+    // The fallback is a name the author never wrote, so it cannot be assumed
+    // distinct from the ones they did. `X :b _` wants `b` for the first slot,
+    // and spelling the discarded second slot with the field's declared name
+    // would emit `X(b b)` — a handler that binds one variable twice, where the
+    // second wins and the body reads the *discarded* field.
+    //
+    // The bug this pins is silent: the term still parses and still types, so
+    // only the value distinguishes it. Field 0 is `Z` (depth 0) and field 1 is
+    // `S(Z())` (depth 1), so reading the wrong slot changes the answer.
+    const source = `data Nat
+    Z
+    S pred: Family
+data M
+    X a: Nat b: Nat
+    fold f <out: Nat>
+        X :b _ -> b
+    fold g <out: Nat>
+        X _ :b -> b
+`
+    const { operations, registry, opRegistry } = pipeline(source)
+    const byName = new Map(operations.map((op) => [op.name, op.definition]))
+    // Distinct binders, whatever the fallback ends up being spelled.
+    for (const name of ["f", "g"]) {
+        const definition = byName.get(name) ?? ""
+        const bound = /X\((\w+) (\w+)\)/.exec(definition)
+        assert(bound !== null, definition)
+        assert(bound[1] !== bound[2], `\`${name}\` binds one name twice: ${definition}`)
+    }
+    assertEquals(byName.get("f")?.includes("X(b b_)"), true, byName.get("f"))
+    assertEquals(byName.get("g")?.includes("X(a b)"), true, byName.get("g"))
+
+    // `b` is binder 0 in `f` and binder 1 in `g`, so each reads the slot its
+    // binder sits at — depth 0 and depth 1 respectively. The point is that the
+    // fallback did not move that: `f`'s discard is spelled `b_`, so `b` still
+    // means the first field.
+    const depth = (value: unknown): number =>
+        (value as { variantName?: string }).variantName === "Z"
+            ? 0
+            : 1 + depth([...(value as { fields: Map<string, unknown> }).fields.values()][0])
+    for (const [name, expected] of [["f", 0], ["g", 1]] as const) {
+        const [value] = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(`#${name}(X(Z(), S(Z())))`, new ValueEnv()),
+        ]
+        assert(value !== undefined, `${name} produced no value`)
+        assertEquals(depth(value), expected, `${name} read the wrong field`)
+    }
+})
+
+Deno.test("elaborate: a discarded field cannot shadow the `in:` binder", () => {
+    // The same collision one scope out. `emittedInBinding` picks a core-legal
+    // spelling for the `in:` value none of the arm's binders uses — and a
+    // discarded slot is one of those binders, because the emitter spells it. A
+    // field named `in_` therefore has to be seen even when the head discards it.
+    const { operations } = pipeline(`data P
+    Z
+    M in_: Any a: Any
+    fold f <in: Self, out: Any>
+        Z -> in
+        M _ :a -> a
+`)
+    assertEquals(
+        operations[0]?.definition,
+        "\\e:P. \\in__:P. fold [P] e { Z() -> in__, M(in_ a) -> a }",
+    )
 })
 
 Deno.test("elaborate: a discard reads nothing, so the arm computes the other field", () => {
@@ -1765,7 +1983,7 @@ Deno.test("grammar: `_` is a token, not an identifier", () => {
         ["message", "data Nat\n    Z\n    fold f <out: Nat>\n        Z -> Z _\n"],
         [
             "field value",
-            "data Nat\n    Z\ndata M\n    X a: Nat\n    fold g <in: Nat, out: M>\n        X a -> X a: _\n",
+            "data Nat\n    Z\ndata M\n    X a: Nat\n    fold g <in: Nat, out: M>\n        X :a -> X a: _\n",
         ],
     ]
     for (const [where, source] of refused) {
@@ -1783,7 +2001,7 @@ Deno.test("grammar: an identifier may still contain `_` after its first characte
 data M
     X a_b: Nat
     fold f <out: Nat>
-        X a_b -> a_b
+        X :a_b -> a_b
 `),
         [],
     )
@@ -1801,26 +2019,25 @@ Deno.test("elaborate: an arm's variant is looked up on the fold's carrier only",
 data B
     Push only: Any
     fold top <out: Any>
-        Push only -> only
+        Push :only -> only
 `)
     assertEquals(operations[0]?.definition, "\\e:B. fold [B] e { Push(only) -> only }")
 })
 
-Deno.test("resolve: a field-name mismatch names the position, field, and binding", () => {
-    // The message has to say which slot is wrong, or an author with a
-    // multi-field variant cannot find the transposition.
+Deno.test("resolve: an arm head's duplicate names a name and its site", () => {
+    // The message names the repeated binder and the variant, because a
+    // multi-field variant gives no clue which slot the author meant.
     const [error] = resolveProgram(
         new SurfaceParse().parseProgram(`data A
     X a: Any b: Any
     fold f <out: Any>
-        X b a -> a
+        X :b :b -> b
 `)!,
     ).errors
     assert(error !== undefined)
-    assertEquals(error.reason, "field-name-mismatch")
-    assert(error.message.includes("position 1"), error.message)
-    assert(error.message.includes("`b`"), error.message)
-    assert(error.message.includes("`a`"), error.message)
+    assertEquals(error.reason, "duplicate-binding")
+    assert(error.message.includes(`"b"`), error.message)
+    assert(error.message.includes(`"X"`), error.message)
 })
 
 Deno.test("resolve: a wildcard arm is reported until comb inheritance lands", () => {
@@ -1858,10 +2075,10 @@ const withBody = (body: string) =>
         P1 -> ${body}
     fold add <in: Any, out: Any>
         P1 -> in
-        P2 x y -> x
+        P2 :x :y -> x
     fold negate <out: Any>
         P1 -> P1
-        P2 x y -> x
+        P2 :x :y -> x
 `
 
 Deno.test("resolve: a bare construction naming no declared variant is rejected", () => {
@@ -1948,7 +2165,7 @@ data B
 data P
     P2 x: A y: B
     fold f <out: Any>
-        P2 x y -> (P2 y: B1 x: A1)
+        P2 :x :y -> (P2 y: B1 x: A1)
 `)
     assertEquals(
         operations[0]?.definition,
@@ -2019,7 +2236,7 @@ Deno.test("resolve: a `map` transform's body is walked", () => {
         reasonsOf(`data P
     P2 x: Any y: Any
     map m
-        x x -> Ghost
+        x :x -> Ghost
 `),
         ["unknown-constructor"],
     )
@@ -2092,7 +2309,7 @@ data B
 data Holder
     H
     fold pick <in: B, out: B>
-        H other -> other
+        H :other -> other
 `)
     assertEquals(result.ok, false)
     assertEquals(result.errors.map((e) => e.reason), ["not-well-formed"])
@@ -2110,7 +2327,7 @@ Deno.test("elaborate: a rejected operation never enters `Ω`", () => {
 data Holder
     H
     fold pick <in: B, out: B>
-        H other -> other
+        H :other -> other
 `)
     assertEquals(result.opRegistry.unique("pick"), undefined)
     assertEquals(result.operations.length, 0)
@@ -2160,7 +2377,7 @@ Deno.test("elaborate: an operation the core cannot install is `not-well-formed`"
     Cons value: Any rest: Family
     fold size <out: Any>
         Empty -> Empty
-        Cons v r -> (r size)
+        Cons :v :r -> (r size)
 `)
     assertEquals(result.errors.map((e) => e.reason), ["not-well-formed"])
     assertEquals(result.errors[0]?.operation, "size")
@@ -2183,7 +2400,7 @@ const CLAUSED_SIZE = `data Nat
         demands self -> Zero
 
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 `
 
 const UNCLAUSED_SIZE = `data Nat
@@ -2191,7 +2408,7 @@ const UNCLAUSED_SIZE = `data Nat
     Succ pred: Family
     fold size <out: Nat>
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 `
 
 Deno.test("elaborate: a contract clause is reported, not silently dropped", () => {
@@ -2244,13 +2461,13 @@ const CLAUSED_MAP = `data Bump
     map bump <out: Bump, in: Any>
         demands self in -> self
 
-        value v -> v
+        value :v -> v
 `
 
 const UNCLAUSED_MAP = `data Bump
     Bump value: Any
     map bump <out: Bump, in: Any>
-        value v -> v
+        value :v -> v
 `
 
 Deno.test("elaborate: a map's clause is reported, not silently dropped", () => {
@@ -2318,7 +2535,7 @@ data List
 
     fold size <out: Nat>
         Nil -> Zero
-        Cons head rest -> Succ pred: rest
+        Cons :head :rest -> Succ pred: rest
 `
 
 Deno.test("elaborate: a fold whose result is not its carrier installs", () => {
@@ -2375,13 +2592,13 @@ data List
 
     fold size <out: Nat>
         Nil -> Zero
-        Cons head rest -> Succ pred: rest
+        Cons :head :rest -> Succ pred: rest
 
 data Box
     B inner: List
 
     fold sizeOf <out: Nat>
-        B inner -> inner size
+        B :inner -> inner size
 `
 
 Deno.test("elaborate: a unary send applies the named operation to its receiver", () => {
@@ -2433,7 +2650,7 @@ const PRELUDE_ADD = `data Nat
 
     fold add <in: Self, out: Self>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 `
 
 Deno.test("elaborate: structural recursion installs without a self-call", () => {
@@ -2485,7 +2702,7 @@ const TWO_OWNERS = `data Nat
 
     fold size <out: Nat>
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 
 data Tree
     Leaf
@@ -2493,7 +2710,7 @@ data Tree
 
     fold size <out: Nat>
         Leaf -> Zero
-        Node left right -> Succ pred: left
+        Node :left :right -> Succ pred: left
 `
 
 Deno.test("identity: two types may each declare `size`, and both install", () => {
@@ -2541,11 +2758,11 @@ Deno.test("identity: a duplicate within one owner is rejected, naming the owner"
 
     fold size <out: Nat>
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 
     fold size <out: Nat>
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 `)
     assertEquals(ok, false)
     assert(
@@ -2577,7 +2794,7 @@ ${first === "A" ? a + b : b + a}
 data Box
     Box1 b: B
     fold mkA <out: A>
-        Box1 b -> A Wrap y: (Succ pred: Zero) x: Zero
+        Box1 :b -> A Wrap y: (Succ pred: Zero) x: Zero
 `
 }
 
@@ -2655,7 +2872,7 @@ const SWAPPED_PAIR = (first: "List" | "IntList") => {
     Pair a: Nat b: Nat
     fold mk <out: IntList>
         Nil -> Nil
-        Pair a b -> Pair a: a b: b
+        Pair :a :b -> Pair a: a b: b
 `
     return `data Nat
     Zero
@@ -2704,7 +2921,7 @@ const SHARED_WITH_FOLD_IN_PARENT = (first: "List" | "IntList") => {
     Pair a: Nat b: Nat
     fold mk <out: List>
         Nil -> Nil
-        Pair a b -> Pair a: a b: b
+        Pair :a :b -> Pair a: a b: b
 `
     const intList = `data IntList <: List
     Nil
@@ -2745,7 +2962,7 @@ Deno.test("elaborate: an omitted out: infers the same result in both declaration
     Cons head: Nat rest: Family
     fold pick
         Nil -> Nil
-        Cons head rest -> rest
+        Cons :head :rest -> rest
 `
         const intList = `data IntList <: List
     Nil
@@ -2818,7 +3035,7 @@ data B
 data Src
     Pair a: Nat b: Nat
     map mk <out: Dst>
-        a v -> Only
+        a :v -> Only
 
 data Dst
     Pair a: Nat b: Nat
@@ -2882,7 +3099,7 @@ data A
 data Box
     Box1 b: B
     fold pick <out: A>
-        Box1 b -> A Only
+        Box1 :b -> A Only
 `)
     assert(
         operations[0]?.definition.includes("#A Only()") === true,
@@ -2911,15 +3128,15 @@ const OPERATION_NAMES = `data Nat
 
     fold size <out: Nat>
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 
     fold f <out: Nat>
         Zero -> Zero
-        Succ pred -> pred
+        Succ :pred -> pred
 
     fold g <in: Nat, out: Nat>
         Zero -> in
-        Succ pred -> pred
+        Succ :pred -> pred
 `
 
 Deno.test("resolve: an operation reference names nothing and is reported", () => {
@@ -2943,8 +3160,8 @@ Deno.test("resolve: every operation position is checked", () => {
         assertEquals(
             reasonsOf(
                 OPERATION_NAMES.replace(
-                    "Zero -> Zero\n        Succ pred -> pred",
-                    `Zero -> ${body}\n        Succ pred -> pred`,
+                    "Zero -> Zero\n        Succ :pred -> pred",
+                    `Zero -> ${body}\n        Succ :pred -> pred`,
                 ),
             ),
             ["unknown-operation"],
@@ -2962,8 +3179,8 @@ Deno.test("resolve: a declared operation is reachable only through a receiver", 
         assertEquals(
             reasonsOf(
                 OPERATION_NAMES.replace(
-                    "Zero -> Zero\n        Succ pred -> pred",
-                    `Zero -> ${body}\n        Succ pred -> pred`,
+                    "Zero -> Zero\n        Succ :pred -> pred",
+                    `Zero -> ${body}\n        Succ :pred -> pred`,
                 ),
             ),
             [],
@@ -2973,8 +3190,8 @@ Deno.test("resolve: a declared operation is reachable only through a receiver", 
     assertEquals(
         reasonsOf(
             OPERATION_NAMES.replace(
-                "Zero -> Zero\n        Succ pred -> pred",
-                "Zero -> size\n        Succ pred -> pred",
+                "Zero -> Zero\n        Succ :pred -> pred",
+                "Zero -> size\n        Succ :pred -> pred",
             ),
         ),
         ["unknown-operation"],
@@ -2991,11 +3208,11 @@ Deno.test("resolve: an operation declared later in the program is in scope", () 
     Succ pred: Family
     fold f <out: Nat>
         Zero -> Zero helper
-        Succ pred -> Zero
+        Succ :pred -> Zero
 
     fold helper <out: Nat>
         Zero -> Zero
-        Succ pred -> Zero
+        Succ :pred -> Zero
 `),
         [],
     )
@@ -3006,8 +3223,8 @@ Deno.test("resolve: an arm's binding is in scope, and another arm's is not", () 
     // `Zero` arm names nothing, even though a sibling arm binds it.
     assertEquals(
         reasonsOf(OPERATION_NAMES.replace(
-            "Zero -> Zero\n        Succ pred -> pred",
-            "Zero -> pred\n        Succ pred -> pred",
+            "Zero -> Zero\n        Succ :pred -> pred",
+            "Zero -> pred\n        Succ :pred -> pred",
         )),
         ["unknown-operation"],
     )
@@ -3018,8 +3235,8 @@ Deno.test("resolve: `in` is an error only where the fold declares no `in:`", () 
     // `f` declares none, so its arms have no `in` to read. `g` declares one, so
     // the same spelling is a reference to it.
     const program = reasonsOf(OPERATION_NAMES.replace(
-        "Zero -> Zero\n        Succ pred -> pred",
-        "Zero -> in\n        Succ pred -> pred",
+        "Zero -> Zero\n        Succ :pred -> pred",
+        "Zero -> in\n        Succ :pred -> pred",
     ))
     assertEquals(program, ["unknown-operation"])
     assertEquals(reasonsOf(OPERATION_NAMES), [])
@@ -3030,7 +3247,7 @@ Deno.test("resolve: a `map` transform's parameter is in scope", () => {
         reasonsOf(`data P
     P2 x: Any y: Any
     map m
-        x x -> x
+        x :x -> x
 `),
         [],
     )
@@ -3041,7 +3258,7 @@ Deno.test("resolve: an undeclared operation in a `map` transform is reported", (
         reasonsOf(`data P
     P2 x: Any y: Any
     map m
-        x x -> bogus
+        x :x -> bogus
 `),
         ["unknown-operation"],
     )
@@ -3073,15 +3290,15 @@ const SELECTOR_POSITION = (body: string) =>
 
     fold size <out: Nat>
         Zero -> Zero
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 
     fold plus <in: Nat, out: Nat>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 
     fold f <out: Nat>
         Zero -> Zero
-        Succ pred -> ${body}
+        Succ :pred -> ${body}
 `
 
 Deno.test("resolve: a keyword part naming no operation is reported", () => {
@@ -3107,7 +3324,7 @@ Deno.test("resolve: a keyword part naming a field is reported", () => {
     Push value: Any rest: Family
     fold f <out: Any>
         Empty -> Empty
-        Push value rest -> value value: rest
+        Push :value :rest -> value value: rest
 `)!
     const errors = resolveProgram(program).errors
     assertEquals(errors.map((e) => e.reason), ["unknown-operation"])
@@ -3124,7 +3341,7 @@ Deno.test("resolve: a field remedy matches the send form it is offered for", () 
     Push value: Any rest: Family
     fold f <out: Any>
         Empty -> Empty
-        Push value rest -> value value: rest
+        Push :value :rest -> value value: rest
 `)!
     const message = resolveProgram(program).errors[0]!.message
     assert(message.includes("<in:"), message)
@@ -3142,10 +3359,10 @@ Deno.test("resolve: the field remedy's fold satisfies the send it was offered fo
     Succ size: Family
     fold size <in: Nat, out: Nat>
         Zero -> in
-        Succ size -> size
+        Succ :size -> size
     fold f <in: Nat, out: Nat>
         Zero -> in
-        Succ size -> size size: in
+        Succ :size -> size size: in
 `)
     const f = operations.find((o) => o.name === "f")
     assert(f !== undefined)
@@ -3167,10 +3384,10 @@ Deno.test("elaborate: a keyword send to a binding applies the named operation", 
     Succ pred: Family
     fold plus <in: Nat, out: Nat>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
     fold f <in: Nat, out: Nat>
         Zero -> in
-        Succ pred -> pred plus: in
+        Succ :pred -> pred plus: in
 `)
     const f = operations.find((o) => o.name === "f")
     assertEquals(
@@ -3246,7 +3463,7 @@ Deno.test("elaborate: `b not` sends the declared fold and computes", () => {
 data Q
     Q b: Bool
     fold run <out: Bool>
-        Q b -> b not
+        Q :b -> b not
 `)
     const value = (term: string) => {
         const forest = [
@@ -3283,7 +3500,7 @@ Deno.test("resolve: `self` in a contract clause is the declaration's receiver", 
     fold f <out: Any>
         demands self -> self
 
-        P1 x -> x
+        P1 :x -> x
 `),
         [],
     )
@@ -3298,7 +3515,7 @@ Deno.test("resolve: `self` denotes nothing in a map transform", () => {
         reasonsOf(`data P
     P1 x: Any
     map m <out: P>
-        x v -> self
+        x :v -> self
 `),
         ["unknown-operation"],
     )
@@ -3314,7 +3531,7 @@ Deno.test("resolve: `self` in a map's clause is the declaration's receiver", () 
     map m <out: P>
         demands self -> self
 
-        x v -> v
+        x :v -> v
 `),
         [],
     )
@@ -3380,7 +3597,7 @@ Deno.test("resolve: a map's `rescue` is one handler too", () => {
         rescue self err retry -> retry
         rescue self err retry -> retry
 
-        x v -> v
+        x :v -> v
 `),
         ["duplicate-rescue"],
     )
@@ -3394,7 +3611,7 @@ Deno.test("resolve: a map may also stack a clause kind", () => {
         demands self -> self
         demands self -> self
 
-        x v -> v
+        x :v -> v
 `),
         [],
     )
@@ -3505,7 +3722,7 @@ Deno.test("resolve: a map's clauses follow the same order", () => {
         ensures self old result -> result
         demands self -> self
 
-        x v -> v
+        x :v -> v
 `),
         ["out-of-order-clause"],
     )
@@ -3526,14 +3743,14 @@ const FIELD_PROJECTION = `data Nat
 data Point
     Point2D x: Nat y: Nat
     fold x <out: Nat>
-        Point2D x y -> x
+        Point2D :x :y -> x
     fold y <out: Nat>
-        Point2D x y -> y
+        Point2D :x :y -> y
 
 data Holder
     H p: Point
     fold getX <out: Nat>
-        H p -> p x
+        H :p -> p x
 `
 
 Deno.test("elaborate: a field is read through its declared projection fold", () => {
@@ -3572,7 +3789,7 @@ data Point
 data Holder
     H p: Point
     fold getX <out: Nat>
-        H p -> p x
+        H :p -> p x
 `)!
     const errors = resolveProgram(program).errors
     const error = errors.find((e) => e.reason === "unknown-operation")
@@ -3595,7 +3812,7 @@ data Point
 data Holder
     H p: Point
     fold getX <out: Nat>
-        H p -> p nonexistent
+        H :p -> p nonexistent
 `)!
     const error = resolveProgram(program).errors
         .find((e) => e.reason === "unknown-operation")
@@ -3616,12 +3833,12 @@ Deno.test("resolve: a name that is both a field and an operation denotes the ope
 data Box
     B size: Nat other: Nat
     fold size <out: Nat>
-        B size other -> other
+        B :size :other -> other
 
 data Q
     Q b: Box
     fold probe <out: Nat>
-        Q b -> b size
+        Q :b -> b size
 `)
     const forest = [
         ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)

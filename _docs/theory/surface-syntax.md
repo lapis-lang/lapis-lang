@@ -34,8 +34,8 @@ not begin with one. A lone `_` is its own token — the discard — described in
 Keywords are reserved and cannot be used as identifiers. The grammar checks word boundaries (next
 char after keyword must not be `alnum` or `_`) to prevent `dataFoo` from matching `data`.
 
-`_` is a token, not a name. It has three positions and one meaning in each: as a binding in an arm
-head it **discards** the field at that slot (`Cons _ rest -> rest`); as an arm head by itself
+`_` is a token, not a name. It has three positions and one meaning in each: as a binding in a head
+it **discards** the slot at that position (`Cons _ :rest -> rest`); as an arm head by itself
 (`_ -> …`) it is the **wildcard arm** over an open variant set, which parses and is reported pending
 comb inheritance; and in **term position** it is reserved and unspellable, so `x + _` and
 `Point x: 3 y: _` fail to parse. The form it is held for there is partial application via sections
@@ -342,7 +342,7 @@ flowchart TD
     primary --> prim_ref["self / Family / Self / old f / prev f / aux f"]
     primary --> prim_paren["( expr )"]
     primary --> prim_pascal["PascalIdent (VariantRef)"]
-    primary --> prim_ident["camelCase ident  (arm binding, else operation reference)"]
+    primary --> prim_ident["camelCase ident  (a binder, else an operation reference)"]
 ```
 
 **Note:** The `binaryExpr` production is a single level — all binary operators parse at the same
@@ -529,13 +529,13 @@ data TypeName [<: Parent]
     Variant2
     ...
     fold opName <spec>
-        Pattern bindings -> body
+        Pattern :bindings -> body
         ...
     unfold ConstructorName <spec>
-        Pattern bindings -> body
+        Pattern :bindings -> body
         ...
     map opName <spec>
-        Pattern bindings -> body
+        Pattern :bindings -> body
         ...
     merge opName <#op1, #op2>
     satisfies: ProtocolName
@@ -712,7 +712,7 @@ io MachineName
     stateField1: Type
     stateField2: Type
     ...
-    StepName binding -> (state: newState, output: value)
+    StepName :binding -> (state: newState, output: value)
     ...
 ```
 
@@ -729,8 +729,8 @@ current state and returns a record with the next state and output.
 fold opName <spec>
     [contractClause]
     [contractClause]
-    Pattern bindings -> body
-    Pattern bindings -> body
+    Pattern :bindings -> body
+    Pattern :bindings -> body
     ...
 ```
 
@@ -745,7 +745,7 @@ fold pop <out: List>
     ensures self old result -> result size = old size - 1
 
     Empty -> Error signal: "Cannot pop empty stack"
-    Push value rest -> value , old rest
+    Push :value :rest -> value , old rest
 ```
 
 **`invariant` is deliberately not among them.** An invariant describes the _instance_ — "a `Stack`
@@ -774,9 +774,11 @@ requirement rather than competing with it. Splitting a group — `demands`, `ens
 precedes. `rescue` cannot repeat (`duplicate-rescue`): it is a handler, so alternatives belong
 inside one handler, where `retry` lives.
 
-Each case arm is `VariantName binding1 binding2 -> body` where bindings are field names (camelCase)
-or `_` (the discard, §1.2). The body is either inline (same line after `->`) or indented on the next
-line.
+Each case arm is `VariantName :binder1 :binder2 -> body`, where each binder is a name the author
+chose (camelCase, or a keyword where a name position admits one) marked with `:`, or `_` (the
+discard, §1.2). Position ties binder _i_ to field _i_, so the names need not match the declaration's
+— see `surface-grammar.md` §2.2.1 and §4.1. The body is either inline (same line after `->`) or
+indented on the next line.
 
 ```mermaid
 flowchart TD
@@ -918,7 +920,7 @@ Red -> "#FF0000"
 **Indented** (expression on next line, deeper indent):
 
 ```lapis
-Point2D x y ->
+Point2D :x :y ->
     (x squared + y squared) sqrt
 ```
 
@@ -948,19 +950,19 @@ data Stack
 
     fold size <out: Int>
         Empty -> 0
-        Push _ rest -> 1 + rest
+        Push _ :rest -> 1 + rest
 
     fold peek
         Empty -> Empty
-        Push value -> value
+        Push :value -> value
 
     fold pop <para>
         Empty -> Empty
-        Push value rest -> value , old rest
+        Push :value :rest -> value , old rest
 
     unfold FromArray <in: List>
-        Empty arr -> arr isEmpty
-        Push arr -> arr notEmpty | value: arr first rest: arr tail
+        Empty :arr -> arr isEmpty
+        Push :arr -> arr notEmpty | value: arr first rest: arr tail
 ```
 
 The three trailing annotations below are §1.4's grade rule in action — each records its expression's

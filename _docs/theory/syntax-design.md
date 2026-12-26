@@ -16,22 +16,22 @@ primary declaration forms.
 
 ## Core Syntax Conventions
 
-| Convention               | Description                                                                                                                                                                                                                               |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Indentation              | Defines block extent; replaces `[...]` for multi-line declaration bodies and case tables                                                                                                                                                  |
-| Newline                  | Statement separator                                                                                                                                                                                                                       |
-| `double` / `Int double`  | Function value — an operation reference, optionally type-qualified; there is no block literal                                                                                                                                             |
-| `Variant fields -> body` | Pattern case in fold/unfold: `->` separates the pattern from the body; single-expression bodies inline, multi-line bodies indent below                                                                                                    |
-| `(key: val, ...)`        | Inline spec / named-argument record                                                                                                                                                                                                       |
-| Keyword message          | Multi-argument send: `size: 3` or `contains: 2`                                                                                                                                                                                           |
-| Unary message            | Zero or single argument: `instance size`, `Color Red toHex`                                                                                                                                                                               |
-| Uniform access           | No call/getter distinction — `size` and `toHex` are unary messages (declared folds), and `head` is one when it names a codata observation; a _field_ is read by a declared projection fold, never by its own name (`elaboration.md` §2.5) |
-| `self`                   | Always in scope; the current object instance                                                                                                                                                                                              |
-| `Family`                 | Self-referential type placeholder in `data` blocks                                                                                                                                                                                        |
-| `Self`                   | Coalgebraic self-reference in `behavior` blocks                                                                                                                                                                                           |
-| Last expression          | Implicit result — no explicit `return` keyword                                                                                                                                                                                            |
-| PascalCase               | Variant names (used as case keys in fold/unfold tables)                                                                                                                                                                                   |
-| camelCase                | Operations, spec clauses, and field names                                                                                                                                                                                                 |
+| Convention                | Description                                                                                                                                                                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Indentation               | Defines block extent; replaces `[...]` for multi-line declaration bodies and case tables                                                                                                                                                  |
+| Newline                   | Statement separator                                                                                                                                                                                                                       |
+| `double` / `Int double`   | Function value — an operation reference, optionally type-qualified; there is no block literal                                                                                                                                             |
+| `Variant :fields -> body` | Pattern case in fold/unfold: `->` separates the pattern from the body; single-expression bodies inline, multi-line bodies indent below                                                                                                    |
+| `(key: val, ...)`         | Inline spec / named-argument record                                                                                                                                                                                                       |
+| Keyword message           | Multi-argument send: `size: 3` or `contains: 2`                                                                                                                                                                                           |
+| Unary message             | Zero or single argument: `instance size`, `Color Red toHex`                                                                                                                                                                               |
+| Uniform access            | No call/getter distinction — `size` and `toHex` are unary messages (declared folds), and `head` is one when it names a codata observation; a _field_ is read by a declared projection fold, never by its own name (`elaboration.md` §2.5) |
+| `self`                    | Always in scope; the current object instance                                                                                                                                                                                              |
+| `Family`                  | Self-referential type placeholder in `data` blocks                                                                                                                                                                                        |
+| `Self`                    | Coalgebraic self-reference in `behavior` blocks                                                                                                                                                                                           |
+| Last expression           | Implicit result — no explicit `return` keyword                                                                                                                                                                                            |
+| PascalCase                | Variant names (used as case keys in fold/unfold tables)                                                                                                                                                                                   |
+| camelCase                 | Operations, spec clauses, and field names                                                                                                                                                                                                 |
 
 ---
 
@@ -70,12 +70,12 @@ data Point
     Point3D x: Int y: Int z: Int
 
     fold distanceFromOrigin <out: Float>
-        Point2D x y -> (x squared + y squared) sqrt
-        Point3D x y z -> (x squared + y squared + z squared) sqrt
+        Point2D :x :y -> (x squared + y squared) sqrt
+        Point3D :x :y :z -> (x squared + y squared + z squared) sqrt
 
     fold asString <out: String>
-        Point2D x y -> "(" , x printString , ", " , y printString , ")"
-        Point3D x y z -> "(" , x printString , ", " , y printString , ", " , z printString , ")"
+        Point2D :x :y -> "(" , x printString , ", " , y printString , ")"
+        Point3D :x :y :z -> "(" , x printString , ", " , y printString , ", " , z printString , ")"
 
 Point Point2D x: 3 y: 4
     distanceFromOrigin      /* 5.0 */
@@ -83,12 +83,11 @@ Point Point2D x: 3 y: 4
 ```
 
 Each handler case binds the variant's fields on the left-hand side of `->`, in declaration order,
-and **each binding is written with its field's declared name**: `Point3D x y z` is the only spelling
-for a `Point3D x: Int y: Int z: Int`, and `Point3D p q r` is rejected. A case arm is a
-pattern-matching form, so it reads as a destructuring of the declared variant rather than as a fresh
-set of bindings that happens to have the right arity; `_` — a token, not a name — discards a field
-without naming it. For non-recursive fields the binding is the raw stored value. See
-`surface-grammar.md` §4.1.
+and **each binder is a name the author chose, written with the `:` marker**: `Point3D :x :y :z`
+binds the three fields to those names. Position alone ties a binder to its field, so
+`Point3D :p :q :r` is equally legal — the head makes no claim about the declaration's spelling. `_`
+— a token, not a name — discards a field without binding it. For non-recursive fields the binder is
+the raw stored value. See `surface-grammar.md` §4.1 and §2.2.1.
 
 ---
 
@@ -104,23 +103,23 @@ data Stack
 
     fold size <out: Int>
         Empty -> 0
-        Push _ rest -> 1 + rest
+        Push _ :rest -> 1 + rest
 
     fold peek
         Empty -> Empty
-        Push value -> value
+        Push :value -> value
 
     fold toArray <out: List>
         Empty -> Nil
-        Push value rest -> {value} , rest
+        Push :value :rest -> {value} , rest
 
     fold contains <in: Any, out: Bool>
-        Empty in -> False
-        Push value rest in -> value = in | (rest contains: in)
+        Empty :in -> False
+        Push :value :rest :in -> value = in | (rest contains: in)
 
     unfold FromArray <in: List>
-        Empty arr -> arr isEmpty | Nil
-        Push arr -> arr notEmpty | value: arr first rest: arr tail
+        Empty :arr -> arr isEmpty | Nil
+        Push :arr -> arr notEmpty | value: arr first rest: arr tail
 
 Stack Push value: 3 rest: (Stack Push value: 2 rest: Stack Empty)
     /* then: size 2, peek 3, toArray [3, 2], contains: 2 */
@@ -140,7 +139,7 @@ data Stack
 
     fold pop <para>
         Empty -> Empty
-        Push value rest -> value , old rest
+        Push :value :rest -> value , old rest
 
 /* value    — the fold result for the "value" field (raw Any) */
 /* rest     — the fold result for "rest" (already folded) */
@@ -160,7 +159,7 @@ data Fib
     fold fib <histo, out: Int>
         Zero -> 0
         One -> 1
-        Succ pred -> pred + prev pred
+        Succ :pred -> pred + prev pred
 ```
 
 In `<histo>` folds, fields bind the current fold result; `prev fieldName` steps back one level in
@@ -176,11 +175,11 @@ data List
 
     fold length <out: Int>
         Nil -> 0
-        Cons _ tail -> 1 + tail
+        Cons _ :tail -> 1 + tail
 
     fold average <aux: #length, out: Int>
         Nil -> 0
-        Cons head tail -> head + tail / aux length
+        Cons :head :tail -> head + tail / aux length
 ```
 
 ---
@@ -235,11 +234,11 @@ data List
 
     fold sum <out: Int>
         Nil -> 0
-        Cons head tail -> head + tail
+        Cons :head :tail -> head + tail
 
     fold double <out: Family, properties: (distributive: #sum)>
         Nil -> Family Nil
-        Cons head tail -> Family Cons head: head * 2 tail: tail
+        Cons :head :tail -> Family Cons head: head * 2 tail: tail
 
     /* Horner pair — pairing only; single traversal is intended, not implemented
        (overview §12.42, #128) */
@@ -294,7 +293,7 @@ data Slice
 data List
     Nil
     Cons head: Any rest: Family
-        Cons slice ->
+        Cons :slice ->
             slice remaining > 0
                 | head: slice source head
                   rest: Slice remaining: slice remaining - 1 source: slice source tail
@@ -335,9 +334,9 @@ data Num
 
     satisfies: Ordered
     fold equals <in: Self, out: Bool>
-        N value -> value = in value
+        N :value -> value = in value
     fold compare <in: Self, out: Int>
-        N value -> value - in value
+        N :value -> value - in value
 
 (Num N: 3) lessThan: (Num N: 5)    /* true */
 ```
@@ -382,7 +381,7 @@ data Nat
         Zero -> True
     fold combine <in: Self, out: Self>
         Zero -> in
-        Succ pred -> Succ pred: pred
+        Succ :pred -> Succ pred: pred
 ```
 
 Two things are load-bearing here.
@@ -410,10 +409,10 @@ data Num
     N value: Int
 
     fold add <in: Self, out: Self, properties: (commutative, associative, identity: (Num N: 0))>
-        N value -> Num N: value + in value
+        N :value -> Num N: value + in value
 
     fold multiply <in: Self, out: Self, properties: (commutative, associative, identity: (Num N: 1), distributive: #add)>
-        N value -> Num N: value * in value
+        N :value -> Num N: value * in value
 ```
 
 Declared properties trigger `LawError` at runtime when violated on random samples, and enable the
@@ -446,14 +445,14 @@ data Stack
         rescue self err retry -> err
 
         Empty -> (Error signal: "Cannot pop empty stack")
-        Push value rest -> value , old rest
+        Push :value :rest -> value , old rest
 
     fold append <in: Any, out: Family>
         demands self in -> in notNil
         ensures self old result in -> result size = old size + 1
 
-        Empty in -> Family Push value: in rest: Family Empty
-        Push value rest in -> Family Push value: value rest: (rest append: in)
+        Empty :in -> Family Push value: in rest: Family Empty
+        Push :value :rest :in -> Family Push value: value rest: (rest append: in)
 ```
 
 | Clause       | Meaning                                            |
@@ -473,16 +472,16 @@ relation Ancestor
     Transitive hop: Family rest: Family
 
     fold origin <out: String>
-        Direct from _ -> from
-        Transitive hop _ -> hop
+        Direct :from _ -> from
+        Transitive :hop _ -> hop
 
     fold destination <out: String>
-        Direct _ to -> to
-        Transitive _ rest -> rest
+        Direct _ :to -> to
+        Transitive _ :rest -> rest
 
     fold depth <out: Int>
         Direct -> 1
-        Transitive hop rest -> hop + rest
+        Transitive :hop :rest -> hop + rest
 
 base = {
     Ancestor Direct from: "alice" to: "bob"
@@ -542,9 +541,9 @@ coinductive loop.
 io Counter
     state: Int
 
-    Increment state -> (state: state + 1, output: state + 1)
+    Increment :state -> (state: state + 1, output: state + 1)
     Reset _ -> (state: 0, output: 0)
-    Read state -> (state: state, output: state)
+    Read :state -> (state: state, output: state)
 
 Counter run: (Increment, Increment, Increment, Read) from: (state: 0)
 /* [1, 2, 3, 3] */
@@ -570,7 +569,7 @@ asynchronously.
 | `io` + indented body                       | Mealy machine: state fields + PascalCase step handlers                                                                                                                                                      |
 | `double` / `Int double`                    | Function value — an operation reference, optionally type-qualified; no block literal                                                                                                                        |
 | `(key: val, ...)`                          | Inline spec or named-argument record                                                                                                                                                                        |
-| `Variant fields -> body`                   | Pattern case: `->` separates pattern from body; single-expression bodies inline, multi-line bodies indent below                                                                                             |
+| `Variant :fields -> body`                  | Pattern case: `->` separates pattern from body; single-expression bodies inline, multi-line bodies indent below                                                                                             |
 | `in: Type`                                 | Declares the fold's one extra argument (the carrier is always the first). The body reads it as the keyword `in`; no arm head names it, and the emitted parameter is a curried lambda, not a handler binding |
 | `old fieldName`                            | Raw pre-fold sub-node (paramorphism)                                                                                                                                                                        |
 | `prev fieldName`                           | Previous fold result, one step back (histomorphism)                                                                                                                                                         |
