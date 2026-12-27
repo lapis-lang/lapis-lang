@@ -116,7 +116,7 @@ function documents(): { path: string; text: string }[] {
  * single guard; the tests below add only what it cannot express (which paths were
  * reached), so no second copy can drift from this one.
  */
-function lapisRegions(): { path: string; text: string }[] {
+function lapisRegions(): { path: string; line: number; text: string }[] {
     const corpus = documents()
     // Comfortably under the 23 documents the corpus holds, and far over the zero
     // a broken read returns.
@@ -127,14 +127,19 @@ function lapisRegions(): { path: string; text: string }[] {
             "checked almost nothing",
     )
 
-    const regions: { path: string; text: string }[] = []
+    const regions: { path: string; line: number; text: string }[] = []
     for (const document of corpus) {
         if (document.path.endsWith(".lapis")) {
-            regions.push(document)
+            // A whole file is one region, and it takes the same key shape as a
+            // fence so a rule never has to know which kind it is looking at.
+            regions.push({ path: `${document.path}#0`, line: 1, text: document.text })
             continue
         }
         const lines = document.text.split("\n")
         let open: { line: number; body: string[] } | undefined
+        // Per document, so the key names a fence within its own file rather than a
+        // position in a global walk that an added document would shift.
+        let ordinal = 0
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i]!
             if (open === undefined) {
@@ -143,7 +148,15 @@ function lapisRegions(): { path: string; text: string }[] {
             }
             if (/^\s*```\s*$/.test(line)) {
                 regions.push({
-                    path: `${document.path}:${open.line}`,
+                    // The OPENING FENCE LINE is the location a reader needs, but a
+                    // region's key must not move when prose above it is edited: a
+                    // line-keyed table would rewrite every entry below an inserted
+                    // paragraph and teach a maintainer to regenerate rather than
+                    // read the diff. The ordinal within the document is stable
+                    // under edits elsewhere, so the key is the ordinal and the line
+                    // is carried alongside for the failure message.
+                    path: `${document.path}#${ordinal++}`,
+                    line: open.line,
                     text: open.body.join("\n"),
                 })
                 open = undefined
@@ -189,21 +202,23 @@ function offending(
  * starts failing for a new reason is an unrecorded doc change.
  */
 function resolutionFailures(): {
-    counts: Map<string, number>
+    sites: string[]
+    lines: Map<string, number>
     schemeReads: string[]
 } {
-    const counts = new Map<string, number>()
+    const sites = new Set<string>()
+    const lines = new Map<string, number>()
     const schemeReads: string[] = []
     for (const region of lapisRegions()) {
+        lines.set(region.path, region.line)
         const program = new SurfaceParse().parseProgram(`${region.text}\n`)
         if (program === undefined) continue
         for (const error of resolveProgram(program).errors) {
-            const key = `${region.path}\u0000${error.reason}`
-            counts.set(key, (counts.get(key) ?? 0) + 1)
+            sites.add(`${region.path}|${error.reason}`)
             if (SCHEME_READ.test(error.message)) schemeReads.push(region.path)
         }
     }
-    return { counts, schemeReads }
+    return { sites: [...sites].sort(), lines, schemeReads }
 }
 
 /**
@@ -1286,12 +1301,19 @@ Deno.test("corpus: the walk reads the documents the rules are checked against", 
     // `lapisRegions` asserts the volume.
     const regions = lapisRegions()
     assertEquals(
-        regions.some((r) => r.path.startsWith("_docs/") && r.path.includes(":")),
+        regions.some((r) => r.path.startsWith("_docs/") && r.path.includes("#")),
         true,
         "no markdown fence was extracted",
     )
+    // The location a failure reports is the opening fence's line, and it must be a
+    // real line in the region's document.
     assertEquals(
-        regions.some((r) => r.path.endsWith(".lapis")),
+        regions.every((r) => r.line > 0),
+        true,
+        "a region carries no fence line",
+    )
+    assertEquals(
+        regions.some((r) => r.path.startsWith("examples/") && r.path.includes(".lapis#")),
         true,
         "no .lapis file was read as a region",
     )
@@ -1349,45 +1371,75 @@ Deno.test("corpus: no fence reads a machinery name its arm head does not declare
 Deno.test("corpus: resolution produces a stable set of failures", () => {
     // The companion to the rule above, and the reason it can be trusted: a fence
     // that stops resolving, or starts failing a new way, is a doc change nobody
-    // recorded. Pinning the counts rather than the `ok` verdict is deliberate —
-    // the corpus is mostly fragments, so `ok` is false almost everywhere and
-    // says nothing.
-    const { counts } = resolutionFailures()
-    const total = [...counts.values()].reduce((a, b) => a + b, 0)
+    // recorded. Pinning the `ok` verdict would say nothing — the corpus is mostly
+    // fragments, so it is false almost everywhere.
+    //
+    // The table is keyed by SITE, not by reason count. A count answers "how many"
+    // and leaves the maintainer to find which fence moved; a site is the thing
+    // they have to edit. One fence per entry also means two fences cannot swap a
+    // failure and cancel out.
+    const { sites, lines } = resolutionFailures()
     // A floor, so a walk that resolved nothing cannot pass as a clean corpus.
-    assertGreater(total, 100, `only ${total} resolution failures were collected`)
-    // Aggregate by reason: the *site* is what moves when a fence is edited, but a
-    // reason appearing or disappearing is a language change.
-    const byReason = new Map<string, number>()
-    for (const [key, n] of counts) {
-        const reason = key.split("\u0000")[1]!
-        byReason.set(reason, (byReason.get(reason) ?? 0) + n)
+    assertGreater(sites.length, 20, `only ${sites.length} failing sites were collected`)
+    // Report the site AND the line it currently sits on. The key is stable under
+    // a prose edit, so it cannot say where to look; the line is what a maintainer
+    // opens, and it costs nothing to carry alongside.
+    const where = (site: string): string => {
+        const [region, reason] = site.split("|")
+        return `${region} (${reason}) at line ${lines.get(region!) ?? "?"}`
     }
     assertEquals(
-        [...byReason.entries()].map(([reason, n]) => `${reason}=${n}`).sort(),
-        EXPECTED_RESOLUTION_FAILURES,
+        sites.map(where),
+        EXPECTED_RESOLUTION_FAILURES.map((site) => {
+            const [region, reason] = site.split("|")
+            // The expectation names only the key; the failure names both sides.
+            return `${region} (${reason}) at line ${lines.get(region!) ?? "?"}`
+        }),
     )
 })
 
 /**
- * The reasons the corpus resolves with, and how many times each occurs.
+ * Every `path|reason` site the corpus resolves with, sorted.
  *
- * Keyed by reason alone because the *site* is what moves: a fence edited on one
- * line renumbers nothing, but a reason appearing or disappearing is a language
- * change. `unknown-type` dominates because the prelude's `Int`, `String`, `Char`
- * and `Float` are taught and undeclared (`overview.md` §12.18).
+ * Keyed by site rather than by reason so a failure names the fence to edit, and so
+ * two fences cannot swap a failure and leave the total unchanged. `unknown-type`
+ * dominates because the prelude's `Int`, `String`, `Char` and `Float` are taught
+ * and undeclared (`overview.md` §12.18).
  *
- * `unknown-operation` is the count that moved when the two fences that declared a
- * companion in their spec record but read it without declaring it in the arm head
- * were corrected — that rejection is an `unknown-operation`, so the three entries
- * it produced left this table with the fix.
- *
- * When this table changes, say in the commit which document changed and why.
+ * When an entry changes, say in the commit which document changed and why.
  */
 const EXPECTED_RESOLUTION_FAILURES = [
-    "arity-mismatch=1",
-    "invalid-field-type=1",
-    "unknown-constructor=1",
-    "unknown-operation=45",
-    "unknown-type=66",
+    "_docs/overview.md#11|unknown-type",
+    "_docs/overview.md#13|unknown-type",
+    "_docs/overview.md#14|invalid-field-type",
+    "_docs/overview.md#14|unknown-type",
+    "_docs/overview.md#15|unknown-type",
+    "_docs/overview.md#19|unknown-type",
+    "_docs/overview.md#21|unknown-operation",
+    "_docs/overview.md#21|unknown-type",
+    "_docs/overview.md#4|unknown-type",
+    "_docs/overview.md#6|unknown-type",
+    "_docs/overview.md#7|unknown-operation",
+    "_docs/overview.md#7|unknown-type",
+    "_docs/theory/elaboration.md#0|unknown-operation",
+    "_docs/theory/elaboration.md#0|unknown-type",
+    "_docs/theory/elaboration.md#1|unknown-operation",
+    "_docs/theory/elaboration.md#1|unknown-type",
+    "_docs/theory/elaboration.md#25|unknown-type",
+    "_docs/theory/elaboration.md#7|unknown-type",
+    "_docs/theory/prelude.md#5|unknown-type",
+    "_docs/theory/surface-grammar.md#6|unknown-constructor",
+    "_docs/theory/surface-grammar.md#6|unknown-operation",
+    "_docs/theory/surface-grammar.md#6|unknown-type",
+    "_docs/theory/syntax-design.md#17|unknown-type",
+    "_docs/theory/syntax-design.md#4|unknown-operation",
+    "_docs/theory/syntax-design.md#4|unknown-type",
+    "_docs/theory/syntax-design.md#5|unknown-operation",
+    "_docs/theory/syntax-design.md#5|unknown-type",
+    "_docs/users/rationale.md#2|arity-mismatch",
+    "_docs/users/rationale.md#2|unknown-operation",
+    "_docs/users/rationale.md#2|unknown-type",
+    "_docs/users/rationale.md#9|unknown-type",
+    "examples/quadratic.lapis#0|unknown-operation",
+    "examples/quadratic.lapis#0|unknown-type",
 ]

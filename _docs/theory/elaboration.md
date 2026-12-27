@@ -8,18 +8,24 @@
 >
 > **Implementation status.** What runs is `data`, a fold declared in its body, construction, and the
 > reference/application/message-chain forms — §3.1 and §2.1–§2.5's literal, reference,
-> function-value and selector rules — together with a `<para>` fold that reads `@old`, whose reads
-> encode to terms the core accepts (§4.1). Everything else here (the other five declaration forms,
-> `map`/`merge`/`scan`, contracts, properties, `<histo>`/`<aux>`, `<:>`) is the intended translation
-> and has no surface production yet. `surface-grammar.md` §5 is the authoritative implementation
-> table; where a section here says more than that table, this document is stating the target. A
-> section whose target is unreachable is marked where the gap is a surprise.
+> function-value and selector rules — together with a `<para>` fold that declares `@old` and reads
+> it: its reads encode to terms the core accepts, and such a fold installs, type-checks and computes
+> (§4.1). `<histo>` and `<aux: …>` are **partially** there: their keys parse, resolve, and are inert
+> until their read is written, but §4.2 and §4.3 have no encoding, so a fold that reads `@prev` or
+> `@aux` is reported `not-well-formed` with a message naming the missing encoding rather than
+> failing as one whole-definition error. Everything else here (the other five declaration forms,
+> `map`/`merge`/`scan`, contracts, properties, `<:>`) is the intended translation and has no surface
+> production yet. `surface-grammar.md` §5 is the authoritative implementation table; where a section
+> here says more than that table, this document is stating the target. A section whose target is
+> unreachable is marked where the gap is a surprise.
 >
 > **A rule change owns a corpus re-check.** The examples in this document are part of the corpus
 > `test/surface_grammar.test.ts` checks, and that check is what catches a section whose prose moved
 > ahead of its examples — the defect this document's own `<para>` guidance illustrated
 > (`overview.md` §12.118). Stating a rule here means updating the examples that show it, and the
-> corpus resolution verdict is the evidence that the two agree.
+> corpus resolution verdict is the evidence that the two agree. That verdict covers resolution only:
+> a claim about what _elaborates_ is not checked by it, so it must be verified against the code
+> before it is written here.
 
 ## 1. Elaboration Principles
 
@@ -754,6 +760,13 @@ where:
   pair, not an operation — the pair is an encoding, so it must not add entries to `Ω`.
 - **The final result is `res(...)`.** The declared `out:` names the pair's first component, so the
   operation's signature and its definition agree.
+
+**The worked `tail` above is runnable; the corpus's `roots` is not, and the difference is the
+annotations rather than the scheme.** `surface-grammar.md`'s quadratic example carries the same
+`<aux: …>` shape but annotates `Float` and calls `negate`, `sqrt` and the arithmetic operators, none
+of which is declared or declarable (`overview.md` §12.18), so it is marked illustrative there. A
+reader comparing the two should read the marker as "this example's names, not its rule", which is
+why the note beside it lists every failure rather than saying only that it does not resolve.
 
 **A `<para>` fold must declare `out:`.** The `res` slot is typed at the fold's result, and an
 omitted `out:` is inferred from the emitted term — so the pair would have to exist before the
