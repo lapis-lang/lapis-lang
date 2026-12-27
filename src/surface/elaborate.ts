@@ -301,6 +301,15 @@ export interface ElaborationError {
      * two above, the operation still installs — a rejected *claim* says nothing
      * about the definition, and withholding the operation would make every later
      * body calling it fail as undeclared.
+     *
+     * A construction the emitter could not name a carrier for is `not-well-formed`
+     * in a fold or map body and in a law's term argument alike. The reason is one
+     * because the defect is one — the emitted text names no carrier, so a term
+     * that means it does not type — and the message names the declarers and the
+     * qualifier that settles it (`surface-grammar.md` §2.8). A law's term argument
+     * is the one such case where the operation still installs: the ambiguity is in
+     * the claim, not in the definition, so the operation keeps its own verdict and
+     * no claim enters `E`.
      */
     readonly reason: "not-well-formed" | "unevaluated-contract" | "invalid-law"
     /** The operation whose elaboration failed. */
@@ -424,8 +433,22 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
             // signature it just registered. A rejected claim is reported per
             // operation and leaves the operation itself alone — the definition
             // and the claim are independent judgements.
-            for (const claim of lawClaimsOf(operation.source, carrierOf(operation), published)) {
-                const reason = installLaw(claim, opRegistry, laws, registry)
+            for (const outcome of lawClaimsOf(operation.source, carrierOf(operation), published)) {
+                // A term the emitter could not name a carrier for is a claim
+                // stated about a value whose identity is undeclared — reported,
+                // not installed, and with the operation's own verdict unchanged.
+                // The reason is the one the fold and map paths use for the same
+                // defect: the emitted text names no carrier, so a term that means
+                // it does not type.
+                if ("failure" in outcome) {
+                    errors.push({
+                        reason: "not-well-formed",
+                        operation: operation.name,
+                        message: outcome.failure,
+                    })
+                    continue
+                }
+                const reason = installLaw(outcome.claim, opRegistry, laws, registry)
                 if (reason !== undefined) {
                     errors.push({
                         reason: "invalid-law",
@@ -536,8 +559,8 @@ function lawClaimsOf(
     source: FoldDecl | MapDecl,
     carrier: DataType,
     published: ReadonlyMap<string, Type>,
-): readonly LawClaim[] {
-    const claims: LawClaim[] = []
+): readonly LawClaimOutcome[] {
+    const claims: LawClaimOutcome[] = []
     const kinds = new Set<string>()
     for (const entry of source.spec?.entries ?? []) {
         if (!isLawKind(entry.key)) continue
@@ -547,26 +570,53 @@ function lawClaimsOf(
         if (kinds.has(entry.key)) continue
         kinds.add(entry.key)
         if (entry.kind === "ref") {
-            claims.push({ kind: entry.key, target: source.name, argument: entry.name })
+            claims.push({
+                claim: { kind: entry.key, target: source.name, argument: entry.name },
+            })
         } else if (entry.kind === "expr") {
+            const unresolvedConstructions = new Set<string>()
             const ctx: RenderCtx = {
                 declName: carrier.name,
                 published,
                 carrier,
                 inBinding: "",
-                unresolvedConstructions: new Set(),
+                unresolvedConstructions,
+            }
+            const argument = renderExpr(entry.value, ctx)
+            // A term's construction names the type it belongs to like every other
+            // emitted construction (`surface-grammar.md` §2.8). A term the emitter
+            // cannot name a carrier for is a law stating an axiom about a value
+            // whose identity follows declaration order — so it is reported rather
+            // than installed, the same call the fold and map paths make for their
+            // own bodies. An install would store text that means something the
+            // author did not write.
+            const failure = firstUnresolved(ctx)
+            if (failure !== undefined) {
+                claims.push({ failure })
+                continue
             }
             claims.push({
-                kind: entry.key,
-                target: source.name,
-                argument: renderExpr(entry.value, ctx),
+                claim: { kind: entry.key, target: source.name, argument },
             })
         } else {
-            claims.push({ kind: entry.key, target: source.name })
+            claims.push({ claim: { kind: entry.key, target: source.name } })
         }
     }
     return claims
 }
+
+/**
+ * A law claim, or why the claim could not be stated.
+ *
+ * A term argument whose construction the emitter could not name a carrier for is
+ * a `failure` rather than a claim, so the caller reports it and nothing enters
+ * `E`. Storing the term anyway would install an axiom about a value whose
+ * identity the core resolves by declaration order — the defect
+ * `overview.md` §12.78 names.
+ */
+type LawClaimOutcome =
+    | { readonly claim: LawClaim }
+    | { readonly failure: string }
 
 /** The type whose body declared this operation — `Ω`'s owner, by another name. */
 function carrierOf(operation: ElaboratedOperation): DataType {

@@ -22,11 +22,20 @@ import {
     VariantVal,
 } from "../src/index.ts"
 
-import { DataType, FunType, TypeEnv, Variant } from "../src/core/types.ts"
+import {
+    Any,
+    CodataType,
+    DataType,
+    Field,
+    FunType,
+    Observer,
+    TypeEnv,
+    Variant,
+} from "../src/core/types.ts"
 
 import { parsePattern } from "../src/core/pattern_lang.ts"
 
-import { createMixedType, createPatternType } from "./fixtures.ts"
+import { createMixedType, createPatternType, createQueueType, createStackType } from "./fixtures.ts"
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -425,4 +434,228 @@ Deno.test("mixed carrier: a foreign pattern head rejects the handler", () => {
         undefined,
         "a foreign pattern head rejects the handler",
     )
+})
+
+// ── Registry: the variant index is additive ─────────────────────────────────
+
+/**
+ * A carrier declaring one variant, `Wrap`, with a single `Any` field.
+ *
+ * `Any` rather than a recursive `Family` so the type needs no lineage and the
+ * tests below are about the INDEX, not about subtyping.
+ */
+function wrapCarrier(name: string, parent?: DataType): DataType {
+    return DataType.define(name, parent)
+        .addVariant(new Variant("Wrap", [new Field("x", Any)]))
+        .build()
+}
+
+Deno.test("registry: an unrelated collision does not answer a bare name", () => {
+    // `lookupVariant` is the bare-name question, and a name two unrelated
+    // carriers declare denotes neither. Declining is the point: answering with
+    // either one is what made a value's identity follow registration order
+    // (`overview.md` §12.78).
+    const registry = new TypeRegistry()
+    registry.register(wrapCarrier("Alpha"))
+    registry.register(wrapCarrier("Beta"))
+    assertEquals(registry.lookupVariant("Wrap"), undefined)
+})
+
+Deno.test("registry: registration order cannot decide an unrelated collision", () => {
+    // Both orders must give the same verdict, which is what makes the decline a
+    // rule rather than a tie-break. An index that answered with one registrant
+    // would disagree with itself here.
+    const alpha = wrapCarrier("Alpha")
+    const beta = wrapCarrier("Beta")
+    const forwards = new TypeRegistry()
+    forwards.register(alpha)
+    forwards.register(beta)
+    const backwards = new TypeRegistry()
+    backwards.register(beta)
+    backwards.register(alpha)
+    assertEquals(forwards.lookupVariant("Wrap"), undefined)
+    assertEquals(backwards.lookupVariant("Wrap"), undefined)
+})
+
+Deno.test("registry: an inherited variant answers with the child in both orders", () => {
+    // A child re-declaring an inherited variant is narrowing, not colliding
+    // (`surface-grammar.md` §2.8): every child value is a parent value, so the
+    // most specific carrier is the right answer whichever registered first. An
+    // answer that depended on the order would contradict that subsethood.
+    const childFirst = (() => {
+        const parent = wrapCarrier("ParentA")
+        const child = wrapCarrier("ChildA", parent)
+        const registry = new TypeRegistry()
+        registry.register(child)
+        registry.register(parent)
+        return registry
+    })()
+    const parentFirst = (() => {
+        const parent = wrapCarrier("ParentB")
+        const child = wrapCarrier("ChildB", parent)
+        const registry = new TypeRegistry()
+        registry.register(parent)
+        registry.register(child)
+        return registry
+    })()
+    assertEquals(childFirst.lookupVariant("Wrap")?.name, "ChildA")
+    assertEquals(parentFirst.lookupVariant("Wrap")?.name, "ChildB")
+})
+
+Deno.test("registry: a unique variant name is answered without consulting ancestry", () => {
+    // The control for the whole group: none of the above changes the ordinary
+    // case, which is what every other test in the suite relies on.
+    const registry = new TypeRegistry()
+    const only = wrapCarrier("Only")
+    registry.register(only)
+    assertEquals(registry.lookupVariant("Wrap"), only)
+    assertEquals(registry.lookupVariant("Nowhere"), undefined)
+})
+
+Deno.test("registry: two siblings do not erase the name their base declares", () => {
+    // Inheriting a name is not declaring it. `Nil` is declared ONCE, by `List`;
+    // the children only inherit it, so registering both must not make the bare
+    // name ambiguous — that would delete a name the language still has. `Cons`
+    // is the contrasting case: both children declare it, so it collides.
+    const list = DataType.define("List")
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", Any)]),
+        )
+        .build()
+    const intList = DataType.define("IntList", list)
+        .addVariant(new Variant("Cons", [new Field("head", Any)]))
+        .build()
+    const strList = DataType.define("StrList", list)
+        .addVariant(new Variant("Cons", [new Field("head", Any)]))
+        .build()
+    const registry = new TypeRegistry()
+    registry.register(list)
+    registry.register(intList)
+    registry.register(strList)
+    assertEquals(registry.lookupVariant("Nil"), list, "one declarer, so the name denotes it")
+    assertEquals(registry.lookupVariant("Cons"), undefined, "two unrelated declarers")
+})
+
+Deno.test("registry: an inherited name answers with the most specific carrier", () => {
+    // When several carriers DO declare the name, the declaration chain decides. A
+    // child that adds a variant without re-declaring `Wrap` inherits it, so the
+    // parent's declaration is the answer; a child that re-declares it narrows it
+    // and owns it.
+    const parent = wrapCarrier("Parent")
+    const inheritor = DataType.define("Inheritor", parent)
+        .addVariant(new Variant("Extra", []))
+        .build()
+    const narrowing = wrapCarrier("Narrowing", parent)
+
+    const inherited = new TypeRegistry()
+    inherited.register(parent)
+    inherited.register(inheritor)
+    assertEquals(inherited.lookupVariant("Wrap"), parent, "only the parent declares it")
+
+    const narrowed = new TypeRegistry()
+    narrowed.register(parent)
+    narrowed.register(narrowing)
+    assertEquals(narrowed.lookupVariant("Wrap"), narrowing, "the child re-declares it")
+})
+
+Deno.test("registry: registering one member of a family still resolves its names", () => {
+    // The fallback: nothing DECLARES the name among the registered carriers, but
+    // one inherits it. A registry holding only the child must still answer the
+    // names its family declares, which is the behaviour a single-carrier registry
+    // depends on.
+    const parent = wrapCarrier("Parent")
+    const child = DataType.define("Child", parent)
+        .addVariant(new Variant("Extra", []))
+        .build()
+    const registry = new TypeRegistry()
+    registry.register(child)
+    assertEquals(registry.lookupVariant("Wrap"), child, "the only carrier's lineage declares it")
+})
+
+Deno.test("registry: Stack and Queue are an unrelated collision", () => {
+    // The case the shared fixture's note describes: both carriers declare `Empty`,
+    // so a registry holding both answers no bare name — which is why the shared
+    // registry holds only one of them.
+    const stack = createStackType()
+    const queue = createQueueType()
+    assert(stack.name !== queue.name)
+    const registry = new TypeRegistry()
+    registry.register(stack)
+    registry.register(queue)
+    assertEquals(registry.lookupVariant("Empty"), undefined)
+})
+
+// ── Registry: the observer index gets the same rule ──────────────────────────
+
+/** A codata carrier declaring one observer, `head`, returning `Any`. */
+function headCarrier(name: string, parent?: CodataType): CodataType {
+    return CodataType.define(name, parent)
+        .addObserver(new Observer("head", Any, false))
+        .build()
+}
+
+Deno.test("registry: an unrelated observer collision does not answer a bare name", () => {
+    // The observer index has the variant index's rule, for the variant index's
+    // reason: a name two unrelated carriers declare denotes neither, and an
+    // answer that depended on registration order would make the observation's
+    // type follow declaration order.
+    const registry = new TypeRegistry()
+    registry.register(headCarrier("Stream"))
+    registry.register(headCarrier("NatStream"))
+    assertEquals(registry.lookupObserver("head"), undefined)
+})
+
+Deno.test("registry: an inherited observer answers with the child in both orders", () => {
+    // A codata child re-declaring an inherited observer narrows it, so the most
+    // specific carrier is the answer whichever registered first.
+    const childFirst = (() => {
+        const parent = CodataType.define("ParentA")
+            .addObserver(new Observer("head", Any, false))
+            .build()
+        const child = headCarrier("ChildA", parent)
+        const registry = new TypeRegistry()
+        registry.register(child)
+        registry.register(parent)
+        return registry
+    })()
+    const parentFirst = (() => {
+        const parent = CodataType.define("ParentB")
+            .addObserver(new Observer("head", Any, false))
+            .build()
+        const child = headCarrier("ChildB", parent)
+        const registry = new TypeRegistry()
+        registry.register(parent)
+        registry.register(child)
+        return registry
+    })()
+    assertEquals(childFirst.lookupObserver("head")?.name, "ChildA")
+    assertEquals(parentFirst.lookupObserver("head")?.name, "ChildB")
+})
+
+Deno.test("registry: two siblings do not erase the observer their base declares", () => {
+    // The declaring-vs-inheriting distinction is the same one the variant index
+    // needs: `tail` is declared once, by the base, so two inheriting children add
+    // no ambiguity to it — while `head`, which all three declare, does collide.
+    const base = CodataType.define("StreamBase")
+        .addObserver(new Observer("head", Any, false), new Observer("tail", Any, true))
+        .build()
+    const left = headCarrier("LeftStream", base)
+    const right = headCarrier("RightStream", base)
+    const registry = new TypeRegistry()
+    registry.register(base)
+    registry.register(left)
+    registry.register(right)
+    assertEquals(registry.lookupObserver("tail"), base, "one declarer")
+    assertEquals(registry.lookupObserver("head"), undefined, "three declarers, unrelated")
+})
+
+Deno.test("registry: a unique observer name is answered without consulting ancestry", () => {
+    // The control: the ordinary case is unchanged, which is what the rest of the
+    // suite depends on.
+    const registry = new TypeRegistry()
+    const only = headCarrier("OnlyStream")
+    registry.register(only)
+    assertEquals(registry.lookupObserver("head"), only)
+    assertEquals(registry.lookupObserver("Nowhere"), undefined)
 })

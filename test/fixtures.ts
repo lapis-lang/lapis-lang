@@ -114,8 +114,6 @@ export function createNatStreamType(): CodataType {
 export interface TestFixtures {
     registry: TypeRegistry
     stack: DataType
-    /** Not registered in `registry` (see `createTestFixtures` note). */
-    queue: DataType
     nat: DataType
     bool: DataType
     stream: CodataType
@@ -127,14 +125,14 @@ export interface TestFixtures {
  * Returns the registry and the type instances so tests can use the exact
  * registered instances in `assertEquals` comparisons.
  *
- * NOTE: `queue` is intentionally NOT registered — it shares the `Empty`
- * variant name with `stack`, which would clash in the registry's variant
- * reverse-lookup index. It is only useful for subtyping lattice tests
- * (join/meet/isSubtype) that don't need a registry.
+ * The registry holds ONE `Empty`-declaring type. A second one would make the bare
+ * core name `Empty` denote neither (`TypeRegistry.lookupVariant` declines an
+ * unrelated collision), and this registry is the environment for the tests that
+ * write bare core terms. A test that wants the collision builds both types itself
+ * (`createStackType` + `createQueueType`) and registers them.
  */
 export function createTestFixtures(): TestFixtures {
     const stack = createStackType()
-    const queue = createQueueType()
     const nat = createNatType()
     const bool = createBoolType()
     const stream = createStreamType()
@@ -145,7 +143,7 @@ export function createTestFixtures(): TestFixtures {
     registry.register(bool)
     registry.register(stream)
 
-    return { registry, stack, queue, nat, bool, stream }
+    return { registry, stack, nat, bool, stream }
 }
 
 // ── Operation fixtures (Ω) ────────────────────────────────────────────────────

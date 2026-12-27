@@ -447,11 +447,16 @@ whose body it is in is the one the value belongs to.
   derivable answer. It is rejected at elaboration, naming the declarers and the qualifier that
   settles it (`List Nil`). Choosing the first or the last declarer would make the value's identity —
   and, with `out:` omitted, the operation's inferred result type — follow declaration order
-  (overview §12.78, §12.94).
+  (overview §12.78, §12.94). A law's term argument is rendered in the declaring type's scope, with
+  the operation's carrier standing in for case 2 — it belongs to no arm, so there is nothing finer
+  to narrow the answer. The four cases otherwise apply unchanged, which is why
+  `identity: (Num N value: (I value: Zero))` reports the inner `Zero` when two unrelated types
+  declare it, and `identity: (Num N value: (I value: Nat Zero))` does not.
 
 The emitted spelling is uniform: every construction names its carrier, so a reader never has to work
 out which of two spellings applies. The bare form survives in the calculus for hand-written terms
-and fixtures, and nothing the surface emits depends on it.
+and fixtures, and nothing the surface emits depends on it — a law's term argument included, which is
+why an unnamed construction there is reported rather than emitted bare.
 
 ### Diagnostics
 
