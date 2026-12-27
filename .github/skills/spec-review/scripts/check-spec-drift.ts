@@ -42,21 +42,44 @@ const BUILTINS = new Set(["Any", "Nothing", "Family", "Self", "Token"])
  * candidate. Erring toward silence keeps the probe's output worth reading.
  */
 
-/** Read a directory's entries, or an empty list when it does not exist. */
+/**
+ * Read a directory's entries, or an empty list when the directory is absent.
+ *
+ * Only `NotFound` is tolerated, because an optional directory and an unreadable
+ * one must not look alike: this probe's verdict is "no drift found", and a run
+ * that could not read the corpus produces exactly that verdict. A permission
+ * error therefore propagates, and the summary reports how many files were
+ * scanned so a run over an unexpectedly small tree is visible rather than
+ * reassuring.
+ */
 function entriesOf(dir: string): Deno.DirEntry[] {
     try {
         return [...Deno.readDirSync(dir)]
-    } catch {
-        return []
+    } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return []
+        throw new Error(
+            `cannot read ${dir}: ${error instanceof Error ? error.message : error}`,
+        )
     }
 }
 
-/** Read a file as text, or the empty string when it is unreadable. */
-function readOrEmpty(path: string): string {
+/**
+ * Read a file as text.
+ *
+ * A file `collect` yielded is one the walk enumerated, so it already exists: a
+ * read failure here is not an optional path, it is a corpus document that went
+ * unread. It must not become the empty string, because the probe's verdict is
+ * "no drift found" and an empty document produces exactly that verdict. A
+ * dangling symlink is the case that separates the two — it is enumerated as a
+ * `.md` and reading it fails `NotFound`, which tolerated silence would swallow.
+ */
+function readOrThrow(path: string): string {
     try {
         return Deno.readTextFileSync(path)
-    } catch {
-        return ""
+    } catch (error) {
+        throw new Error(
+            `cannot read ${path}: ${error instanceof Error ? error.message : error}`,
+        )
     }
 }
 
@@ -94,7 +117,7 @@ function declaredTypes(): Map<string, string> {
         ...collect(`${ROOT}/examples`, ".lapis"),
     ]
     for (const path of sources) {
-        for (const match of readOrEmpty(path).matchAll(/^\s*data\s+([A-Z][A-Za-z0-9_]*)/gm)) {
+        for (const match of readOrThrow(path).matchAll(/^\s*data\s+([A-Z][A-Za-z0-9_]*)/gm)) {
             const name = match[1]!
             if (!declared.has(name)) declared.set(name, rel(path))
         }
@@ -112,7 +135,7 @@ function declaredTypes(): Map<string, string> {
 function fixtureTypes(): Set<string> {
     const declared = new Set<string>()
     for (const path of [...collect(`${ROOT}/src`, ".ts"), ...collect(`${ROOT}/test`, ".ts")]) {
-        for (const m of readOrEmpty(path).matchAll(/\.define\(\s*"([A-Z][A-Za-z0-9_]*)"/g)) {
+        for (const m of readOrThrow(path).matchAll(/\.define\(\s*"([A-Z][A-Za-z0-9_]*)"/g)) {
             declared.add(m[1]!)
         }
     }
@@ -216,7 +239,7 @@ function variantNames(): Set<string> {
     for (
         const path of [...collect(`${ROOT}/_docs`, ".md"), ...collect(`${ROOT}/examples`, ".md")]
     ) {
-        for (const block of lapisBlocks(readOrEmpty(path))) {
+        for (const block of lapisBlocks(readOrThrow(path))) {
             const lines = block.body.split("\n")
             let inDataBody = false
             for (const line of lines) {
@@ -243,11 +266,11 @@ function variantNames(): Set<string> {
 const declared = declaredTypes()
 const fixtureDeclared = fixtureTypes()
 const variants = variantNames()
-
+const corpus = collect(`${ROOT}/_docs`, ".md")
 const unknown = new Map<string, { file: string; lines: number[] }[]>()
-for (const path of collect(`${ROOT}/_docs`, ".md")) {
+for (const path of corpus) {
     const file = rel(path)
-    for (const block of lapisBlocks(readOrEmpty(path))) {
+    for (const block of lapisBlocks(readOrThrow(path))) {
         for (const [name, lines] of typePositionNames(block.body)) {
             if (BUILTINS.has(name) || declared.has(name) || fixtureDeclared.has(name)) continue
             if (variants.has(name)) continue
@@ -272,7 +295,7 @@ interface LayoutIssue {
 const layoutIssues: LayoutIssue[] = []
 for (const path of collect(`${ROOT}/_docs`, ".md")) {
     const file = rel(path)
-    const lines = readOrEmpty(path).split("\n")
+    const lines = readOrThrow(path).split("\n")
     let inFence = false
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i]!
@@ -312,6 +335,7 @@ const report = {
     declaredTypeCount: declared.size,
     fixtureTypeCount: fixtureDeclared.size,
     variantCount: variants.size,
+    scannedCorpusFiles: corpus.length,
 }
 
 if (asJson) {
@@ -321,6 +345,7 @@ if (asJson) {
 
 console.log(`declared in _docs/ or examples/: ${declared.size}`)
 console.log(`declared in src/ or test/:      ${fixtureDeclared.size}`)
+console.log(`documents scanned:              ${corpus.length}`)
 console.log("")
 
 if (report.unknownTypeNames.length === 0) {

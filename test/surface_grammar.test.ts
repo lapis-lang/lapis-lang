@@ -6,7 +6,7 @@
  * `surface_elaborate.test.ts`.
  */
 
-import { assertEquals } from "@std/assert"
+import { assertEquals, assertGreater } from "@std/assert"
 import {
     type Binding,
     type CaseArm,
@@ -24,6 +24,152 @@ function parse(source: string) {
     const program = new SurfaceParse().parseProgram(source)
     if (program === undefined) throw new Error(`did not parse:\n${source}`)
     return program
+}
+
+/**
+ * Every `.md` and `.lapis` file under `_docs/` and `examples/`, as source text.
+ *
+ * The walk tolerates exactly one failure — a path that does not exist — because
+ * `examples/` is optional in some checkouts. Anything else propagates, and that
+ * is the point: a test that runs without the `--read` permission must fail
+ * loudly here rather than iterate nothing. A `catch` that returned `[]` for a
+ * permission error would leave every caller asserting over an empty corpus and
+ * passing, which is indistinguishable from a clean corpus.
+ *
+ * The per-file read is wrapped for the same reason and not swallowed: a file the
+ * walk enumerated but could not read would otherwise contribute nothing to a
+ * rule while still counting toward the corpus, so the rule would report "no
+ * offenders" for a document it never saw.
+ *
+ * `_docs/tapl/` is skipped: it is TAPL's reference implementation in OCaml, not
+ * Lapis source, and it carries no code fence. A future rule that wants to read it
+ * should say so here rather than widen the walk silently.
+ */
+function documents(): { path: string; text: string }[] {
+    const documents: { path: string; text: string }[] = []
+
+    const readDir = (url: URL): Deno.DirEntry[] | undefined => {
+        try {
+            return [...Deno.readDirSync(url)]
+        } catch (error) {
+            if (error instanceof Deno.errors.NotFound) return undefined
+            throw new Error(
+                `reading the corpus failed at ${url.pathname}, so no rule below ` +
+                    `was checked: ${error instanceof Error ? error.message : error}`,
+            )
+        }
+    }
+
+    // The walk enumerated this entry, so it exists: a read failure is a document
+    // that went unread, not an optional path. Tolerating it would let the file
+    // count toward the corpus while contributing nothing to a rule — the same
+    // silent pass as a directory the walk could not enter. A dangling symlink
+    // named `*.md` is the case that separates the two: it is enumerated and its
+    // read fails `NotFound`.
+    const read = (url: URL, path: string): string => {
+        try {
+            return Deno.readTextFileSync(url)
+        } catch (error) {
+            throw new Error(
+                `the corpus walk found ${path} but could not read it, so the rule ` +
+                    `below did not check it: ${error instanceof Error ? error.message : error}`,
+            )
+        }
+    }
+
+    const visit = (url: URL, path: string): void => {
+        const entries = readDir(url)
+        if (entries === undefined) return
+        for (const entry of entries) {
+            const childUrl = new URL(`${entry.name}${entry.isDirectory ? "/" : ""}`, url)
+            const childPath = `${path}${entry.name}${entry.isDirectory ? "/" : ""}`
+            if (entry.isDirectory) {
+                if (childPath === "_docs/tapl/") continue
+                visit(childUrl, childPath)
+            } else if (childPath.endsWith(".md") || childPath.endsWith(".lapis")) {
+                documents.push({ path: childPath, text: read(childUrl, childPath) })
+            }
+        }
+    }
+
+    visit(new URL("../_docs/", import.meta.url), "_docs/")
+    visit(new URL("../examples/", import.meta.url), "examples/")
+    return documents
+}
+
+/**
+ * The ```` ```lapis ```` code regions of the corpus, each with the location it
+ * starts at.
+ *
+ * A rule that is about the *language* is checked here and not against the
+ * document text: prose quotes a rejected spelling to describe it ("a doc that
+ * writes `old rest` teaches dead syntax"), and a regex over the whole document
+ * cannot tell that quotation from an example. A `.lapis` file is one region.
+ *
+ * The fence body is what a rule sees — the opening and closing lines are the
+ * document's markup, not the program.
+ *
+ * The volume is asserted here, beside the walk that produces it, because an empty
+ * list of regions is indistinguishable from a corpus that has none: a rule over
+ * zero regions reports "no offenders" exactly as a clean corpus does. This is the
+ * single guard; the tests below add only what it cannot express (which paths were
+ * reached), so no second copy can drift from this one.
+ */
+function lapisRegions(): { path: string; text: string }[] {
+    const corpus = documents()
+    // Comfortably under the 23 documents the corpus holds, and far over the zero
+    // a broken read returns.
+    assertGreater(
+        corpus.length,
+        20,
+        `the corpus walk read only ${corpus.length} documents, so the rules below ` +
+            "checked almost nothing",
+    )
+
+    const regions: { path: string; text: string }[] = []
+    for (const document of corpus) {
+        if (document.path.endsWith(".lapis")) {
+            regions.push(document)
+            continue
+        }
+        const lines = document.text.split("\n")
+        let open: { line: number; body: string[] } | undefined
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i]!
+            if (open === undefined) {
+                if (/^\s*```lapis\s*$/.test(line)) open = { line: i + 1, body: [] }
+                continue
+            }
+            if (/^\s*```\s*$/.test(line)) {
+                regions.push({
+                    path: `${document.path}:${open.line}`,
+                    text: open.body.join("\n"),
+                })
+                open = undefined
+                continue
+            }
+            open.body.push(line)
+        }
+    }
+
+    // Likewise for the regions: a document that yielded no fence contributes
+    // nothing, and a fence extractor that stopped matching would look like a
+    // corpus with no violations.
+    assertGreater(
+        regions.length,
+        100,
+        `the corpus yielded ${regions.length} code regions, so the rules below ` +
+            "checked almost nothing",
+    )
+    return regions
+}
+
+/** The regions of `regions` whose text `rule` matches, as `path:line`. */
+function offending(
+    regions: { path: string; text: string }[],
+    rule: RegExp,
+): string[] {
+    return regions.filter((r) => rule.test(r.text)).map((r) => r.path)
 }
 
 /** Whether a program parses. */
@@ -1038,8 +1184,9 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
  * message can say so. This is a **textual** check and says so: it does not parse
  * the fences (most of the corpus fails for unrelated, already-recorded reasons —
  * `old rest` has no core form, `Error` is undeclared, `...` is a placeholder),
- * it asserts only the one fact it can decide, over every ```` ```lapis ````
- * fence and `.lapis` fixture under `_docs/` and `examples/`.
+ * it asserts only the one fact it can decide. It reads the ```` ```lapis ````
+ * regions and the `.lapis` fixtures under `_docs/` and `examples/`, not the prose
+ * around them: a sentence may quote a rejected spelling in order to describe it.
  */
 Deno.test("expr: every clause slot is readable in the body that declares it", () => {
     // A clause body is applied to the machinery's arguments (`surface-grammar.md`
@@ -1068,6 +1215,48 @@ Deno.test("expr: every clause slot is readable in the body that declares it", ()
     }
 })
 
+Deno.test("corpus: the walk reads the documents the rules are checked against", () => {
+    // The rules above assert that a list of offenders is empty, and an empty list
+    // is also what a walk that read nothing returns — so "no offenders" cannot
+    // distinguish a clean corpus from an unread one. Two properties make the
+    // distinction: the walk reaches a directory it would not otherwise reach
+    // (`_docs/theory/`, one level down) and a file it would not otherwise reach
+    // (`examples/`), the code fences are extracted rather than read as prose, and
+    // the volume is the corpus's own. A walk that stopped recursing, or that
+    // swallowed a read failure into an empty list, fails here instead of passing
+    // above.
+    const paths = documents().map((d) => d.path)
+    assertGreater(paths.length, 20, `the walk read only ${paths.length} documents`)
+    for (const required of ["_docs/theory/surface-grammar.md", "examples/README.md"]) {
+        assertEquals(
+            paths.includes(required),
+            true,
+            `the walk missed ${required}: ${paths.join(", ")}`,
+        )
+    }
+    // TAPL's OCaml sources are not Lapis corpus, and no rule should read them.
+    assertEquals(
+        paths.some((p) => p.startsWith("_docs/tapl/")),
+        false,
+        "the walk descended into _docs/tapl/",
+    )
+    // The rules are checked against code regions, so the fence extraction is part
+    // of the gate: a fence whose body was never collected is a document no rule
+    // read. Both a markdown fence and a whole `.lapis` file must be present, and
+    // `lapisRegions` asserts the volume.
+    const regions = lapisRegions()
+    assertEquals(
+        regions.some((r) => r.path.startsWith("_docs/") && r.path.includes(":")),
+        true,
+        "no markdown fence was extracted",
+    )
+    assertEquals(
+        regions.some((r) => r.path.endsWith(".lapis")),
+        true,
+        "no .lapis file was read as a region",
+    )
+})
+
 Deno.test("corpus: no doc teaches an unmarked machinery read or clause slot", () => {
     // `old f` / `prev f` / `aux d` are the reads and `@old f` is the only spelling
     // now; a clause head's slots are `@self`/`@old`/`@result`. Both are cheap to
@@ -1076,24 +1265,10 @@ Deno.test("corpus: no doc teaches an unmarked machinery read or clause slot", ()
     // than failing.
     const bareRead = /(?:->|\()\s*(old|prev|aux)\s+[a-z_][A-Za-z0-9_]*/m
     const colonSlot = /^\s*(demands|ensures|rescue)\s+:[a-z]/m
-    const offenders: string[] = []
-    const roots = ["../_docs", "../_docs/theory", "../_docs/users", "../examples"]
-    for (const root of roots) {
-        let names: string[]
-        try {
-            names = [...Deno.readDirSync(new URL(root, import.meta.url))].map((e) => e.name)
-        } catch {
-            continue
-        }
-        for (const name of names) {
-            if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
-            const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
-            if (!bareRead.test(text) && !colonSlot.test(text)) continue
-            offenders.push(`${root}/${name}`.replace("../", ""))
-        }
-    }
+    const regions = lapisRegions()
+    const offenders = [...offending(regions, bareRead), ...offending(regions, colonSlot)]
     assertEquals(
-        offenders,
+        [...new Set(offenders)],
         [],
         `these docs teach a spelling the grammar no longer has: ${offenders.join(", ")}`,
     )
@@ -1102,22 +1277,7 @@ Deno.test("corpus: no doc teaches a bare clause head", () => {
     // `clauseKind`, then one or more bare lowercase slots, then the arrow.
     const bareHead =
         /^\s*(demands|ensures|rescue)\s+(?!:)[a-z_][A-Za-z0-9_]*(\s+[a-z_][A-Za-z0-9_]*)*\s*->/m
-    const offenders: string[] = []
-    const roots = ["../_docs", "../_docs/theory", "../_docs/users", "../examples"]
-    for (const root of roots) {
-        let names: string[]
-        try {
-            names = [...Deno.readDirSync(new URL(root, import.meta.url))].map((e) => e.name)
-        } catch {
-            continue
-        }
-        for (const name of names) {
-            if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
-            const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
-            if (!bareHead.test(text)) continue
-            offenders.push(`${root}/${name}`.replace("../", ""))
-        }
-    }
+    const offenders = offending(lapisRegions(), bareHead)
     assertEquals(
         offenders,
         [],
