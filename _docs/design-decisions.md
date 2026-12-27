@@ -763,6 +763,18 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
 - **The receiver selects the owner; nothing else does.** `(T, op)(t₁, …, tₙ)` names its owner by
   supplying `t₁`, so `T-Op` reads the lookup key off an argument it already types (`lc.md` §5.8). No
   qualifier is added to the term grammar and none is added to the surface.
+- **An observation's carrier is likewise the receiver's type, and that is what makes a shared
+  observer name harmless.** `e.oₖ` names its carrier by being an observation of `e`, so `T-Obs`
+  reads `oₖ` out of the observer list of `e`'s own type (`lc.md` §5.3). Two unrelated codata types
+  declaring one observer name are therefore in no conflict: each observation says which it means by
+  what it observes. A name-keyed index consulted before the scrutinee is what made such an
+  observation ill-typed in every registration order, and the conclusion has to make the same choice
+  as the premise or it types the observation against the wrong carrier.
+- **A narrowed observer is read per carrier, never by most-specific typing.** Because
+  `S-Codata-Depth` is contravariant, a child that narrows an inherited observer's type is the
+  **subtype** of its base, so "the most specific carrier the scrutinee inhabits" answers with the
+  child's type for a value the base types. The scrutinee's own declaration is the only reading that
+  gives each carrier what it declares; a subtype-ordered rule cannot be substituted for it.
 - **There is no `Type operation` form.** A type name is not a value, so `Int double` is not a
   qualified reference — it is a meaningless expression, and resolution rejects it as
   `unknown-constructor`. An operation is reachable only through an instance of its carrier

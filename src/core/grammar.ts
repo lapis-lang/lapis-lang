@@ -386,16 +386,9 @@ export class TypeRegistry {
      *
      * The same two questions `lookupVariant` asks, for the same reasons: a name
      * one lineage denotes is answered by its most specific carrier, and a name
-     * two unrelated carriers declare denotes neither.
-     *
-     * One difference matters to the caller, and it is why this rule alone does
-     * not fix every observation: a bare CONSTRUCTION can name its carrier when a
-     * name is ambiguous (`#T Cₖ(…)`, `lc.md` §2.2), while an observation has no
-     * such spelling — `e.oₖ` is the whole form. So an ambiguous observer makes
-     * the observation ill-typed, with the qualifier unavailable as a remedy. That
-     * is a premise question (`T-Obs` already has `Γ ⊢ e : T`, so the scrutinee
-     * can select), not a storage question, and it is tracked separately
-     * (`overview.md` §12.78).
+     * two unrelated carriers declare denotes neither. An OBSERVATION does not
+     * depend on this answer — see `lookupObserverOf`, which asks the
+     * scrutinee's own type first and uses this as its fallback.
      */
     lookupObserver(observerName: string): CodataType | undefined {
         const pool = this.declaringPool(
@@ -406,6 +399,53 @@ export class TypeRegistry {
         if (pool.length === 0) return undefined
         if (pool.length === 1) return pool[0]
         return this.lineageCarrier(pool)
+    }
+
+    /**
+     * The codata type `T-Obs` reads `observerName` out of, given that the
+     * scrutinee has type `scrutinee`.
+     *
+     * The rule's premises bind the carrier to the scrutinee's OWN type:
+     * `T = ν α. Πⱼ oⱼ(Gⱼ(α))` and `Γ ⊢ e : T`, with the conclusion rewriting
+     * `Gₖ` at that same `T` (`lc.md` §5.3). So `T` is the answer whenever it
+     * declares the name, and a carrier the scrutinee merely inhabits is a
+     * **fallback** for the two cases `T` cannot answer: `T` is `⊥`, or `T` does
+     * not declare an observer of that name.
+     *
+     * That order is what makes narrowing observable. A subtype narrows an
+     * observer's type, and contravariance makes the NARROW one the subtype
+     * (`S-Codata-Depth`), so "the most specific carrier the scrutinee inhabits"
+     * would read a narrowed child's type for a value the spec types at the
+     * parent. Asking the scrutinee's own declaration first gives `head : Any` at
+     * the parent and `head : Nat` at the child, each per its own definition.
+     *
+     * Two UNRELATED carriers declaring one observer name are not a question for
+     * this rule: the scrutinee's own type names one of them, so the observation
+     * is well-typed. Reading the index before the scrutinee is what made such an
+     * observation ill-typed in BOTH registration orders (`overview.md` §12.78).
+     *
+     * The inhabitance judgement is INJECTED rather than called: `isSubtype`
+     * lives in `subtyping.ts`, which imports this module, so calling it here
+     * closes an import cycle. `ops.ts` injects its well-formedness check for the
+     * same reason, rather than putting a second copy of a judgement beside the
+     * one that owns it.
+     */
+    lookupObserverOf(
+        scrutinee: Type,
+        observerName: string,
+        inhabitedBy: (carrier: CodataType) => boolean,
+    ): CodataType | undefined {
+        // `T`: the scrutinee's own declaration answers, narrowing included.
+        if (
+            scrutinee instanceof CodataType &&
+            scrutinee.observers.some((observer) => observer.name === observerName)
+        ) {
+            return scrutinee
+        }
+        // Fallback: the name-keyed answer, when the scrutinee inhabits it.
+        const byName = this.lookupObserver(observerName)
+        if (byName === undefined) return undefined
+        return inhabitedBy(byName) ? byName : undefined
     }
 
     /**

@@ -659,3 +659,124 @@ Deno.test("registry: a unique observer name is answered without consulting ances
     assertEquals(registry.lookupObserver("head"), only)
     assertEquals(registry.lookupObserver("Nowhere"), undefined)
 })
+
+// ── Observation typing: the scrutinee selects its carrier ────────────────────
+//
+// `T-Obs` binds its carrier to the scrutinee's own type — `T = ν α. Πⱼ oⱼ(Gⱼ(α))`
+// and `Γ ⊢ e : T` (`lc.md` §5.3) — so an ambiguous observer name is NOT an
+// ambiguous observation: the scrutinee names one of the carriers.
+
+/** A codata carrier whose `head` observer has `headType`. */
+function headAt(name: string, headType: typeof Any, parent?: CodataType): CodataType {
+    return CodataType.define(name, parent)
+        .addObserver(new Observer("head", headType, false))
+        .build()
+}
+
+/**
+ * The type `λx:T. x.head` is given, or `undefined` when it does not type.
+ *
+ * The forest-size check keeps "the observation denotes" separate from "some
+ * other parse of the same text succeeded".
+ */
+function headTypeOf(registry: TypeRegistry, scrutinee: string): string | undefined {
+    const result = new LCTypeCheck().setRegistry(registry)
+        .parseWith(`\\x:${scrutinee}. x.head`, new TypeEnv())
+    if (result.size !== 1) return undefined
+    const [type] = result
+    return type instanceof FunType ? String(type.result) : undefined
+}
+
+Deno.test("typing: observation reads the scrutinee's carrier, not the registration order", () => {
+    // Both carriers declare `head` at a DIFFERENT type, so a wrong carrier shows
+    // up as a wrong type rather than merely as a failure: `Any` would be a
+    // plausible-looking accident here, so the two are `Nat` and `Bool`.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const bool = DataType.define("Bool").addVariant(new Variant("True", [])).build()
+    const stream = headAt("Stream", nat)
+    const natStream = headAt("NatStream", bool)
+
+    for (const order of [[stream, natStream], [natStream, stream]]) {
+        const registry = new TypeRegistry()
+        registry.register(nat)
+        registry.register(bool)
+        for (const carrier of order) registry.register(carrier)
+        const label = order.map((carrier) => carrier.name).join(",")
+        assertEquals(headTypeOf(registry, "Stream"), "Nat", `Stream in [${label}]`)
+        assertEquals(headTypeOf(registry, "NatStream"), "Bool", `NatStream in [${label}]`)
+    }
+})
+
+Deno.test("typing: a narrowed observer is read from the scrutinee's own type", () => {
+    // A child re-declaring an inherited observer narrows it, and contravariance
+    // makes the NARROW carrier the SUBTYPE (`S-Codata-Depth`), so "the most
+    // specific carrier the scrutinee inhabits" answers `Nat` for both. The
+    // scrutinee's own declaration is what keeps `Wide` at its `Any`.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const wide = headAt("Wide", Any)
+    const narrow = headAt("Narrow", nat, wide)
+
+    const registry = new TypeRegistry()
+    registry.register(nat)
+    registry.register(wide)
+    registry.register(narrow)
+
+    assertEquals(headTypeOf(registry, "Wide"), "Any")
+    assertEquals(headTypeOf(registry, "Narrow"), "Nat")
+})
+
+Deno.test("typing: a family's observers are read per carrier, not per lineage", () => {
+    // A child inherits its base's `head`, so BOTH carriers answer to the name and
+    // the name-keyed index returns the base. The base's OWN `head : Nat` is what
+    // `T-Obs` demands at `StreamBase`, and answering with the child's `Any` is
+    // the observable symptom of reading the index instead of the scrutinee.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const base = headAt("StreamBase", nat)
+    const child = headAt("ChildStream", Any, base)
+
+    const registry = new TypeRegistry()
+    registry.register(nat)
+    registry.register(base)
+    registry.register(child)
+
+    assertEquals(headTypeOf(registry, "StreamBase"), "Nat")
+    assertEquals(headTypeOf(registry, "ChildStream"), "Any")
+})
+
+Deno.test("typing: an inherited observer types on a family that registers one member", () => {
+    // The fallback: registering only the child leaves the base out of the
+    // registry, so the child's own observer is what answers — the base's
+    // observer is inherited, not declared, and is not a competing answer.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const base = headAt("StreamBase", Any)
+    const child = headAt("ChildStream", nat, base)
+
+    const registry = new TypeRegistry()
+    registry.register(nat)
+    registry.register(child)
+
+    assertEquals(headTypeOf(registry, "ChildStream"), "Nat")
+})
+
+Deno.test("typing: a continuation observer's result is its carrier (control)", () => {
+    // `Gₖ(T)[α:=T]` at a continuation field is `T` itself, so this pins that the
+    // continuation branch returns the SELECTED carrier rather than a fresh
+    // lookup. It is a control: the name-keyed answer agrees wherever only one
+    // carrier declares the observer, so it passes before and after this change
+    // and guards the branch rather than the selection.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const stream = CodataType.define("Stream")
+        .addObserver(new Observer("head", nat, false), new Observer("tail", Any, true))
+        .build()
+
+    const registry = new TypeRegistry()
+    registry.register(nat)
+    registry.register(stream)
+
+    const result = new LCTypeCheck().setRegistry(registry)
+        .parseWith("\\x:Stream. x.tail", new TypeEnv())
+    assertEquals(result.size, 1)
+    const [type] = result
+    assert(type instanceof FunType)
+    assertEquals(String(type.result), "Stream")
+})
