@@ -40,12 +40,20 @@ import type {
     FoldDecl,
     MapDecl,
     Primary,
+    SpecEntry,
     SpecRecord,
     SurfaceProgram,
     VariantDecl,
 } from "./ast.ts"
 
 import { declaredSchemes, type SchemeRead } from "./schemes.ts"
+import {
+    isClaimSpecKey,
+    isOperationClaimSpecKey,
+    isRefSpecKey,
+    isTermSpecKey,
+    SPEC_KEYS,
+} from "./spec_keys.ts"
 
 // ── Diagnostics ──────────────────────────────────────────────────────────────
 
@@ -80,6 +88,8 @@ export interface ResolutionError {
         | "duplicate-transform"
         | "duplicate-inverse"
         | "unknown-spec-key"
+        | "invalid-law"
+        | "duplicate-law"
         | "duplicate-arm"
         | "reserved-binding-name"
         | "wildcard-arm"
@@ -1361,13 +1371,20 @@ function validateArmBindings(
 }
 
 /**
- * Validate a spec record: every entry's type, and the key's multiplicity.
+ * Validate a spec record: every entry's key and value, the key's multiplicity,
+ * and the claims it makes.
  *
  * `specRecord` is a keyword *list*, so nothing in the grammar stops a key
  * appearing twice, and `specType` reads the first match — the second would be
  * silently dropped. A repeated `in:` is the dangerous case: it *looks* like the
  * way to declare a second operand, resolves cleanly, and then elaborates to a
  * one-parameter operation. It is rejected here instead.
+ *
+ * **The key set is closed, and that one rule is what makes the record honest.**
+ * `specEntryProd` dispatches on the key and unknown keys fall through to an
+ * expression, so *any* name reaches the AST; without a check it is accepted and
+ * dropped. A typo, an unread key and a misspelt law are therefore one defect
+ * with no diagnostic between them (`overview.md` §12.35).
  */
 function validateSpec(
     spec: SpecRecord,
@@ -1379,13 +1396,32 @@ function validateSpec(
     errors: ResolutionError[],
 ): void {
     const seen = new Set<string>()
+    const lawKinds = new Set<string>()
     for (const entry of spec.entries) {
+        // The key comes first: an unknown key has no value whose shape anything
+        // has agreed on, and reporting the duplicate *instead* would leave the
+        // name unexplained — which is the defect the closure exists to fix.
+        if (requireSpecKey(entry.key, owner, errors)) continue
         if (seen.has(entry.key)) {
-            errors.push({
-                reason: "duplicate-spec-key",
-                message: `${owner} declares "${entry.key}" more than once in its spec record — ` +
-                    `each key may appear once, and a repeated one is silently dropped`,
-            })
+            // A law key is a *claim*, so a repeat reads as two assertions rather
+            // than as a typo, and `duplicate-law` says that; every other key is a
+            // declaration whose second copy is simply dropped. One mistake keeps
+            // one message either way.
+            if (isClaimSpecKey(entry.key)) {
+                errors.push({
+                    reason: "duplicate-law",
+                    message: `${owner} claims \`${entry.key}\` twice — one claim of a kind ` +
+                        `states the axiom, and a second has no composition rule`,
+                })
+            } else {
+                errors.push({
+                    reason: "duplicate-spec-key",
+                    message:
+                        `${owner} declares "${entry.key}" more than once in its spec record — ` +
+                        `each key may appear once, and a repeated one is silently dropped`,
+                })
+            }
+            continue
         }
         seen.add(entry.key)
 
@@ -1404,10 +1440,20 @@ function validateSpec(
             const context = `the "${entry.key}" of ${owner}`
             validateType(entry.type, context, table, errors)
         }
-        // `aux: #d` names the companion fold, and the read site resolves `aux d`
-        // against it — so the declaration has to denote an operation on this
-        // carrier, or the companion the body reads is one nothing declares.
-        // Its counterpart `inverse: #f` is checked the same way below.
+        // Every reference-taking key names an operation, and a bare occurrence
+        // states no operand at all — so `aux` beside `para` is not a scheme
+        // opt-in with an implied companion, it is a key whose value is missing.
+        // `aux`'s operand is additionally the *companion* — a different operation
+        // on the same carrier — which is a narrower judgement than naming any
+        // declared operation, so that key keeps its own rule.
+        if (entry.kind !== "ref" && isRefSpecKey(entry.key)) {
+            errors.push({
+                reason: "invalid-law",
+                message: `${owner} declares \`${entry.key}\` with no value — it names an ` +
+                    `operation, so write \`${entry.key}: #name\``,
+            })
+            continue
+        }
         if (entry.kind === "ref" && entry.key === "aux") {
             requireCompanion(
                 entry.name,
@@ -1419,9 +1465,135 @@ function validateSpec(
             )
             continue
         }
-        // `expr` values (a `properties` record) name operations rather than
-        // types; validating those belongs to the law machinery, not to name
-        // resolution.
+
+        if (isClaimSpecKey(entry.key)) {
+            lawKinds.add(entry.key)
+            validateLawClaim(entry, owner, table, errors)
+        }
+    }
+}
+
+/**
+ * Require the key to be one the language reads, and report it (returning
+ * `true`) when it is not, so the caller stops rather than validating a value
+ * whose meaning nothing has agreed on.
+ *
+ * The nearest-declared-key hint is what makes the diagnostic actionable: a
+ * misspelling is by far the commonest reason a key is unknown. `properties` gets
+ * its own sentence because the corpus teaches it as a spelling, and its remedy is
+ * a restructure rather than a correction.
+ */
+function requireSpecKey(
+    key: string,
+    owner: string,
+    errors: ResolutionError[],
+): boolean {
+    if (key === "properties") {
+        errors.push({
+            reason: "unknown-spec-key",
+            message: `${owner} declares \`properties:\`, which is not a spec key — a law is ` +
+                `written as its own claim, so \`properties: (commutative)\` is written ` +
+                `\`commutative\``,
+        })
+        return true
+    }
+    if (SPEC_KEYS.includes(key)) return false
+    const closest = closestName(key, SPEC_KEYS)
+    errors.push({
+        reason: "unknown-spec-key",
+        message: `${owner} declares \`${key}\`, which is not a spec key` +
+            (closest === undefined ? "" : ` — did you mean \`${closest}\`?`) +
+            ` (a spec record takes: ${SPEC_KEYS.join(", ")})`,
+    })
+    return true
+}
+
+/** The nearest name by edit distance, when one is close enough to be a typo. */
+function closestName(
+    written: string,
+    candidates: readonly string[],
+): string | undefined {
+    let best: string | undefined
+    let bestDistance = maxEdits(written)
+    for (const candidate of candidates) {
+        const distance = editDistance(written, candidate)
+        if (distance < bestDistance) {
+            best = candidate
+            bestDistance = distance
+        }
+    }
+    return best
+}
+
+/**
+ * How many edits still count as a typo, for a name of this length.
+ *
+ * A flat bound of three suggests `in` for `zzz` and `out` for `foo`, because a
+ * short word is within three edits of almost anything. Tying the bound to the
+ * length keeps `commutive` → `commutative` (two edits on ten characters) while a
+ * name with nothing in common falls below the threshold and gets no suggestion
+ * at all — a wrong hint is worse than none, since it reads as the answer.
+ */
+function maxEdits(written: string): number {
+    if (written.length < 4) return 1
+    return Math.max(1, Math.floor(written.length / 3))
+}
+
+/** Levenshtein distance, for the key-suggestion hint. */
+function editDistance(a: string, b: string): number {
+    let previous = Array.from({ length: b.length + 1 }, (_, i) => i)
+    for (let i = 1; i <= a.length; i++) {
+        const current = [i]
+        for (let j = 1; j <= b.length; j++) {
+            const substitution = previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)
+            current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, substitution)
+        }
+        previous = current
+    }
+    return previous[b.length]!
+}
+
+/**
+ * Validate one law claim at the declaration.
+ *
+ * What is checked here is what the **record** can see: the claim's name is in
+ * the closed vocabulary, a repeated kind is reported (a second claim of one kind
+ * has no composition rule — the law machinery stores a list, so a duplicate is
+ * a declaration mistake rather than two claims), and an operation argument names
+ * an operation the declaring type declares. Whether the carrier's operation
+ * actually *has* the claimed shape — arity, a composable signature — is
+ * `LawRegistry.validateLaw`'s, run at elaboration with `Ω` in hand
+ * (`elaboration.md` §6.1 step 1).
+ *
+ * A **term** argument is not walked here. It is an expression, and resolution
+ * has already walked it as one; whether the term denotes the identity element a
+ * schema can instantiate is the law machinery's, which types the axiom against
+ * the operation's signature.
+ */
+function validateLawClaim(
+    entry: SpecEntry,
+    owner: string,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    const claim = `the \`${entry.key}\` claim of ${owner}`
+
+    // The argument shape follows from the kind, and the grammar already built the
+    // value for it — so the only way a kind can arrive with the wrong shape is a
+    // key `spec_keys.ts` does not classify, which is `requireSpecKey`'s report.
+    // One arm per shape therefore, rather than one guard per kind.
+    if (isOperationClaimSpecKey(entry.key)) {
+        if (entry.kind !== "ref") return
+        requireLawOperation(entry.name, claim, table, errors)
+        return
+    }
+
+    if (isTermSpecKey(entry.key)) {
+        if (entry.kind !== "expr") return
+        // The term is an ordinary expression, so it resolves like one: its
+        // constructors and its operations are checked, and its bindings are the
+        // enclosing body's (a spec record introduces none).
+        validateExpression(entry.value, table, errors)
     }
 }
 
@@ -1997,6 +2169,32 @@ function requireCompanion(
             : `"${name}" is not an operation \`${carrier}\` declares — ${label} ` +
                 `reads a companion fold on the SAME type, so both folds belong ` +
                 `to one carrier`,
+    })
+}
+
+/**
+ * Require a law's operation argument to name an operation the declaring type
+ * declares.
+ *
+ * The scope is the **carrier**, not the whole program, because that is what the
+ * law machinery's `distributive` schema instantiates: it applies the two
+ * operations to one element, so a partner belonging to a different type has no
+ * shared element to be stated over. Reporting it here also means a misspelt
+ * argument gets a name-level diagnostic instead of arriving at elaboration as
+ * one `invalid-law` about `Ω` — the same reason every other operand is resolved
+ * at its reference.
+ */
+function requireLawOperation(
+    name: string,
+    label: string,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (table.operations.has(name)) return
+    errors.push({
+        reason: "unknown-operation",
+        message: `"${name}" names no operation — ${label} takes an operation, and ` +
+            `only a declaration can supply one`,
     })
 }
 

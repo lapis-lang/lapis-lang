@@ -245,7 +245,7 @@ data List
         Nil -> 0
         Cons :head :tail -> head + tail
 
-    fold double <out: Self, properties: (distributive: #sum)>
+    fold double <out: Self, distributive: #sum>
         Nil -> Nil
         Cons :head :tail -> Cons head: head * 2 tail: tail
 
@@ -373,13 +373,19 @@ A protocol can require a constructor as well as folds, which is what makes the a
 expressible. `Monoid` extends `Semigroup` and adds an identity _value_ — an `unfold`, because it
 produces its type rather than eliminating it:
 
+> **Illustrative (`overview.md` §12.111).** `protocol` has no production, so this block is the shape
+> the design intends rather than something a source file can write today. `identity: Identity` also
+> names an **operation** — the `unfold` above it — where a law takes a term; whether a law term may
+> name a value the operation computes is
+> [#217](https://github.com/lapis-lang/lapis-lang/issues/217)'s question.
+
 ```lapis
 protocol Semigroup
-    fold combine <in: Self, out: Self, properties: (associative)>
+    fold combine <in: Self, out: Self, associative>
 
 protocol Monoid <: Semigroup
     unfold Identity
-    fold combine <in: Self, out: Self, properties: (associative, identity: Identity)>
+    fold combine <in: Self, out: Self, associative, identity: Identity>
 
 data Nat
     Zero
@@ -417,10 +423,10 @@ algebraic laws automatically.
 data Num
     N value: Int
 
-    fold add <in: Self, out: Self, properties: (commutative, associative, identity: (Num N: 0))>
+    fold add <in: Self, out: Self, commutative, associative, identity: (Num N: 0)>
         N :value -> Num N: value + in value
 
-    fold multiply <in: Self, out: Self, properties: (commutative, associative, identity: (Num N: 1), distributive: #add)>
+    fold multiply <in: Self, out: Self, commutative, associative, identity: (Num N: 1), distributive: #add>
         N :value -> Num N: value * in value
 ```
 

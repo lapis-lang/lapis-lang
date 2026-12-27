@@ -177,6 +177,7 @@ import {
 } from "./layout.ts"
 
 import { BUILTIN_TYPE_NAMES } from "./resolve.ts"
+import { isRefSpecKey, isTermSpecKey, SHAPE_SPEC_KEYS } from "./spec_keys.ts"
 
 /** The shape: every production's parse-tree type. */
 export interface SurfaceShape {
@@ -752,30 +753,29 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * `in`/`out` take a type and nothing else — a non-type value is a parse
-     * failure, not a silently accepted expression. `aux` takes a `#name`;
-     * `properties` takes an expression; `para`/`histo` are bare flags. An
-     * unrecognized key falls back to an expression so the resolver can report it.
+     * The value's shape follows the key, so the key selects the production. A
+     * key-blind alternation would let `in: 5` parse as a type entry, and would
+     * give `Any` two derivations (declared name and variant reference), doubling
+     * every forest that declares a spec.
      *
-     * A `#name` is a **reference** to an operation, and deliberately not an
-     * expression, because an expression is a call. `aux: #d` and `inverse: #f`
-     * are the same form: they differ in what they mean, not in what they admit.
-     *
-     * A law argument (`identity: #add`) is the same shape but is not reachable
-     * here: a `properties:` record literal has no production yet
-     * (`overview.md` §12.35, [#122](https://github.com/lapis-lang/lapis-lang/issues/122)).
+     * Which shape a key takes is `spec_keys.ts`'s answer, so this production and
+     * the resolver that checks it cannot disagree about one key: a key admitted
+     * here as a reference is a key resolution expects a reference for. An
+     * unrecognised key falls through to an expression, so the resolver reports it
+     * rather than it failing to parse.
      */
     private specValue(key: string): Parser<Omit<SpecEntry, "key">> {
-        switch (key) {
-            case "in":
-            case "out":
-                return this.atomTypeProd().map((type) => ({ kind: "type" as const, type }))
-            case "aux":
-            case "inverse":
-                return this.operationReferenceProd()
-            default:
-                return this.exprProd().map((value) => ({ kind: "expr" as const, value }))
+        if ((SHAPE_SPEC_KEYS as readonly string[]).includes(key)) {
+            return this.atomTypeProd().map((type) => ({ kind: "type" as const, type }))
         }
+        if (isRefSpecKey(key)) return this.operationReferenceProd()
+        if (isTermSpecKey(key)) {
+            return this.exprProd().map((value) => ({ kind: "expr" as const, value }))
+        }
+        // Any other key — `para`/`histo` take no value at all, so this arm is
+        // reached only by a key the record does not read. Parsing it as an
+        // expression lets the resolver report the key instead of the value.
+        return this.exprProd().map((value) => ({ kind: "expr" as const, value }))
     }
 
     /** `#name` — a reference to an operation, never a call of one. */

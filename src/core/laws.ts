@@ -99,6 +99,18 @@ export const LAW_KINDS: readonly LawKind[] = [
 ]
 
 /**
+ * Whether a name is one of the vocabulary's kinds.
+ *
+ * A law is written as a **claim key** in a spec record, so the surface decides
+ * which keys are claims by asking this rather than keeping a second copy of the
+ * list: the vocabulary is `laws.ts`'s, and a surface copy would drift the moment
+ * a kind is added.
+ */
+export function isLawKind(name: string): name is LawKind {
+    return (LAW_KINDS as readonly string[]).includes(name)
+}
+
+/**
  * Kinds that require an argument term (`identity: e`, `absorbing: z`) or a
  * named operation (`distributive: g`, `inverse: f`).
  */

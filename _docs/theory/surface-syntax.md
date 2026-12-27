@@ -438,8 +438,8 @@ applies it by juxtaposition, but no `in:`, field, or result can be of function t
 language had was already removed (no top-level definition form, no `let … in`, no arm-level binding
 — overview §12.6, `design-decisions.md` §"Program shape and name introduction"). A block literal is
 the last one, and it buys nothing that a declared operation does not: the reference form carries a
-declared type, a `properties:` law set, membership in `Ω`, and a memoized cost summary (`lc.md`
-§2.2, `E-Op`), none of which an anonymous lambda has.
+declared type, a set of law claims, membership in `Ω`, and a memoized cost summary (`lc.md` §2.2,
+`E-Op`), none of which an anonymous lambda has.
 
 **Where blocks used to appear, and what replaces them:**
 
@@ -485,7 +485,7 @@ The spec record appears after a fold/unfold/map name. Entries are either `key: v
 <para>
 <histo, out: Int>
 <aux: #length, out: Int>
-<out: Self, properties: (distributive: #sum)>
+<out: Self, distributive: #sum>
 ```
 
 ```mermaid

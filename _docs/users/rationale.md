@@ -130,14 +130,14 @@ data Nat
     Zero
     Succ pred: Family
 
-    fold add <in: Nat, out: Nat, properties: (associative, commutative, identity: Zero)>
+    fold add <in: Nat, out: Nat, associative, commutative, identity: Zero>
         Zero -> @in
         Succ :pred -> Succ pred: pred
 ```
 
-The `properties: (associative, commutative, identity: Zero)` is not a comment. It is a
-**declaration**. And because `add` is a fold — because the language _enforces_ that every operation
-is a fold — the compiler can:
+The `associative, commutative, identity: Zero` claims are not a comment. It is a **declaration**.
+And because `add` is a fold — because the language _enforces_ that every operation is a fold — the
+compiler can:
 
 1. **Verify** the law at declaration time, by testing it against generated samples. If `add` weren't
    associative, the compiler would catch it before the declaration entered the program.
@@ -253,7 +253,7 @@ data Stack
 
     fold pop <para>
         Empty -> Empty
-        Push :value :rest -> value , @old rest
+        Push :value :rest @old -> value , @old rest
 ```
 
 `Stack` is a data type with two variants: `Empty` (no fields) and `Push` (a value and a recursive
@@ -299,7 +299,7 @@ data Nat
     Zero
     Succ pred: Family
 
-    fold add <in: Nat, out: Nat, properties: (associative, commutative, identity: Zero)>
+    fold add <in: Nat, out: Nat, associative, commutative, identity: Zero>
         Zero -> @in
         Succ :pred -> Succ pred: pred
 
@@ -328,7 +328,7 @@ data IntList
         Nil -> 0
         Cons :head :tail -> head + tail
 
-    map scaleEach <in: Int, out: Self, properties: (distributive: #sum)>
+    map scaleEach <in: Int, out: Self, distributive: #sum>
         head :h -> h * in
 
     merge scaledSum <#scaleEach, #sum>

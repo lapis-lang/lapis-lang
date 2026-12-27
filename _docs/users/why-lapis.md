@@ -45,17 +45,17 @@ data IntList
         Nil -> 0
         Cons :head :tail -> head + tail
 
-    map scaleEach <in: Int, out: Self, properties: (distributive: #sum)>
+    map scaleEach <in: Int, out: Self, distributive: #sum>
         head :h -> h * in
 
     merge scaledSum <#scaleEach, #sum>
 ```
 
 Read that last line: `merge scaledSum <#scaleEach, #sum>`. That's the specification — "scale each
-element, then sum." The `properties: (distributive: #sum)` on `scaleEach` is the law that says
-scaling distributes over summing. The compiler verifies the law at declaration time (by testing it
-against generated samples), then performs the fusion when it sees the `merge`. You wrote the
-two-pass specification. The compiler calculated the one-pass program.
+element, then sum." The `distributive: #sum` claim on `scaleEach` is the law that says scaling
+distributes over summing. The compiler verifies the law at declaration time (by testing it against
+generated samples), then performs the fusion when it sees the `merge`. You wrote the two-pass
+specification. The compiler calculated the one-pass program.
 
 **That's the thing you can't do.** Not "Horner's rule" specifically — the _general principle_: you
 declare algebraic laws, the compiler verifies them, and it exploits them for optimization. Fusion,
@@ -81,8 +81,8 @@ fold (`elaboration.md` §4.4). This means:
 
 **Fact 2: Laws are declarations, not comments.**
 
-When you write `properties: (associative, commutative, identity: Zero)`, that's not a comment. It's
-a declaration the compiler:
+When you write `associative, commutative, identity: Zero`, that's not a comment. It's a declaration
+the compiler:
 
 1. **Verifies** — generates sample inputs and checks the law holds.
 2. **Exploits** — when it sees `three add Zero`, the `identity: Zero` law fires and the fold is
