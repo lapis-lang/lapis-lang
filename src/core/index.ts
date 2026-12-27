@@ -53,6 +53,7 @@ export {
 // theory environment)
 export {
     ARGUMENT_KINDS,
+    isLawKind,
     LAW_KINDS,
     type LawDecl,
     LawDeclarationError,

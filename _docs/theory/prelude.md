@@ -20,7 +20,7 @@ the lattice bounds, and the folds over each. `Token`, the core's one non-μ/ν t
 prelude name (§2.1).
 
 **Out — and deliberately.** Anything whose _implementation_ depends on machinery the language does
-not yet have: contracts (`Result`), law attribution (`properties:`, protocols), and machine-number
+not yet have: contracts (`Result`), law attribution (law claims, protocols), and machine-number
 lexing. §5 names each with its owner. A name is in the prelude only when its declaration is writable
 **and** its operations are definable in the surface language today.
 
@@ -395,7 +395,7 @@ contracts stage, which is [#187](https://github.com/lapis-lang/lapis-lang/issues
 
 ### 5.2 Protocols: `Eq`, `Ordered`, `Semigroup`, `Monoid`
 
-The corpus declares protocols whose members carry `properties:` and whose conformers carry
+The corpus declares protocols whose members carry law claims and whose conformers carry
 `satisfies:`. Both are law-system features (`overview.md` §12.30, §6.3). **Owner:** the laws stage.
 Until then, comparison operations are declared directly on their carriers (§3.1) rather than
 required by a protocol.

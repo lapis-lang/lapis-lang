@@ -990,11 +990,12 @@ otherwise is `unknown-operation`, the same rule a fold arm follows (`surface-gra
 yet checked.** Two things happen today: the target must name a declared operation, and inverses pair
 one-to-one — a second inverse would make the round trip unprovable while still reading as a claim
 that it holds (`duplicate-inverse`). What does **not** happen is the law: `lc.md` §7.2's `inverse:f`
-(`f(⊕(a)) ≡ a` and `⊕(f(a)) ≡ a`, the round trip in both directions) is implemented in the core, but
-no surface pass installs it, because the surface installs no laws at all — `properties:` has no
-production yet (`overview.md` §12.35, [#122](https://github.com/lapis-lang/lapis-lang/issues/122)),
-and that key is the path every surface law arrives through. So a program can declare a pair that is
-not an inverse and see nothing reported; the claim is recorded, not checked.
+(`f(⊕(a)) ≡ a` and `⊕(f(a)) ≡ a`, the round trip in both directions) is implemented in the core, and
+the surface installs it as an `asserted` claim — `inverse: #f` is a law key like any other
+(`overview.md` §12.35). What no pass does yet is the **screen**: an `asserted` law is validated
+structurally and never falsified against samples, so the round trip is recorded evidence rather than
+a discharged axiom (`semantics.md` §5.4). So a program can declare a pair that is not an inverse and
+see nothing reported; the claim is recorded, not checked.
 
 When the law is installed it is what an optimizer may consume to cancel adjacent maps
 (`semantics.md` §5.5). Until then `inverse:` buys its resolution checks and nothing more.
@@ -1078,8 +1079,8 @@ equivalent to `instance.foldInner(args).foldOuter()` but grouped under a single 
 > listed above — three compositions (hylomorphism, prepromorphism, metamorphism) and the four fusion
 > rules. There is no rewrite pass: `src/core/` has no component that takes a term and a law and
 > yields a term, and nothing consumes `E` to rewrite anything. Three of the rules also need
-> prerequisites that do not exist — `merge` has no production (#125), and no law installs from
-> source until `properties:` parses (#122). So `merge(#map1, #map2)` cannot be written, and a
+> prerequisites that do not exist — `merge` has no production (#125), and a recorded law is
+> `asserted`, never screened or discharged (#122). So `merge(#map1, #map2)` cannot be written, and a
 > recorded `inverse:` or `distributive:` claim licenses no cancellation.
 >
 > Read every rule on this page as **intended**. `semantics.md` §5.5's "fuses two folds into one
@@ -1311,20 +1312,33 @@ DemandsError.
 
 ### 6.1 Algebraic Contracts
 
-`properties: (prop1, prop2, ...)` in a spec elaborates to **algebraic contract claims** — a sibling
-category to the execution contracts (`demands`/`ensures`/`invariant`/`rescue`). Both are contracts
-(claims about an operation made at its declaration), but they differ in what they constrain:
+A law is a **claim key** in an operation's spec record — not a list inside a `properties:` entry.
+Each kind is written as its own key, and its argument shape follows from the kind: a flag law
+carries nothing, a term-taking law carries a term, and an operation-taking law carries a `#name`
+reference.
+
+```lapis
+fold add <in: Self, out: Self, associative, commutative, identity: Zero>
+fold multiply <in: Self, out: Self, distributive: #add>
+```
+
+That shape makes the claims **algebraic contract claims** — a sibling category to the execution
+contracts (`demands`/`ensures`/`rescue`). Both are contracts (claims about an operation made at its
+declaration), but they differ in what they constrain:
 
 - **Execution contracts** constrain one invocation: preconditions, postconditions, recovery.
 - **Algebraic contracts** relate _multiple invocations_: `associative` is a claim about
   `f(f(a,b),c)` vs `f(a,f(b,c))` — not expressible as a single-call postcondition.
 
-This is why laws do not elaborate into `ensures:` clauses; they need their own claim category.
+This is why laws do not elaborate into `ensures:` clauses; they need their own claim category. It is
+also why the claim is a record key rather than a nested list: the record is already a keyed list, so
+a law's argument arrives through the same dispatch every other key uses (`design-decisions.md` §"A
+law is a spec key, not a nested list").
 
 **The provenance chain.** A law's authority comes from the contract system, not from the optimizer:
 
 ```
-surface: properties: (associative, commutative, identity: e)
+surface: associative, commutative, identity: e
     ↓ elaboration
 algebraic contract claims (validated against the closed vocabulary)
     ↓ law-checking pass (regime-based — semantics.md §5.4)
@@ -1340,10 +1354,11 @@ algebraic contract claims (validated against the closed vocabulary)
 Every law in `E` carries its **provenance tag** (`primitive` | `discharged` | `asserted`).
 Provenance is evidence about the axiom, never a gate on declaring it.
 
-The properties are validated against the closed vocabulary (`associative`, `commutative`,
-`identity:e`, `distributive:g`, `involutory`, `idempotent`, `absorbing:z`). No arbitrary equations —
-user-declared laws are membership claims in a fixed catalog of algebraic structures, which is what
-keeps rewriting terminating and the `≡` theory well-behaved.
+The properties are validated against the closed vocabulary: `associative`, `commutative`,
+`identity:e`, `idempotent`, `involutory`, `absorbing:z`, `distributive:g`, `inverse:f` — **eight**
+kinds, which is the set `laws.ts`'s `LAW_KINDS` publishes. No arbitrary equations — user-declared
+laws are membership claims in a fixed catalog of algebraic structures, which is what keeps rewriting
+terminating and the `≡` theory well-behaved.
 
 > **The catalog is provisional, not the language's boundary (overview §12.41).** The prototype
 > settles fifteen plain names plus five namespaced forms, and the seven above are a strict subset.
@@ -1354,11 +1369,13 @@ keeps rewriting terminating and the `≡` theory well-behaved.
 > claims `map` is a functor. `absorption:g` and `inverse:via:E` complete the set. Read "No arbitrary
 > equations" as "no user-invented equations yet", not as "this list is final".
 
-**Intrinsic vs. relational claims.** `associative`, `commutative`, `identity:e`, `idempotent`,
-`involutory`, `absorbing:z` are claims about one operation. `distributive:g` is a claim about a
-_relation_ between two operations — elaboration checks that `g` names a declared operation on the
-same type and that both signatures exist in `Ω`. The elaborated representation keeps the two
-distinct.
+**Intrinsic vs. relational claims.** `associative`, `commutative`, `idempotent`, `involutory` are
+claims about one operation and take **no argument**; `identity:e` and `absorbing:z` are also about
+one operation but take a **term**. `distributive:g` and `inverse:f` are claims about a _relation_
+between two operations, so their argument is an operation — elaboration checks that it names a
+declared operation on the same type and that both signatures exist in `Ω`. The three argument shapes
+are the three `SpecEntry` kinds (`flag` / `expr` / `ref`), so the elaborated representation keeps
+them distinct without a node of its own.
 
 **At elaboration time:**
 

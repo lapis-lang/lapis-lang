@@ -668,11 +668,11 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   checks the pairing's _shape_ — the target must name a declared operation, and a second map
   claiming the same partner is `duplicate-inverse`; a **mutual** claim (`a` says `inverse: #b`, `b`
   says `inverse: #a`) is one pair stated twice and is accepted. The round trip itself is the core's
-  `inverse` law (`lc.md` §7.2), which is implemented and screens correctly; **no surface pass
-  installs it**, because the surface installs no laws until `properties:` has a production
-  (`overview.md` §12.35, [#122](https://github.com/lapis-lang/lapis-lang/issues/122)). That key is
-  the path every surface law arrives through, so the wiring belongs with it, not here (`overview.md`
-  §12.40).
+  `inverse` law (`lc.md` §7.2), which is implemented and screens correctly; the surface now
+  **installs** the claim as `asserted` (`elaboration.md` §6.1), but no surface pass runs the screen
+  yet, so it is recorded evidence rather than a discharged axiom (`overview.md` §12.35,
+  [#122](https://github.com/lapis-lang/lapis-lang/issues/122)). Running the screen belongs with the
+  law-checking pass, not here (`overview.md` §12.40).
 - **Ratified: application is call-by-value.** Totality removes the classical motive for call-by-name
   (no well-typed argument can diverge), and the two surviving pressures both point to CBV: the cost
   algebra is intensional over evaluated arguments (`cost.ts` —
@@ -1362,7 +1362,74 @@ things. The exemption is gone, so a prefixed read anywhere is judged by its two 
 **A note for the next head kind.** The question to ask is never "did the author choose this name?"
 but "is this position a binder list?" Every production left of `->` is, so every one marks.
 
-## Citing the specification## Citing the specification
+## A law is a spec key, not a nested list
+
+`properties:` was the one construct in the surface with **no working spelling**. `elaboration.md`
+§6.1 taught `properties: (associative, commutative, identity: e)`, and the grammar admitted that
+text only as an ordinary parenthesised **expression** — a `paren` over an `opRef` for one claim, a
+`binop ","` for two. Neither is read by any pass, so the declaration elaborated to the same term as
+one with no laws at all. Everything else about the form failed outright: `(a, b)` needs a space on
+both sides of the comma, `(identity: Zero)` has no production, and the corpus's own flagship
+declaration did not parse.
+
+**The decision: a law is a claim key in the spec record.** There is no `properties` key and no law
+list inside one:
+
+```lapis
+fold add <in: Self, out: Self, associative, commutative, identity: Zero>
+fold multiply <in: Self, out: Self, distributive: #add>
+```
+
+This deletes the construct rather than relocating it, and it was the smallest possible change
+because **the grammar already worked this way**. `specEntryProd` dispatches on the key and an
+unrecognised key falls through to an expression, so all of the above already parses; what was
+missing was a pass that reads the keys and a rule that closes the set. Measured on the eight kinds,
+the three `SpecEntry` shapes are exactly the three law shapes: a flag (`flag`) for `associative`,
+`commutative`, `idempotent`, `involutory`; a term (`expr`) for `identity` and `absorbing`; an
+operation (`ref`) for `distributive` and `inverse`. So a law set needs no AST node of its own.
+
+**Rejected: a delimiter that marks the list.** `properties: (…)` cannot be repaired — a parenthesis
+is grouping in this language, so `(commutative)` is an expression by the language's own rule, and
+keeping it would give one token two readings. Square brackets would work and are **pure sugar**: a
+fence-by-fence measurement finds `[…]` in eight places, **none inside a `lapis` fence** (they are
+prose and pseudo-notation), against twelve real `(…)` sites. Brackets are also core syntax (`t[τ]`,
+`surface-grammar.md` §2.3), so the surface would be borrowing a token to mean something the core
+never says. A delimiter here is a spelling in search of a construct that already parses.
+
+**Rejected: keep `properties:` as a deprecated alias.** Two spellings for one concept need a
+preference order, a deprecation window and a diagnostic for the day they disagree. `properties` is
+not a keyword, so retiring it costs one resolution rule and no lexer change.
+
+**Order carries no meaning, and that is now the rule for the whole record.** Each key is looked up
+by name rather than by position (`elaboration.md` §6.1), so a law's place in the record says nothing
+about its meaning. The consequence is that the record cannot use position to say "the laws come
+first", and it should not try: `out:` before `in:` is already accepted, and a rule that one key kind
+may only appear after another would be a second, positional notion of well-formedness that nothing
+else in the record uses.
+
+**The set of keys is closed, and one rule closes it.** `in`, `out`, `aux`, `para`, `histo`,
+`inverse` and the eight law names are the whole set; anything else is `unknown-spec-key` naming the
+closest declared key. This is the part that was `§12.35`'s real width: before the rule, **any** key
+was accepted and dropped, so `bogusKey` and `properties: (commutative)` were the same defect and
+neither produced a diagnostic. A retired `properties` is now caught by the same rule, which is why
+it needs no special case.
+
+- **Cost: a law name shares the record's one namespace.** `inverse` was already in both — a spec key
+  naming a map's partner, and `laws.ts`'s `inverse` kind — so this makes an existing coincidence the
+  rule rather than an exception. The closure check is what keeps a misspelt law from being read as a
+  law-shaped claim.
+- **An operation argument keeps its `#`.** The corpus writes `distributive: #add` and
+  `inverse: #map1` almost everywhere, and `#name` is the reference form a spec record already uses
+  for `aux:`. A bare name is not a second spelling: `specValue` builds a **reference** for a key
+  that takes one, so `distributive: add` does not parse at all — the shape follows from the law, not
+  from a delimiter the author chose. `spec_keys.ts` is the one list that decides which shape a key
+  takes, and both the grammar and the resolver read it.
+- **A reference-taking key must have a value.** `aux` is the one key that is both a scheme opt-in
+  and a reference, so a bare occurrence would otherwise be the single place where "this key names an
+  operation" goes unchecked. It is `invalid-law` instead, and the scheme opt-in for a fold with no
+  companion is spelled the same way every other absent claim is: by not writing the key.
+
+## Citing the specification
 
 A section number is not a citation unless it names its document. `_docs/theory/` has **six** `§2.4`
 headings — `lc.md`'s _Contexts_, `surface-grammar.md`'s _Literals_, `surface-syntax.md`'s _Railroad

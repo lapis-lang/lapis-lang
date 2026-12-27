@@ -19,12 +19,17 @@ import {
     Field,
     Nothing,
     NothingType,
+    TypeEnv,
     type TypeSlot,
     Variant,
 } from "../core/types.ts"
 
 import {
+    isLawKind,
     isSubtype,
+    LawDeclarationError,
+    type LawKind,
+    LawRegistry,
     LCTypeCheck,
     OP_NAME_SIGIL,
     OpDeclarationError,
@@ -289,8 +294,15 @@ export interface ElaborationError {
      * nothing is installed, but the *reason* stays this one because the message
      * already carries the distinction and widening the vocabulary is
      * `overview.md`'s diagnostics work, not this pass's.
+     *
+     * `invalid-law` — the operation's spec record claims a law the law machinery
+     * rejects: an argument of the wrong shape, or a claim whose arity contradicts
+     * the operation it is stated over (`elaboration.md` §6.1 step 1). Unlike the
+     * two above, the operation still installs — a rejected *claim* says nothing
+     * about the definition, and withholding the operation would make every later
+     * body calling it fail as undeclared.
      */
-    readonly reason: "not-well-formed" | "unevaluated-contract"
+    readonly reason: "not-well-formed" | "unevaluated-contract" | "invalid-law"
     /** The operation whose elaboration failed. */
     readonly operation: string
     readonly message: string
@@ -313,6 +325,17 @@ export interface ElaborationResult {
      * why.
      */
     readonly opRegistry: OpRegistry
+    /**
+     * `E`, populated with the law claims that were accepted — in declaration
+     * order.
+     *
+     * A claim the law machinery rejects is absent rather than fatal, the same
+     * per-operation shape `opRegistry` follows: `errors` says which and why, and
+     * the operation the claim was attached to stays in `Ω`. Every entry is
+     * `asserted` — validated structurally, but not yet screened against samples,
+     * which is the law-checking pass's work (`elaboration.md` §6.1 steps 2–3).
+     */
+    readonly laws: LawRegistry
     /** The per-declaration failures, in source order. */
     readonly errors: readonly ElaborationError[]
     /** Whether every declaration elaborated to a well-formed operation. */
@@ -355,8 +378,13 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
     for (const type of types) registry.register(type)
 
     const opRegistry = new OpRegistry()
+    const laws = new LawRegistry()
     const operations: ElaboratedOperation[] = []
     const errors: ElaborationError[] = []
+    // The published instances, for anything rendered outside a declaration's own
+    // arms — a law's term argument names the carrier its construction belongs to,
+    // and that answer comes from this map rather than from a name-keyed guess.
+    const published = publishedHandles(types)
 
     // Operations are declared in source order, so `Ω`'s stratification order is
     // the program's. A fold whose definition references an earlier fold checks
@@ -391,6 +419,21 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
                     message: unevaluatedContractMessage(operation.name, clauses),
                 })
             }
+            // The record's claims go to `E` after the operation is in `Ω`: a law
+            // is stated over an installed operation, and `validateLaw` reads the
+            // signature it just registered. A rejected claim is reported per
+            // operation and leaves the operation itself alone — the definition
+            // and the claim are independent judgements.
+            for (const claim of lawClaimsOf(operation.source, carrierOf(operation), published)) {
+                const reason = installLaw(claim, opRegistry, laws, registry)
+                if (reason !== undefined) {
+                    errors.push({
+                        reason: "invalid-law",
+                        operation: operation.name,
+                        message: reason,
+                    })
+                }
+            }
         }
     }
 
@@ -399,6 +442,7 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
         operations,
         registry,
         opRegistry,
+        laws,
         errors,
         ok: errors.length === 0,
     }
@@ -473,6 +517,112 @@ function installOperation(
         // the message carries only the reason — otherwise every diagnostic reads
         // "operation "x": …" after the caller has already been told which one.
         if (error instanceof OpDeclarationError) return error.reason
+        return error instanceof Error ? error.message : String(error)
+    }
+}
+
+/**
+ * The law claims a declaration's spec record makes, in source order.
+ *
+ * A law is a **claim key** rather than a list inside one
+ * (`design-decisions.md` §"A law is a spec key, not a nested list"), so the
+ * claims are read straight off the record and their argument shape follows from
+ * the kind: a flag law carries nothing, a term-taking law carries an expression,
+ * and an operation-taking law carries a reference. That is the same partition
+ * `laws.ts` publishes (`ARGUMENT_KINDS`, `OPERATION_ARGUMENT_KINDS`), so this
+ * pass does not invent a second one.
+ */
+function lawClaimsOf(
+    source: FoldDecl | MapDecl,
+    carrier: DataType,
+    published: ReadonlyMap<string, Type>,
+): readonly LawClaim[] {
+    const claims: LawClaim[] = []
+    const kinds = new Set<string>()
+    for (const entry of source.spec?.entries ?? []) {
+        if (!isLawKind(entry.key)) continue
+        // A repeated kind is resolution's `duplicate-law`, so this pass takes the
+        // first and moves on: one mistake keeps one message, and installing the
+        // second claim would state an axiom the author was already told about.
+        if (kinds.has(entry.key)) continue
+        kinds.add(entry.key)
+        if (entry.kind === "ref") {
+            claims.push({ kind: entry.key, target: source.name, argument: entry.name })
+        } else if (entry.kind === "expr") {
+            const ctx: RenderCtx = {
+                declName: carrier.name,
+                published,
+                carrier,
+                inBinding: "",
+                unresolvedConstructions: new Set(),
+            }
+            claims.push({
+                kind: entry.key,
+                target: source.name,
+                argument: renderExpr(entry.value, ctx),
+            })
+        } else {
+            claims.push({ kind: entry.key, target: source.name })
+        }
+    }
+    return claims
+}
+
+/** The type whose body declared this operation — `Ω`'s owner, by another name. */
+function carrierOf(operation: ElaboratedOperation): DataType {
+    const first = operation.paramTypes[0]
+    if (first instanceof DataType) return first
+    throw new Error(
+        `elaborate: "${operation.name}" has no data carrier — an operation's first ` +
+            `parameter is the type that declares it (lc.md §2.5)`,
+    )
+}
+
+/** A law claim as the law machinery receives it, before provenance. */
+type LawClaim = {
+    readonly kind: LawKind
+    readonly target: string
+    readonly argument?: string
+}
+
+/**
+ * Validate one claim against `Ω` and install it in `E` as `asserted`.
+ *
+ * `asserted` is the honest tier: the claim has been **validated structurally**
+ * (closed vocabulary, argument shape, arity against the operation's signature,
+ * and — for a term argument — that the term types into the operand carrier) but
+ * not yet screened against samples, which is the law-checking pass's work
+ * (`elaboration.md` §6.1 steps 2–3). Installing it now is what makes a claim
+ * *reachable*; a claim that was never installed could not be screened later
+ * without re-reading the source.
+ *
+ * The type checker is the core's own, the same judgement `Ω` uses — a term
+ * argument naming no declared variant is caught here as `does not type-check`
+ * rather than installed as text nothing can evaluate.
+ *
+ * Returns `undefined` on success, or the reason `validateLaw` gave.
+ */
+function installLaw(
+    claim: LawClaim,
+    opRegistry: OpRegistry,
+    laws: LawRegistry,
+    registry: TypeRegistry,
+): string | undefined {
+    try {
+        // The checker is the core's own, so a term argument is judged by the same
+        // implementation that types the operation it belongs to. It is built per
+        // call to see the `Ω` accumulated so far, which is the context a term
+        // naming an operation needs.
+        laws.declareLaw(claim, opRegistry, "asserted", {
+            checkSource: (source) =>
+                [
+                    ...new LCTypeCheck().setRegistry(registry).setOpRegistry(opRegistry)
+                        .parseWith(source, new TypeEnv()),
+                ][0],
+        })
+        return undefined
+    } catch (error) {
+        if (error instanceof LawDeclarationError) return error.reason
         return error instanceof Error ? error.message : String(error)
     }
 }
@@ -789,7 +939,7 @@ function elaborateFold(
     }
 
     const ctx: RenderCtx = {
-        decl,
+        declName: decl.name,
         published,
         carrier: self,
         inBinding: emittedInBinding(fold, self),
@@ -1104,7 +1254,7 @@ function elaborateMap(
         }
     }
     const ctx: RenderCtx = {
-        decl,
+        declName: decl.name,
         published,
         carrier,
         constructionCarrier: resultType,
@@ -1533,8 +1683,15 @@ function declaredSpecType(
 }
 /** What the renderer needs besides the expression: the program's declared types. */
 interface RenderCtx {
-    /** The enclosing declaration, for `Family`/`Self` in expression position. */
-    readonly decl: DataDecl
+    /**
+     * The declaring type's name, for `Family`/`Self` in expression position.
+     *
+     * A name rather than the declaration is all this context needs, and the
+     * narrower shape is what lets a spec-record term render with the same
+     * rules: a law's argument belongs to the declaring type but not to any one
+     * operation's arms.
+     */
+    readonly declName: string
     /** The program's published types, for a construction's declared field order. */
     readonly published: ReadonlyMap<string, Type>
     /**
@@ -1814,7 +1971,7 @@ function coreSpelling(name: Name, ctx: RenderCtx, qualifier?: string): string {
         if (name.text === "in") return ctx.inBinding
         return name.text
     }
-    if (name.text === "Family" || name.text === "Self") return ctx.decl.name
+    if (name.text === "Family" || name.text === "Self") return ctx.declName
     if (ctx.alias !== undefined && name.text === ctx.alias.name) return ctx.alias.as
     return coreLegalName(name.text)
 }
