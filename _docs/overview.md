@@ -870,8 +870,13 @@ fold pop <para, out: List>
     ensures @self @old @result -> result size = old size - 1
 
     Empty -> Error signal: "Cannot pop empty stack"
-    Push :value :rest -> value , @old rest
+    Push :value :rest @old -> @old rest
 ```
+
+> **Illustrative.** `@old` names the pre-call snapshot and `@old rest` reads the raw tail beneath
+> it, so the body is a projection rather than a pair: there is no declared `,` operation to build
+> one with, and `out: List` names the carrier. `Error` is undeclared (it arrives with the contracts
+> stage), so the `Empty` arm does not elaborate.
 
 ([spec §5.1](./theory/surface-syntax.md#5-foldunfoldmapmerge-declarations))
 
@@ -1008,7 +1013,7 @@ data Stack
 
     fold pop <para, out: Stack>
         Empty -> Empty
-        Push :value :rest -> value , @old rest
+        Push :value :rest @old -> @old rest
 
     unfold FromArray <in: List>
         Empty :arr -> arr isEmpty
