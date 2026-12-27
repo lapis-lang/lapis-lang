@@ -890,10 +890,15 @@ data Quadratic
     fold roots <aux: #discriminant, out: QuadraticRoots>
         demands @self -> self hasRealRoots
 
-        Coeffs :a :b :c -> Roots
+        Coeffs :a :b :c @aux -> Roots
             plus: (((b negate) + ((@aux discriminant) sqrt)) / (2 * a))
             minus: (((b negate) - ((@aux discriminant) sqrt)) / (2 * a))
 ```
+
+> **Illustrative.** `Float`, `negate` and `sqrt` are neither declarable nor declared (`overview.md`
+> §12.18, #119), so this example resolves no further than its annotations. The arm head is what the
+> rule requires: `@aux` sits beside the fields because the body reads `(@aux discriminant)`, and the
+> fold's `<aux: …>` key makes the companion _available_ without making it readable (§2.9).
 
 Two details in that snippet are load-bearing rather than stylistic. `b negate` is a **suffix** send,
 never `- b`: a symbol at the start of a token introduces data, so `-3` is one `Int` token (the

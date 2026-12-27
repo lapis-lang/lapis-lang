@@ -14,6 +14,7 @@ import {
     type Expr,
     type FoldDecl,
     type MapDecl,
+    resolveProgram,
     SurfaceParse,
     type VariantDecl,
 } from "../src/index.ts"
@@ -171,6 +172,45 @@ function offending(
 ): string[] {
     return regions.filter((r) => rule.test(r.text)).map((r) => r.path)
 }
+
+/**
+ * Every resolution failure the corpus produces, keyed `path:reason`, with the
+ * offending message for the reasons this file pins.
+ *
+ * This is the gate a spelling rule cannot be: `surface-grammar.md` §2.9's
+ * requirement that a scheme read be declared in the arm head is not a text
+ * pattern — `(@aux d)` is correctly marked and still wrong when the head does not
+ * declare `@aux`. Only the resolver can answer it, so the corpus is parsed and
+ * resolved here.
+ *
+ * The corpus does not resolve as a whole: most fences are fragments with no
+ * enclosing `data`, and the prelude's `Int`/`String`/`Float` are undeclared
+ * (`overview.md` §12.18). What is pinned is the **set** of failures — a fence that
+ * starts failing for a new reason is an unrecorded doc change.
+ */
+function resolutionFailures(): {
+    counts: Map<string, number>
+    schemeReads: string[]
+} {
+    const counts = new Map<string, number>()
+    const schemeReads: string[] = []
+    for (const region of lapisRegions()) {
+        const program = new SurfaceParse().parseProgram(`${region.text}\n`)
+        if (program === undefined) continue
+        for (const error of resolveProgram(program).errors) {
+            const key = `${region.path}\u0000${error.reason}`
+            counts.set(key, (counts.get(key) ?? 0) + 1)
+            if (SCHEME_READ.test(error.message)) schemeReads.push(region.path)
+        }
+    }
+    return { counts, schemeReads }
+}
+
+/**
+ * The resolver's scheme-read rejection: a body reads `@aux`/`@old`/`@prev` that
+ * the arm's head does not declare.
+ */
+const SCHEME_READ = /is not declared by this arm's head/
 
 /** Whether a program parses. */
 function parses(source: string): boolean {
@@ -1285,3 +1325,69 @@ Deno.test("corpus: no doc teaches a bare clause head", () => {
             "takes the `:` marker (`surface-grammar.md` §4.5): " + offenders.join(", "),
     )
 })
+
+Deno.test("corpus: no fence reads a machinery name its arm head does not declare", () => {
+    // This is the rule a spelling regex cannot state. `(@aux d)` is correctly
+    // marked; it is still a rejection when the head does not declare `@aux`. So
+    // the corpus is resolved and the resolver's own verdict is read, rather than
+    // the source being searched for a pattern that looks like the mistake.
+    //
+    // The corpus does not resolve as a whole — most fences are fragments, and the
+    // prelude's numeric names are undeclared — so only this one reason is
+    // asserted absent. A regression in any other reason is a different defect
+    // with its own owner.
+    const { schemeReads } = resolutionFailures()
+    assertEquals(
+        [...new Set(schemeReads)],
+        [],
+        "an arm reads `@old`/`@prev`/`@aux` without declaring it in its head, so the " +
+            "fence teaches a spelling the resolver rejects (`surface-grammar.md` §2.9) — " +
+            "write the read beside the arm's fields:",
+    )
+})
+
+Deno.test("corpus: resolution produces a stable set of failures", () => {
+    // The companion to the rule above, and the reason it can be trusted: a fence
+    // that stops resolving, or starts failing a new way, is a doc change nobody
+    // recorded. Pinning the counts rather than the `ok` verdict is deliberate —
+    // the corpus is mostly fragments, so `ok` is false almost everywhere and
+    // says nothing.
+    const { counts } = resolutionFailures()
+    const total = [...counts.values()].reduce((a, b) => a + b, 0)
+    // A floor, so a walk that resolved nothing cannot pass as a clean corpus.
+    assertGreater(total, 100, `only ${total} resolution failures were collected`)
+    // Aggregate by reason: the *site* is what moves when a fence is edited, but a
+    // reason appearing or disappearing is a language change.
+    const byReason = new Map<string, number>()
+    for (const [key, n] of counts) {
+        const reason = key.split("\u0000")[1]!
+        byReason.set(reason, (byReason.get(reason) ?? 0) + n)
+    }
+    assertEquals(
+        [...byReason.entries()].map(([reason, n]) => `${reason}=${n}`).sort(),
+        EXPECTED_RESOLUTION_FAILURES,
+    )
+})
+
+/**
+ * The reasons the corpus resolves with, and how many times each occurs.
+ *
+ * Keyed by reason alone because the *site* is what moves: a fence edited on one
+ * line renumbers nothing, but a reason appearing or disappearing is a language
+ * change. `unknown-type` dominates because the prelude's `Int`, `String`, `Char`
+ * and `Float` are taught and undeclared (`overview.md` §12.18).
+ *
+ * `unknown-operation` is the count that moved when the two fences that declared a
+ * companion in their spec record but read it without declaring it in the arm head
+ * were corrected — that rejection is an `unknown-operation`, so the three entries
+ * it produced left this table with the fix.
+ *
+ * When this table changes, say in the commit which document changed and why.
+ */
+const EXPECTED_RESOLUTION_FAILURES = [
+    "arity-mismatch=1",
+    "invalid-field-type=1",
+    "unknown-constructor=1",
+    "unknown-operation=45",
+    "unknown-type=66",
+]
