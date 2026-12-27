@@ -8,12 +8,18 @@
 >
 > **Implementation status.** What runs is `data`, a fold declared in its body, construction, and the
 > reference/application/message-chain forms — §3.1 and §2.1–§2.5's literal, reference,
-> function-value and selector rules. Everything else in this document (the other five declaration
-> forms, `map`/`merge`/`scan`, contracts, properties, `<para>`/`<histo>`/`<aux>`, `<:`) is the
-> intended translation and has no surface production yet. `surface-grammar.md` §5 is the
-> authoritative implementation table; where a section here says more than that table, this document
-> is stating the target. Sections whose target is unreachable are marked where the gap is a
-> surprise.
+> function-value and selector rules — together with a `<para>` fold that reads `@old`, whose reads
+> encode to terms the core accepts (§4.1). Everything else here (the other five declaration forms,
+> `map`/`merge`/`scan`, contracts, properties, `<histo>`/`<aux>`, `<:>`) is the intended translation
+> and has no surface production yet. `surface-grammar.md` §5 is the authoritative implementation
+> table; where a section here says more than that table, this document is stating the target. A
+> section whose target is unreachable is marked where the gap is a surprise.
+>
+> **A rule change owns a corpus re-check.** The examples in this document are part of the corpus
+> `test/surface_grammar.test.ts` checks, and that check is what catches a section whose prose moved
+> ahead of its examples — the defect this document's own `<para>` guidance illustrated
+> (`overview.md` §12.118). Stating a rule here means updating the examples that show it, and the
+> corpus resolution verdict is the evidence that the two agree.
 
 ## 1. Elaboration Principles
 
