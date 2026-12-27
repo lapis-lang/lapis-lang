@@ -642,10 +642,13 @@ inherited observer at a narrower type, and each carrier answers with its own. `S
 specific type the scrutinee inhabits" rule would agree with this one; the scrutinee's own
 declaration is the only reading that does.
 
-A `T` that declares no such observer is ill-typed, not inherited-from: `e.oₖ` asks `T` for `oₖ`, and
-a codata value is observed through its own behavior. The single exception is `⊥` (`Nothing`), which
-declares nothing and which `S-Bot` puts below every type, so an observation of `⊥` has every
-carrier's behavior available; its result is `⊥` (§3.1, nothing propagation).
+A `T` that declares no such observer of its own **inherits** one only from its parent chain: a
+codata child's behavior includes its parent's observers (`allObservers` walks the chain), so `e.oₖ`
+on a child is the inherited `oₖ`, read at the child's type. An observer its lineage does not declare
+at all is ill-typed — a name no ancestor declares has no behavior to observe. `⊥` (`Nothing`) is the
+one type outside that rule: it declares nothing and `S-Bot` puts it below every type, so an
+observation of `⊥` has every carrier's behavior available, and its result is `⊥` (§3.1, nothing
+propagation).
 
 ### 5.4 Unfold (anamorphism — codata introduction)
 
