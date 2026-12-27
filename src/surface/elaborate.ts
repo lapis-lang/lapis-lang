@@ -50,6 +50,188 @@ import type {
     SurfaceProgram,
 } from "./ast.ts"
 
+import { declaredCompanion, declaredSchemes, type SchemeRead } from "./schemes.ts"
+
+/**
+ * The recursion scheme a fold declares, elaborated to the encoding its emission
+ * needs.
+ *
+ * A `<para>` fold's σ is not its declared `out:` — it is a **pair** of that
+ * result and the raw subterm, because a paramorphism's handler sees both the
+ * already-folded child and the child itself (`elaboration.md` §4.1; `lc.md` §5.2's
+ * bottom-up rule is why the two differ). The core has no product type
+ * (`lc.md` §2.1), so the pair is a **declared** single-variant data type, minted
+ * here rather than written in the source because it is an encoding, not
+ * something an author declares.
+ */
+interface Paramorphism {
+    /** The minted `MkPara(res: R, raw: T)` type. */
+    readonly type: DataType
+    /** The projection of the pair's `res` component — the fold's own result. */
+    readonly res: string
+    /** The projection of the pair's `raw` component — what `@old f` denotes. */
+    readonly raw: string
+}
+
+/**
+ * The paramorphism encoding `fold` needs, `undefined` for an ordinary fold, or a
+ * diagnostic when the declared scheme has no encoding.
+ *
+ * **A scheme is refused only where its read is used.** A `<para>` fold that never
+ * writes `@old`, a `<histo>` fold that never writes `@prev`, and an `<aux: #d>`
+ * fold that never writes `@aux d` are all ordinary folds: the key buys an option,
+ * and acting on an unused option would change σ for nothing. Where the read *is*
+ * used there must be an encoding, and `<histo>` and `<aux:>` have none —
+ * `elaboration.md` §4.2 does not state a history stream's base case, and `@aux d`
+ * names a companion operation where every other read names a field, so "the
+ * companion's result at `f`" has no meaning when an arm has several recursive
+ * fields.
+ *
+ * **A `<para>` fold must declare `out:`.** The pair's `res` slot is typed at the
+ * fold's result, and an omitted `out:` is *inferred from the emitted term* — so
+ * the pair would have to exist before the inference that types its own slot ran.
+ * Requiring the declaration breaks the cycle at the point an author can resolve
+ * it, and the corpus's own examples all declare it.
+ *
+ * `taken` is the set of type names the program already publishes. The pair is
+ * minted into that namespace, so a program declaring the name must be told
+ * rather than have its declaration replaced (registration is final, and it
+ * throws).
+ */
+function paramorphismShape(
+    fold: FoldDecl,
+    carrier: DataType,
+    declared: Type | undefined,
+    taken: ReadonlySet<string>,
+): Paramorphism | string | undefined {
+    const schemes = declaredSchemes(fold.spec)
+    if (schemes.size === 0) return undefined
+    const used = (read: SchemeRead) => usesScheme(fold, read)
+    if (schemes.has("prev") && used("prev")) {
+        return `\`fold ${fold.name}\` declares \`<histo>\` and reads \`@prev\`, which has no ` +
+            `encoding: \`@prev f\` needs a history stream and \`elaboration.md\` §4.2 does not ` +
+            `state the stream's base case — declare \`<para>\` or drop the read`
+    }
+    const companion = declaredCompanion(fold.spec)
+    if (companion !== undefined && used("aux")) {
+        return `\`fold ${fold.name}\` declares \`<aux: #${companion}>\` and reads \`@aux ` +
+            `${companion}\`, which is deferred: a zygomorphism's σ pairs this fold's result ` +
+            `with the companion's, and \`@aux ${companion}\` names the companion rather than ` +
+            `a field of the arm — declare \`<para>\` alone for now`
+    }
+    if (!used("old")) {
+        // The read this key buys is never written, so there is nothing to encode
+        // and the fold is an ordinary one. Resolution already accepts the key.
+        return undefined
+    }
+    if (declared === undefined) {
+        return `\`fold ${fold.name}\` declares \`<para>\` and reads \`@old\`, so its result ` +
+            `component is the pair's \`res\` slot — and that slot cannot be typed until the ` +
+            `result is known. Declare \`out:\``
+    }
+    // One pair per fold, named after the fold so two paramorphisms in one
+    // program cannot share it: a pair's `res` slot is typed at THIS fold's
+    // result, so a shared pair would be right for one and wrong for the other.
+    // The author's namespace is what that name lands in, so it is checked before
+    // the type is built.
+    const pair = `Para_${fold.name}_${carrier.name}`
+    if (taken.has(pair)) {
+        return `\`fold ${fold.name}\` needs the type \`${pair}\` to encode its \`<para>\`, ` +
+            `and the program already declares that name — rename the declaration or the fold`
+    }
+    const type = DataType.define(pair).addVariant(
+        new Variant("MkPara", [
+            new Field("res", declared),
+            new Field("raw", carrier),
+        ]),
+    ).build()
+    const project = (field: string) => `(\\q:${pair}. fold [${pair}] q { MkPara(r s) -> ${field} })`
+    return { type, res: project("r"), raw: project("s") }
+}
+
+/**
+ * The render context's paramorphism view: the `raw` projection, and which arm
+ * binders hold a pair.
+ *
+ * A recursive binder holds the pair, so `@old f` projects its `raw` component;
+ * any other binder already holds its field's value, so `@old f` is that binder.
+ * One helper because the emission and the per-arm checks must agree — a body
+ * rendered one way and typed another is the disagreement that lets a wrong arm
+ * reach the whole-definition verdict.
+ */
+function pairReading(
+    pair: Paramorphism,
+    arms: readonly CaseArm[],
+    ctx: RenderCtx,
+): NonNullable<RenderCtx["paramorphism"]> {
+    const held = new Map<string, boolean>()
+    for (const arm of arms) {
+        const variant = declaringVariant(arm, ctx)
+        const binders = armBinderNames(arm, variant)
+        for (let i = 0; i < binders.length; i++) {
+            held.set(binders[i]!, variant.fields[i]?.type instanceof FamilyType)
+        }
+    }
+    return { raw: pair.raw, held }
+}
+
+/** The pair fold an arm set becomes, with `@old f` read as the raw component. */
+function pairFold(
+    pair: Paramorphism,
+    arms: readonly CaseArm[],
+    ctx: RenderCtx,
+    carrier: DataType,
+): string {
+    const read = { ...ctx, paramorphism: pairReading(pair, arms, ctx) }
+    const handlers = arms.map((arm) => {
+        const variant = declaringVariant(arm, ctx)
+        const binders = armBinderNames(arm, variant)
+        const body = renderExpr(arm.body, read)
+        // Each arm returns the pair: the author's body is the `res` component,
+        // and the `raw` component is the subterm this arm's variant rebuilt from
+        // its children's raw components (`elaboration.md` §4.1's pair, kept in
+        // step with `lc.md` §5.2's bottom-up rule — a recursive binder holds the
+        // pair, so its raw half is projected out rather than the binder itself).
+        const raw = variant.fields.map((field, i) =>
+            field.type instanceof FamilyType ? `(${pair.raw} ${binders[i]})` : binders[i]!
+        )
+        const rawNode = `${OP_NAME_SIGIL}${carrier.name} ${arm.head.variant}(${raw.join(", ")})`
+        return `${arm.head.variant}(${binders.join(" ")}) -> ` +
+            `${OP_NAME_SIGIL}${pair.type.name} MkPara(${body}, ${rawNode})`
+    })
+    return `fold [${carrier.name}] e { ${handlers.join(", ")} }`
+}
+
+/**
+ * Whether a scheme read (`old f`, `prev f`, `aux d`) occurs in a body.
+ *
+ * The pair is minted only when the read is used: a `<para>` fold that never
+ * writes `@old` is an ordinary fold whose author asked for the option, and
+ * changing its σ would change the meaning of its arms for nothing.
+ */
+function usesScheme(fold: FoldDecl, read: SchemeRead): boolean {
+    return fold.arms.some((arm) => containsRead(arm.body, read))
+}
+
+/** Whether `expr` mentions the read `old f` / `prev f` / `aux d`. */
+function containsRead(expr: Expr, read: SchemeRead): boolean {
+    switch (expr.kind) {
+        case "ref":
+            return expr.name.space === "machine" && expr.name.text.startsWith(`${read} `)
+        case "binop":
+            return containsRead(expr.lhs, read) || containsRead(expr.rhs, read)
+        case "call":
+            return containsRead(expr.receiver, read) ||
+                expr.parts.some((p) => containsRead(p.value, read))
+        case "construction":
+            return expr.fields.some((f) => containsRead(f.value, read))
+        case "paren":
+            return containsRead(expr.inner, read)
+        default:
+            return false
+    }
+}
+
 // ── Result ───────────────────────────────────────────────────────────────────
 
 /** A `fold` declaration elaborated to an operation definition. */
@@ -670,9 +852,37 @@ function elaborateFold(
         }
     }
     const parameters = hasParameter ? [ctx.inBinding] : []
-    const definition = lambdaChain(decl.name, parameters, paramTypes.slice(1)) +
-        `fold [${decl.name}] e { ${handlers.join(", ")} }`
     const declared = declaredSpecType(fold, "out", decl.name, published)
+    const plainDefinition = lambdaChain(decl.name, parameters, paramTypes.slice(1)) +
+        `fold [${decl.name}] e { ${handlers.join(", ")} }`
+    // A paramorphism's σ is a PAIR of this fold's result and the raw subterm
+    // (`elaboration.md` §4.1), so its definition is the pair fold projected to
+    // the first component. Every other fold emits unchanged.
+    const scheme = paramorphismShape(
+        fold,
+        self,
+        declared,
+        new Set(published.keys()),
+    )
+    if (typeof scheme === "string") {
+        return {
+            name: fold.name,
+            paramTypes,
+            definition: "",
+            resultType: declared ?? Any,
+            source: fold,
+            error: scheme,
+        }
+    }
+    // The pair must be registered before anything type-checks the definition or
+    // an arm: both resolve the pair type through the registry, and the
+    // projections name it. `elaborateProgram` copies the program's own types
+    // first, so this adds to the registry without joining the published list.
+    if (scheme !== undefined) registry.register(scheme.type)
+    const definition = scheme === undefined
+        ? plainDefinition
+        : lambdaChain(decl.name, parameters, paramTypes.slice(1)) +
+            `${scheme.res} ((${pairFold(scheme, arms, ctx, self)}))`
     const shape = { name: fold.name, paramTypes, definition, source: fold }
     // A construction the emitter could not name a carrier for is reported before
     // anything else: the emitted term already means whatever the core's index
@@ -684,12 +894,22 @@ function elaborateFold(
     // registry the body's own names resolve against. σ seeds at the carrier for
     // the omitted-`out:` inference, which reads agreement rather than a
     // declaration.
+    //
+    // A paramorphism's σ is the PAIR, so the render context the per-arm checks
+    // use must be the one that rewrites `@old` — otherwise `@old f` has no core
+    // spelling, the arm cannot be typed, and the check silently declines
+    // (`armBodyType` returning `undefined`) instead of naming the arm that
+    // disagreed.
+    const readCtx = scheme === undefined
+        ? ctx
+        : { ...ctx, paramorphism: pairReading(scheme, arms, ctx) }
     const context: FoldContext = {
         registry,
         carrier: self,
         substitution: self,
         parameterTypes: paramTypes.slice(1),
-        render: ctx,
+        render: readCtx,
+        pair: scheme?.type,
     }
 
     // An undeclared `out:` is the LUB of the arm bodies' types — which is what
@@ -1125,13 +1345,22 @@ function armBodyType(arm: CaseArm, context: FoldContext): Type | undefined {
     // A recursive field arrives already folded, so it is σ here. The same list is
     // the lambda chain's annotations and the declared parameters, so
     // `peelDeclaredParameters` sees them agree and the residue is the body's type.
+    //
+    // Under a paramorphism a recursive binder holds the **pair**, not σ: the body
+    // may read `@old` from it, and the rewrite in `renderReference` projects it.
+    // Annotating it with the result type instead would give the projection a
+    // non-pair argument, so the arm could not be typed and the per-arm check
+    // would decline instead of naming the arm that disagreed.
+    const recursive = context.pair ?? context.substitution
     const fieldTypes = variant.fields.map((field) =>
-        field.type instanceof FamilyType ? context.substitution : field.type
+        field.type instanceof FamilyType ? recursive : field.type
     )
     const binders = armBinderNames(arm, variant).map((name, i) => `\\${name}:${fieldTypes[i]}. `)
     const parameters = context.parameterTypes.map((type) =>
         `\\${context.render.inBinding}:${type}. `
     )
+    // The body renders to the arm's `res` component either way: the pair is
+    // wrapped around it at emission, and the declared `out:` is that component.
     const body = renderExpr(arm.body, context.render)
     const peeled = new LCTypeCheck().setRegistry(context.registry)
         .peelDeclaredParameters(
@@ -1158,6 +1387,13 @@ interface FoldContext {
     readonly substitution: Type
     readonly parameterTypes: readonly Type[]
     readonly render: RenderCtx
+    /**
+     * The pair a paramorphism's recursive binders hold, when the fold's σ is one.
+     *
+     * Absent for an ordinary fold; present for a `<para>` fold whose arms read
+     * `@old`, where it replaces `substitution` as a recursive binder's type.
+     */
+    readonly pair?: DataType
 }
 
 /** The diagnostic for an omitted `out:` whose arms have no common type. */
@@ -1352,6 +1588,22 @@ interface RenderCtx {
      * what the author called the value.
      */
     readonly alias?: { readonly name: string; readonly as: string }
+    /**
+     * The paramorphism encoding this fold's arms render under, when it declares
+     * `<para>` and a body reads `@old`.
+     *
+     * A scheme read has no core spelling (`lc.md` §2.2 has no `snd`), so the
+     * emitter rewrites `@old f` into the pair's `raw` component. **Not every
+     * binder holds a pair**: `@old f` names the value bound at `f` before
+     * folding, which for a recursive field is the pair's second component and
+     * for any other field is the field's value itself — so `held` records which
+     * binders are recursive, and the others render as themselves.
+     */
+    readonly paramorphism?: {
+        readonly raw: string
+        /** Per arm binder name, whether that binder holds the pair. */
+        readonly held: ReadonlyMap<string, boolean>
+    }
 }
 
 /**
@@ -1505,6 +1757,37 @@ function renderCall(
 }
 
 /**
+ * A `ref` — an ordinary name, or a recursion-scheme read when the fold's arms
+ * render under a paramorphism.
+ *
+ * `@old f` is the one machine read with an encoding: it denotes the value `f`
+ * held before folding. For a recursive field that value is the pair's `raw`
+ * component; for any other field the binder already holds it, because a fold
+ * substitutes σ only for the recursive positions (`lc.md` §5.2). There is no core
+ * form for the read itself, so emitting it verbatim produces text the core
+ * rejects as one `not-well-formed` naming neither the read nor the arm.
+ *
+ * The operand is an arm **binder**, so the emitted form is built from the
+ * binder's core spelling — which is the same name the handler binds, since the
+ * render context's arm already chose it (`armBinderNames`).
+ */
+function renderReference(name: Name, ctx: RenderCtx): string {
+    if (ctx.paramorphism !== undefined && name.space === "machine") {
+        const read = name.text.match(/^old (.+)$/)
+        if (read !== null) {
+            const binder = coreLegalName(read[1]!)
+            // A caller that supplied no `held` map cannot tell the two apart; it
+            // is a resolved program's arm, so every binder is one or the other
+            // and the read's own binder is the only name that can answer.
+            return ctx.paramorphism.held.get(binder) === true
+                ? `(${ctx.paramorphism.raw} ${binder})`
+                : binder
+        }
+    }
+    return coreSpelling(name, ctx)
+}
+
+/**
  * **The only place a surface name becomes emitted text.**
  *
  * Every name in a resolved surface program carries its namespace (`Name`), and
@@ -1560,7 +1843,7 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
         case "lit":
             return primary.text
         case "ref":
-            return coreSpelling(primary.name, ctx)
+            return renderReference(primary.name, ctx)
         case "variantRef": {
             // A zero-field variant is a *construction* in the core, not a bare
             // name: `Empty` in the core's syntax is a variable reference, and

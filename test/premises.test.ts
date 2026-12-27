@@ -324,6 +324,61 @@ Deno.test("T-Fold: a recursive fold of non-carrier result types as that result",
     )
 })
 
+// ── T-Fold: a nested fold locates its own body ───────────────────────────────
+//
+// The fixpoint re-parses each handler body from `_input` at the captured
+// span, and `_forward` slices `_input` with that span. A span captured during a
+// re-parse is relative to the re-parsed SUBSTRING, so without a base offset a
+// fold nested in another fold's handler slices the outer source at its own
+// relative offsets and re-parses ~6 characters of the outer body — rejecting a
+// term that is well typed. The symptom is that a nested fold is unspellable at
+// all, which is why the paramorphism encoding projects its pair with an inline
+// lambda rather than a nested fold of the pair type.
+
+Deno.test("T-Fold: a fold nested in another fold's handler types", () => {
+    // `foldResult` requires exactly one result, so this also proves the
+    // re-parse produced a type rather than an empty forest.
+    assertEquals(
+        foldResult(
+            "\\e:Nat. fold [Nat] e { Zero() -> fold [Bool] True() { True() -> Zero(), False() -> Zero() }, Succ(p) -> p }",
+        )?.toString(),
+        "(Nat → Nat)",
+    )
+})
+
+Deno.test("T-Fold: a nested fold's own handler bodies are re-parsed too", () => {
+    // The inner fold's ARM BODIES are the spans read by the inner fixpoint, and
+    // they are captured during the outer handler's re-parse — so this is the
+    // case that distinguishes "the inner fold found its scrutinee" from "the
+    // inner fold found its arms". Both must be absolute.
+    assertEquals(
+        foldResult(
+            "\\e:Nat. fold [Nat] e { Zero() -> fold [Bool] True() { True() -> Zero(), False() -> Zero() }, Succ(p) -> p }",
+        )?.toString(),
+        "(Nat → Nat)",
+    )
+    // Two levels: the outermost handler's re-parse captures the middle fold's
+    // span, whose re-parse captures the innermost fold's — each relative to a
+    // different substring without the offset.
+    assertEquals(
+        foldResult(
+            "\\e:Nat. fold [Nat] e { Zero() -> fold [Bool] True() { True() -> fold [Nat] Zero() { Zero() -> Zero(), Succ(q) -> q }, False() -> Zero() }, Succ(p) -> p }",
+        )?.toString(),
+        "(Nat → Nat)",
+    )
+})
+
+Deno.test("T-Fold: a nested fold is still rejected when it is ill-typed", () => {
+    // The negative control: the offset fix must not make a bad inner fold
+    // type. `Succ(True())` is not a `Nat`.
+    assertEquals(
+        typeForestOf(
+            "\\e:Nat. fold [Nat] e { Zero() -> fold [Bool] True() { True() -> Succ(True()), False() -> Zero() }, Succ(p) -> p }",
+        ).size,
+        0,
+    )
+})
+
 // ── T-Unfold: generator exhaustiveness is enforced ───────────────────────────
 
 Deno.test("T-Unfold: non-exhaustive generators are rejected", () => {

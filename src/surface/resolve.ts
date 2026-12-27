@@ -44,6 +44,9 @@ import type {
     SurfaceProgram,
     VariantDecl,
 } from "./ast.ts"
+
+import { declaredSchemes, type SchemeRead } from "./schemes.ts"
+
 // ── Diagnostics ──────────────────────────────────────────────────────────────
 
 /**
@@ -1518,15 +1521,6 @@ function requireOpenFieldType(
 type BodyOwner = "fold-arm" | "map-transform" | "clause" | "other"
 
 /**
- * The recursion schemes a `fold` may declare, each contributing one prefixed read
- * (`surface-grammar.md` §2.9).
- *
- * `aux` is keyed by its read name rather than by its spec key because that is what
- * the body writes: a fold declares `<aux: #d>` and reads `aux d`.
- */
-type SchemeRead = "old" | "prev" | "aux"
-
-/**
  * What a reference's meaning depends on, beyond the scope: the body it sits in,
  * and the schemes the enclosing declaration declares.
  *
@@ -1561,36 +1555,6 @@ const NO_CONTEXT: ReferenceContext = {
     schemes: new Set(),
     declared: new Set(),
     carrier: undefined,
-}
-
-/**
- * The spec key that declares each scheme, paired with the name its read uses.
- *
- * The two differ for one scheme: a fold declares `<histo>` and reads `prev`, and
- * declares `<aux: #d>` while reading `aux d`.
- */
-const SCHEME_SPEC_KEYS: Readonly<Record<SchemeRead, string>> = {
-    old: "para",
-    prev: "histo",
-    aux: "aux",
-}
-
-/**
- * The schemes a declaration's spec record declares.
- *
- * `para` and `histo` are bare flags; `aux` carries the auxiliary fold's name, and
- * the *declaration* is what makes `aux d` readable — the read site names the
- * companion rather than declaring it.
- */
-function declaredSchemes(spec: SpecRecord | undefined): ReadonlySet<SchemeRead> {
-    const schemes = new Set<SchemeRead>()
-    const entries = spec?.entries ?? []
-    for (const [scheme, key] of Object.entries(SCHEME_SPEC_KEYS)) {
-        if (entries.some((entry) => entry.key === key)) {
-            schemes.add(scheme as SchemeRead)
-        }
-    }
-    return schemes
 }
 
 /**
