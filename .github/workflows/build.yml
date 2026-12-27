@@ -21,4 +21,10 @@ jobs:
             - name: Type check
               run: deno check src/index.ts
             - name: Test
-              run: deno test
+              # The flags live in `deno.json`'s `test` task, which is the one
+              # definition of how this suite runs: `--allow-read` for the corpus
+              # rules (they read `_docs/` and `examples/`), `--allow-run` for the
+              # module-graph checks that spawn a fresh process. Spelling them
+              # here instead would let CI and a local run drift, and a corpus rule
+              # without `--allow-read` fails loudly rather than checking nothing.
+              run: deno task test
