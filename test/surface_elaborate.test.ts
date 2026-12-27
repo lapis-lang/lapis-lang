@@ -3050,6 +3050,273 @@ Deno.test("elaborate: a non-carrier size computes by structural recursion", () =
     assertEquals(size("#size(Cons(Zero(), Cons(Zero(), Nil())))"), 2)
 })
 
+// ── Paramorphism (`<para>`) ─────────────────────────────────────────────────
+//
+// A `<para>` fold's handler sees the **raw** subterm beside the folded one, and
+// `@old rest` is the only surface spelling for it (`surface-grammar.md` §2.9).
+// `lc.md` §5.2 makes a `Family` binding the folded result, so the raw subterm is
+// not reachable as the binding itself — the fold's σ becomes a pair
+// (`elaboration.md` §4.1), and the emitted definition is that pair fold projected
+// to its first component.
+
+const PARA_STACK = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold tail <para, out: Stack>
+        Empty -> Empty
+        Push :value :rest @old -> @old rest
+`
+
+Deno.test("elaborate: a paramorphism installs and names its pair", () => {
+    const result = pipeline(PARA_STACK)
+    assertEquals(result.operations.length, 1)
+    assertEquals(result.opRegistry.unique("tail")?.resultType.toString(), "Stack")
+    // The emitted definition is the pair fold projected to `res`, and its σ is
+    // the minted pair — not `Stack`. Naming the pair in the assertion is what
+    // distinguishes "the encoding ran" from "the fold emitted unchanged".
+    const definition = result.operations[0]?.definition ?? ""
+    assert(
+        definition.includes("Para_tail_Stack"),
+        `expected the minted pair in the emission, got: ${definition}`,
+    )
+    assert(
+        definition.includes("MkPara("),
+        `expected arms wrapped in the pair, got: ${definition}`,
+    )
+})
+
+Deno.test("elaborate: `@old f` denotes the RAW subterm, not the folded one", () => {
+    // The load-bearing assertion. `rest` holds the folded sub-stack — which for
+    // a fold into `Stack` is the folded remainder — while `@old rest` is the
+    // subterm itself. `tail` returns the latter, so popping `[1, 2]` must yield
+    // `[2]`: the whole tail, not the fold of it. Asserting the VALUE is what
+    // distinguishes a working paramorphism from a definition that merely
+    // installed.
+    const { registry, opRegistry } = pipeline(PARA_STACK)
+    const pop = (term: string) => {
+        const [value] = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ]
+        if (!(value instanceof VariantVal)) throw new Error("not a variant")
+        return value.renderSource()
+    }
+    assertEquals(pop("#tail(Empty())"), "Empty()")
+    // A one-element stack's raw tail is empty.
+    assertEquals(pop("#tail(Push(Succ(Zero()), Empty()))"), "Empty()")
+    // Two elements: the tail is the SECOND element, still in a stack.
+    assertEquals(
+        pop("#tail(Push(Succ(Zero()), Push(Succ(Succ(Zero())), Empty())))"),
+        "Push(Succ(Succ(Zero())), Empty())",
+    )
+    assertEquals(
+        pop(
+            "#tail(Push(Succ(Zero()), Push(Succ(Succ(Zero())), Push(Succ(Succ(Succ(Zero()))), Empty()))))",
+        ),
+        "Push(Succ(Succ(Zero())), Push(Succ(Succ(Succ(Zero()))), Empty()))",
+    )
+})
+
+Deno.test("elaborate: a `<para>` fold that never reads `@old` is unaffected", () => {
+    // A `<para>` key on a fold whose arms ignore the raw subterm must emit the
+    // plain fold: the key buys an option, and using it changes σ for nothing.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold count <para, out: Nat>
+        Empty -> Zero
+        Push :value :rest -> Succ pred: rest
+`
+    const result = pipeline(source)
+    assertEquals(
+        result.operations[0]?.definition,
+        "\\e:Stack. fold [Stack] e { Empty() -> #Nat Zero(), Push(value rest) -> #Nat Succ(rest) }",
+    )
+})
+
+Deno.test("elaborate: `<histo>` is accepted until `@prev` is read", () => {
+    // The symmetry rule: a scheme key buys an option, and the option costs
+    // nothing until the read is used. A `<histo>` fold whose arms ignore
+    // `@prev` is therefore an ordinary fold, exactly as a `<para>` fold that
+    // ignores `@old` is.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold count <histo, out: Nat>
+        Empty -> Zero
+        Push :value :rest -> Succ pred: rest
+`
+    const result = pipeline(source)
+    assertEquals(
+        result.operations[0]?.definition,
+        "\\e:Stack. fold [Stack] e { Empty() -> #Nat Zero(), Push(value rest) -> #Nat Succ(rest) }",
+    )
+})
+
+Deno.test("elaborate: `<histo>` is reported once `@prev` is read", () => {
+    // Reading `@prev` is what makes σ a history stream, and the stream's base
+    // case is unstated (`elaboration.md` §4.2), so there is no encoding to emit.
+    // The reason names the key rather than the arm, because it is the
+    // declaration that has no encoding.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold count <histo, out: Nat>
+        Empty -> Zero
+        Push :value :rest @prev -> @prev rest
+`
+    assertEquals(resolveProgram(new SurfaceParse().parseProgram(source)!).ok, true)
+    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+    assert(
+        result.errors.some((e) => e.message.includes("<histo>")),
+        JSON.stringify(result.errors.map((e) => e.message)),
+    )
+})
+
+Deno.test("elaborate: `<aux: #d>` is reported once `@aux` is read", () => {
+    // The companion must exist for resolution to accept the key, so the fold is
+    // declared beside it — and elaborating `@aux d` is what has no encoding.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold depth <out: Nat>
+        Empty -> Zero
+        Push :value :rest -> Succ pred: rest
+
+    fold count <aux: #depth, out: Nat>
+        Empty -> Zero
+        Push :value :rest @aux -> @aux depth
+`
+    assertEquals(resolveProgram(new SurfaceParse().parseProgram(source)!).ok, true)
+    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+    assert(
+        result.errors.some((e) => e.message.includes("<aux: #depth>")),
+        JSON.stringify(result.errors.map((e) => e.message)),
+    )
+})
+
+Deno.test("elaborate: `@old` on a non-recursive field is that field's value", () => {
+    // A fold substitutes σ only for the recursive positions (`lc.md` §5.2), so a
+    // non-recursive binder already holds what `@old` names — projecting the
+    // pair's `raw` component out of it would be a type error. `peek` returns
+    // the arm's `Nat` field through `@old`, so the value must be that field.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Box
+    MkBox val: Nat payload: Family
+
+    fold peek <para, out: Nat>
+        MkBox :val :payload @old -> @old val
+`
+    const { registry, opRegistry } = pipeline(source)
+    const [value] = [
+        ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+            .parseWith("#peek(MkBox(Succ(Zero()), MkBox(Zero(), Zero())))", new ValueEnv()),
+    ]
+    if (!(value instanceof VariantVal)) throw new Error("not a variant")
+    assertEquals(value.variantName, "Succ")
+})
+
+Deno.test("elaborate: a minted pair's name may not shadow a declaration", () => {
+    // The pair is minted into the author's type namespace, and registration is
+    // final, so a program declaring the derived name must be told rather than
+    // have `elaborateProgram` throw out of the pass that reports.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Para_pop_Stack
+    Marker
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold pop <para, out: Stack>
+        Empty -> Empty
+        Push :value :rest @old -> @old rest
+`
+    assertEquals(resolveProgram(new SurfaceParse().parseProgram(source)!).ok, true)
+    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+    assertEquals(result.ok, false)
+    assert(
+        result.errors.some((e) => e.message.includes("Para_pop_Stack")),
+        JSON.stringify(result.errors.map((e) => e.message)),
+    )
+})
+
+Deno.test("elaborate: a paramorphism's wrong arm is named, not hidden by its pair", () => {
+    // The per-arm check types an arm's body over σ, and a paramorphism's σ is the
+    // PAIR — so a recursive binder must be annotated with the pair for the body
+    // to type at all. Annotating it with the result instead makes `@old rest` a
+    // projection of a non-pair, the arm cannot be typed, the check declines, and
+    // the disagreement surfaces as one whole-definition `not-well-formed` naming
+    // neither the arm nor the type.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+
+    fold count <para, out: Nat>
+        Empty -> Zero
+        Push :value :rest @old -> @old rest
+`
+    assertEquals(resolveProgram(new SurfaceParse().parseProgram(source)!).ok, true)
+    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+    assert(
+        result.errors.some((e) =>
+            e.message.includes(
+                `the arm for "Push" returns Stack, which is not <: the declared \`out: Nat\``,
+            )
+        ),
+        JSON.stringify(result.errors.map((e) => e.message)),
+    )
+})
+
+Deno.test("elaborate: a `<para>` fold that reads `@old` must declare `out:`", () => {
+    // The pair's `res` slot is typed at the fold's result, and an omitted
+    // `out:` is inferred from the emitted term — so the pair would have to exist
+    // before the inference that types its own slot. Requiring the declaration is
+    // what breaks the cycle.
+    const source = PARA_STACK.replace("<para, out: Stack>", "<para>")
+    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+    assertEquals(result.ok, false)
+    assert(
+        result.errors.some((e) => e.message.includes("Declare `out:`")),
+        JSON.stringify(result.errors.map((e) => e.message)),
+    )
+})
+
 // ── Operation application ───────────────────────────────────────────────────
 //
 // A unary send is the surface's application form (`surface-syntax.md` §2.3):

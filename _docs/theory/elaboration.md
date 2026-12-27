@@ -709,50 +709,70 @@ core constructs** — they elaborate to fold/unfold combinations.
 
 ### 4.1 Paramorphism (`<para>`)
 
-> **Not implemented (overview §12.87).** Nothing in this section is emitted. `old`, `prev`, and
-> `aux` reach the core text verbatim, and the core has no such form, no product type, and no
-> `fst`/`snd` — so every program below fails as one whole-definition `not-well-formed`. The
-> `<para>`/`<histo>` keys parse into a spec-record flag nothing reads
-> ([#173](https://github.com/lapis-lang/lapis-lang/issues/173)).
-
-A paramorphism gives the handler both the folded result _and_ the raw sub-node (`old field`).
+A paramorphism gives the handler both the folded result _and_ the raw sub-node (`@old field`).
+`lc.md` §5.2 makes a `Family` binding the **folded** result, so the raw sub-node is not reachable as
+the binding itself — that is what the read is for.
 
 **Surface:**
 
 ```lapis
-fold pop <para>
+fold tail <para, out: Stack>
     Empty -> Empty
-    Push :value :rest -> value , @old rest
+    Push :value :rest @old -> @old rest
 ```
 
-**Elaboration:** The fold's result type becomes a pair `(Result, Raw)`:
+**Elaboration.** The fold's result type σ becomes a pair `(Result, Raw)`, and the definition is that
+pair fold projected to its first component:
 
-```
-pop = fold_Stack e {
-    Empty() → (Empty, Empty),
-    Push(value, rest) → (value , rest_raw, rest_raw)
-}
+```lapis
+fold tail <para, out: Stack>          (* elaborated *)
 ```
 
-Where `rest` is the already-folded result (the first component of the pair), and `old rest` accesses
-the raw sub-node (the second component). The final result is the first component: `fst(pop(e))`.
+```
+tail = res( fold_Stack e {
+    Empty()      → MkPara(Empty, Empty),
+    Push(v rest) → MkPara(raw(rest), Push(v, raw(rest)))
+} )
+```
 
-More precisely, the paramorphism elaborates to a fold where:
+where:
 
-- The result type σ is a pair: `σ = (ResultType, RawType)`.
-- Each handler returns a pair: `(computed_result, raw_substructure)`.
-- `old field` is elaborated to `snd(field)` — the raw component of the pair.
-- The fold machinery threads both components through the recursion.
+- **σ is a pair.** The core has no product type (`lc.md` §2.1) and no `fst`/`snd`, so the pair is a
+  **declared** single-variant data type — minted at elaboration, one per fold, as
+  `MkPara(res: R, raw: T)` with `R` the fold's declared `out:` and `T` its carrier.
+- **Each handler returns a pair.** The author's body is the `res` component; the `raw` component is
+  the raw node this arm's variant rebuilt from its children's raw components —
+  `Cₖ(raw f₁, …, raw fₙ)`, with `raw fᵢ` projected out of a recursive binder (which holds the pair)
+  and non-recursive fields passed through.
+- **`@old f` is the raw component of `f`.** It elaborates to `raw(f)`, an inline projection of the
+  pair, not an operation — the pair is an encoding, so it must not add entries to `Ω`.
+- **The final result is `res(...)`.** The declared `out:` names the pair's first component, so the
+  operation's signature and its definition agree.
+
+**A `<para>` fold must declare `out:`.** The `res` slot is typed at the fold's result, and an
+omitted `out:` is inferred from the emitted term — so the pair would have to exist before the
+inference that types its own slot.
+
+**A scheme key costs nothing until its read is used, and the read is what must be encodable.** The
+three keys are options, so `<para>` without `@old`, `<histo>` without `@prev`, and `<aux: #d>`
+without `@aux d` each emit the ordinary fold — acting on an unused option would change σ for
+nothing. Where the read _is_ written there must be an encoding, and §4.2–§4.3 have none: a `<histo>`
+fold that reads `@prev`, and an `<aux: …>` fold that reads `@aux` as an operation, are each reported
+rather than silently treated as a plain fold.
+
+**`@old f` on a non-recursive field is that field's value.** A fold substitutes σ for the recursive
+positions only (`lc.md` §5.2), so a `Family` binder holds the pair while every other binder holds
+its field's value — which is already what `@old f` names. Only the recursive case is a projection of
+the pair's `raw` component.
 
 ### 4.2 Histomorphism (`<histo>`)
 
-> **Not implemented (overview §12.87).** Nothing in this section is emitted. `old`, `prev`, and
-> `aux` reach the core text verbatim, and the core has no such form, no product type, and no
-> `fst`/`snd` — so every program below fails as one whole-definition `not-well-formed`. The
-> `<para>`/`<histo>` keys parse into a spec-record flag nothing reads
-> ([#173](https://github.com/lapis-lang/lapis-lang/issues/173)).
+> **Not implemented (overview §12.87).** A fold that declares `<histo>` **and reads `@prev`** is
+> rejected at elaboration rather than silently treated as a plain fold, because there is no encoding
+> to emit: `@prev f` needs a history stream, and this section does not state the stream's base case.
+> A `<histo>` fold that never writes `@prev` is an ordinary fold (§4.1).
 
-A histomorphism gives the handler access to all prior fold results (`prev field`).
+A histomorphism gives the handler access to all prior fold results (`@prev f`).
 
 **Surface:**
 
@@ -800,11 +820,12 @@ Where:
 
 ### 4.3 Zygomorphism (`<aux: name>`)
 
-> **Not implemented (overview §12.87).** Nothing in this section is emitted. `old`, `prev`, and
-> `aux` reach the core text verbatim, and the core has no such form, no product type, and no
-> `fst`/`snd` — so every program below fails as one whole-definition `not-well-formed`. The
-> `<para>`/`<histo>` keys parse into a spec-record flag nothing reads
-> ([#173](https://github.com/lapis-lang/lapis-lang/issues/173)).
+> **Not implemented (overview §12.87).** A fold that declares `<aux: …>` **and reads `@aux`** is
+> rejected at elaboration rather than silently treated as a plain fold. Its σ is a pair like a
+> paramorphism's, but the second component differs in a way this section does not settle: `@aux d`
+> names a companion _operation_ where every other read names a **field**, so "the companion's result
+> at `f`" has no meaning once an arm has more than one recursive field. A `<aux: …>` fold that never
+> writes `@aux` is an ordinary fold (§4.1).
 
 A zygomorphism fuses a primary fold with an auxiliary fold.
 

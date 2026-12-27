@@ -60,6 +60,38 @@ Pinned in `_docs/theory/language-design.md`, `_docs/theory/lc.md`, and `_docs/th
   `Succ(rest)` before the fixpoint runs) and `Any` (the wrong direction, since a `Nat` premise
   cannot accept it) both decide the fold early. Acceptance and rejection stay the fixpoint's — a
   body that cannot type under the converged `σ` is still rejected (`lc.md` §5.2).
+- **A `<para>` fold encodes its pair as a declared type, and a scheme read is an inline
+  projection.** A paramorphism's handler needs the raw subterm beside the folded one, and `lc.md`
+  §5.2 makes a `Family` binding the folded result — so σ becomes a pair `(Result, Raw)`
+  (`elaboration.md` §4.1). The core has no product type (`lc.md` §2.1), so the pair is a
+  **declared** single-variant data type minted at elaboration, one per fold, never a calculus
+  addition. Two consequences that are decisions rather than mechanics:
+  - **The projections are inline lambdas, not `Ω` entries.** A paramorphism is an encoding, so it
+    must add nothing to the operation namespace — `Ω` is keyed by `(carrier, name)` and an author
+    cannot see or avoid a synthetic entry. A lambda applied to the σ value needs nothing the core
+    lacks.
+  - **A `<para>` fold that reads `@old` must declare `out:`.** The pair's `res` slot is typed at the
+    fold's result, and an omitted `out:` is inferred from the very term the pair wraps, so the slot
+    would have to be typed before the inference that types it. Requiring the declaration breaks the
+    cycle where an author can resolve it.
+  - **A scheme key is inert until its read is written, and the read is what must be encodable.**
+    `<para>` without `@old`, `<histo>` without `@prev`, and `<aux: #d>` without `@aux d` each emit
+    the ordinary fold: the key buys an option, and acting on an unused one would change σ for
+    nothing. This is one rule, not three — refusing a `<histo>` key whose read is absent while
+    ignoring a `<para>` key whose read is absent would make the two keys mean different kinds of
+    thing.
+  - **`@old` on a non-recursive field is that field's value.** A fold substitutes σ for the
+    recursive positions only, so a `Family` binder holds the pair and every other binder already
+    holds what the read names. Projecting the pair's `raw` component out of a non-pair type is the
+    mistake the split prevents; the binder map it needs is carried by the render context.
+  - **`<histo>` and `<aux:>` have no encoding when their read is written.** `elaboration.md` §4.2
+    leaves a history stream's base case unstated, and `@aux d` names a companion operation where
+    every other read names a field, so "the companion's result at `f`" is undefined when an arm has
+    several recursive fields. Both are reported at the read rather than treated as a plain fold.
+  - **The minted pair's name is the author's namespace, so a collision is reported.** The name is
+    derived (`Para_<fold>_<carrier>`) and registration is final, so a program declaring it is told
+    which fold needed which name — never left to a thrown `TypeRegistryError` from a pass whose
+    contract is to report.
 - **A fold's result type is declared or inferred; it is never defaulted to `Any`.** `T-Fold`'s `σ`
   is the fixpoint `⨆ᵢ type of tᵢ` seeded at `⊥` (`lc.md` §5.2) — the join's identity, so the arms'
   common type is the result. The limit is the **join**, so arms with no common supertype below `Any`
