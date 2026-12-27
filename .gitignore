@@ -1,2 +1,5 @@
 node_modules/
 dist/
+# Scratch probes. They are hand-written, never formatted, and a tracked one
+# fails the CI format gate on a file that is not part of the language.
+.probe/
