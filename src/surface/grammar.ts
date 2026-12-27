@@ -130,6 +130,7 @@ import {
 import type {
     ArmHead,
     AtomType,
+    Binding,
     CaseArm,
     ContractClause,
     DataBodyItem,
@@ -147,11 +148,13 @@ import type {
     SurfaceProgram,
     VariantDecl,
 } from "./ast.ts"
+import { authorName, machineName } from "./ast.ts"
 import {
     charLiteral,
     HEAD_KEYWORDS,
     ident,
     keyword,
+    metaMarker,
     pascalIdent,
     patternLiteral,
     stringLiteral,
@@ -576,7 +579,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             lineEnd,
         ).map(([, kind, bindings, , , body]) => ({
             kind: kind as ContractClause["kind"],
-            bindings: bindings as string[],
+            bindings: bindings as Binding[],
             body: body as Expr,
         }))
     }
@@ -596,7 +599,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * derivations, one list). `bindings()` already uses `hws1`, which is why the
      * two heads can share it.
      */
-    private clauseSlots(): Parser<string[]> {
+    private clauseSlots(): Parser<Binding[]> {
         return this.bindings()
     }
 
@@ -622,10 +625,10 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         return or(
             seq(pascalIdent, this.bindings()).map(([variant, bindings]) => ({
                 variant: variant as string,
-                bindings: bindings as string[],
+                bindings: bindings as Binding[],
             })),
             seq(underscore, this.bindings()).map(([, bindings]) => ({
-                bindings: bindings as string[],
+                bindings: bindings as Binding[],
             })),
         )
     }
@@ -642,11 +645,49 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * identifier start and `_` is no identifier either — so no input is reachable
      * by both branches.
      */
-    private bindings(): Parser<string[]> {
+    private bindings(): Parser<Binding[]> {
+        // `:name` is the **shorthand**: the name IS the field's, so the label is
+        // the name. An arm head is label-keyed (`surface-grammar.md` §4.1), which
+        // is what makes a head's order carry no meaning.
+        const shorthand = (name: string): Binding => ({
+            name: authorName(name),
+            label: name,
+        })
         return or(
-            seq(hws1, char(":"), this.binderName()).map(([, , name]) => name as string),
-            seq(hws1, underscore).map(() => "_"),
-        ).many().map((names: string[]) => names)
+            seq(hws1, char(":"), this.binderName()).map(([, , name]) => shorthand(name as string)),
+            // `label: name` — the label selects field `label` and `name` is what
+            // the body reads. One colon separates two different things, so this
+            // is the spelling for a rename and there is no second marker to
+            // spell (`distance: d`, never `distance: :d`).
+            seq(hws1, ident, char(":"), hws, this.binderName()).map(([, label, , , name]) =>
+                ({
+                    name: authorName(name as string),
+                    label: label as string,
+                }) as Binding
+            ),
+            // `label: _` discards a field **by name**, which bare `_` cannot do:
+            // a discard carries no name to be keyed by, so only this form states
+            // which field it means (`surface-grammar.md` §4.1).
+            seq(hws1, ident, char(":"), hws, underscore).map(([, label]) =>
+                ({
+                    name: authorName("_"),
+                    label: label as string,
+                }) as Binding
+            ),
+            // A bare `_` discards the field in the position it is written, which
+            // is the one remaining place position still carries meaning: it has
+            // no name to be keyed by.
+            seq(hws1, underscore).map(() => ({ name: authorName("_") }) as Binding),
+            // `@name` is a **machine parameter**: it carries no label, because it
+            // names no field. That is what makes it extra to the variant's field
+            // count, and it is why the head is where an arm declares which
+            // machine values its body may read (`surface-grammar.md` §4.1).
+            seq(hws1, metaMarker, this.binderName()).map(([, , name]) =>
+                ({
+                    name: machineName(name as string),
+                }) as Binding
+            ),
+        ).many().map((bindings: Binding[]) => bindings)
     }
 
     /**
@@ -944,7 +985,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                         ? ({
                             kind: "variantRef",
                             qualifier: first as string,
-                            name: rest.variant,
+                            name: machineName(rest.variant),
                         }) as Primary
                         : ({
                             kind: "construction",
@@ -954,7 +995,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                         }) as Primary
                 }
                 return rest.fields.length === 0
-                    ? ({ kind: "variantRef", name: first as string }) as Primary
+                    ? ({ kind: "variantRef", name: machineName(first as string) }) as Primary
                     : ({
                         kind: "construction",
                         variant: first as string,
@@ -1042,26 +1083,43 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * name gets a reading.
      */
     private referenceProd(clause = false): Parser<Primary> {
+        // `Family`/`Self` are **type** references and stay keywords; a machine
+        // *value* is written `@name` (`surface-grammar.md` §2.2.1), so nothing
+        // here admits a bare `self`, `in` or `old` any more. A bare one is an
+        // ordinary identifier — `ident` in `primaryProd` — which is what lets a
+        // field, an operation or a declaration be named `in` while `@in` still
+        // denotes the machinery's argument. Admitting both was the ambiguity:
+        // `in` had two derivations, the keyword read and the identifier.
+        // The **marked** machine values: `@self`, `@in`. `@` is what says the
+        // name is the machinery's, so these are unreadable bare and a field may
+        // still be called `in`/`self`.
+        const marked = (word: string) =>
+            seq(metaMarker, keyword(word)).map(() =>
+                ({ kind: "ref", name: machineName(word) }) as Primary
+            )
         return or(
-            keyword("self").map(() => ({ kind: "ref", name: "self" }) as Primary),
-            // The fold's extra argument, read like `self`: machinery-supplied, so
-            // it is never declared in an arm head (see `bindings`).
-            keyword("in").map(() => ({ kind: "ref", name: "in" }) as Primary),
-            keyword("Family").map(() => ({ kind: "ref", name: "Family" }) as Primary),
-            keyword("Self").map(() => ({ kind: "ref", name: "Self" }) as Primary),
-            // `old` has two readings and they are exclusive by position: a
-            // clause head binds it as a **slot**, so a clause body's bare `old`
-            // is a value (and `old p` sends `p` to it, like `result p`); an arm
-            // has no slot and derives only the prefixed read.
-            //
-            // The whole read family is excluded in a clause, not just `old`,
-            // because the three are one production (`prefixedReadProd`). A
-            // clause runs once per call rather than once per subterm, so `prev`
-            // and `aux` have no subject there either — and gating `old` alone is
-            // what once left `aux d` readable in a clause while `old p` meant a
-            // send.
+            keyword("Family").map(() => ({ kind: "ref", name: machineName("Family") }) as Primary),
+            keyword("Self").map(() => ({ kind: "ref", name: machineName("Self") }) as Primary),
+            marked("in"),
+            marked("self"),
+            // The remaining clause slots. A clause body is applied to the
+            // machinery's arguments, so every slot the head may declare has to
+            // be readable in the body that names it — `ensures
+            // @self @old @result -> @result` is the canonical use
+            // (`surface-grammar.md` §4.5).
+            marked("result"),
+            marked("err"),
+            marked("retry"),
+            // A clause derives no read, and that is the one place the two forms
+            // meet. A clause has no sub-node, no prior result and no companion,
+            // so a read there names nothing (`surface-grammar.md` §4.1); what a
+            // clause body *does* want from `@old` is a **send to the snapshot** —
+            // `@old size` — which is why a clause admits the bare slot and no
+            // prefixed read, and an arm the reverse.
             clause
-                ? keyword("old").map(() => ({ kind: "ref", name: "old" }) as Primary)
+                ? seq(metaMarker, keyword("old")).map(() =>
+                    ({ kind: "ref", name: machineName("old") }) as Primary
+                )
                 : this.prefixedReadProd(),
         )
     }
@@ -1075,9 +1133,15 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
      * unspellable.
      */
     private prefixedReadProd(): Parser<Primary> {
+        // **Marked, necessarily.** `old`/`prev`/`aux` are ordinary identifiers
+        // now, so an unmarked `old f` is a bare reference followed by a name —
+        // already a unary send — and the read would be a second derivation of
+        // the same tokens. The `@` is what keeps each spelling to one meaning;
+        // that is the whole reason the read carries it (`surface-grammar.md`
+        // §2.9).
         const read = (word: string) =>
-            seq(keyword(word), hws1, ident).map(([, , n]) =>
-                ({ kind: "ref", name: `${word} ${n}` }) as Primary
+            seq(metaMarker, keyword(word), hws1, ident).map(([, , , n]) =>
+                ({ kind: "ref", name: machineName(`${word} ${n}`) }) as Primary
             )
         return or(read("old"), read("prev"), read("aux"))
     }
@@ -1108,7 +1172,7 @@ function atom(name: string): AtomType {
 
 /** An operation reference — a `camelCase` name in `primary` position (§3.6.1). */
 function opRef(name: string): Primary {
-    return { kind: "opRef", name }
+    return { kind: "opRef", name: authorName(name) }
 }
 
 /** Whether an expression is a variant construction (§3.4). */

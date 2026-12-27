@@ -37,7 +37,7 @@ data Quadratic
      * discriminant rides the same traversal instead of being recomputed.
      */
     fold hasRealRoots <aux: #discriminant, out: Bool>
-        Coeffs :a :b :c -> (aux discriminant) >= 0
+        Coeffs :a :b :c -> (@aux discriminant) >= 0
 
     /*
      * The two real roots.
@@ -53,11 +53,11 @@ data Quadratic
      * than on a fold result, and belongs with the prelude's numeric story (#93).
      */
     fold roots <aux: #discriminant, out: QuadraticRoots>
-        demands :self -> self hasRealRoots
+        demands @self -> self hasRealRoots
 
         Coeffs :a :b :c -> Roots
-            plus: (((b negate) + ((aux discriminant) sqrt)) / (2 * a))
-            minus: (((b negate) - ((aux discriminant) sqrt)) / (2 * a))
+            plus: (((b negate) + ((@aux discriminant) sqrt)) / (2 * a))
+            minus: (((b negate) - ((@aux discriminant) sqrt)) / (2 * a))
 
 /*
  * Note why `-b` is never written. A symbol at the start of a token introduces

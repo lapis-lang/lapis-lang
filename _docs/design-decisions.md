@@ -1228,6 +1228,49 @@ to occupy and would be discarded. Alternatives belong inside the one handler, wh
 deferred to the contracts stage: a rejection is the only outcome that cannot be mistaken for a
 working declaration.
 
+## `@` is a namespace, and every machinery value wears it
+
+A head has to answer one question about each name it introduces — **is this a binder, or a send?** —
+and the marker answers it. The next question is who owns the name, and that is a **namespace**, not
+a courtesy.
+
+`@` names the machine's namespace: `@self`, `@in`, `@old`, `@result`, `@err`, `@retry`, and the
+reads `@old f` / `@prev f` / `@aux d`. A bare `self`, `in`, `old`, `prev` or `aux` is an ordinary
+identifier the program owns. The two never collide, which is the point: a variant may have a field
+called `in` while the fold still has an `in:` argument, and
+`ensures @self @old @result -> @old size` reads the snapshot without the reader having to work out
+which `old` is meant.
+
+**The five words are therefore not reserved, and that was the defect.** Reserving a word so a body
+could read it also took it from every field, operation, arm binder and declaration, so
+`data Foo / Bar in: Any` did not parse. Nothing needed that: a machine value is spelled `@name`,
+which no user name can be.
+
+**Why the read is marked rather than bare.** `old`, `prev` and `aux` are identifiers now, so an
+unmarked `old f` is a bare reference followed by a name — already a unary send. Admitting a read as
+well gives those tokens two derivations meaning different things, and the forest doubles for every
+read even when both readings agree. A marker is the only thing that separates them, and it is what
+the prototype's `this.value` was working around: its own design doc says the `old
+field` form exists
+so `self`/`this` back-references are unnecessary.
+
+**A read is declared where it is used.** A fold declaring `<para>` makes `@old` _available_; the arm
+that reads it writes `@old` in its head, so a reader sees the body's whole scope in one line instead
+of scanning the spec record. An arm whose variant has no recursive field declares nothing. That is
+the rule a clause head already followed, applied to the other head kind.
+
+**Rejected: `:<name>` as the marker.** `<` and `>` are symbolic-operator characters, so `:<self>`
+reads as `:` plus an operator `<`, and `a :< b` already parses as a comparison. `@` is unused, is
+not an operator character, and is not an identifier start, so a leading `@` has exactly one possible
+reading.
+
+**Rejected: a `@name` binder in an arm head for a raw sub-node** (`Node :l @l_raw`). It would give a
+meta-binding an author-chosen name, contradicting the rule that a slot's label is the machinery's —
+and a bare `@old` beside `@old f` is the same token sequence, which is the ambiguity the marker
+exists to remove.
+
+---
+
 ## Every head marks its binders, and a clause head is no exception
 
 One juxtaposition, two meanings: `... foo bar -> foo bar ...`. Left of `->` the names are a

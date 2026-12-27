@@ -759,11 +759,11 @@ needs no colon and no other separator:
 
 ```lapis
 fold pop <para, out: List>
-    demands :self -> self size > 0
-    ensures :self :old :result -> result size = old size - 1
+    demands @self -> self size > 0
+    ensures @self @old @result -> result size = old size - 1
 
     Empty -> Error signal: "Cannot pop empty stack"
-    Push :value :rest -> value , old rest
+    Push :value :rest -> value , @old rest
 ```
 
 **`invariant` is deliberately not among them.** An invariant describes the _instance_ — "a `Stack`
@@ -862,7 +862,7 @@ line. A clause describes the map, not one transform, so it may not sit between t
 
 ```lapis
 map bump <out: Nat, in: Nat>
-    demands :self :in -> in notZero
+    demands @self @in -> @in notZero
 
     pred p -> p add: in
 ```
@@ -976,7 +976,7 @@ data Stack
 
     fold pop <para>
         Empty -> Empty
-        Push :value :rest -> value , old rest
+        Push :value :rest -> value , @old rest
 
     unfold FromArray <in: List>
         Empty :arr -> arr isEmpty

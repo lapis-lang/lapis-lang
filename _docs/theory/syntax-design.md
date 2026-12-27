@@ -142,7 +142,7 @@ data Stack
 
     fold pop <para>
         Empty -> Empty
-        Push :value :rest -> value , old rest
+        Push :value :rest -> value , @old rest
 
 /* value    — the fold result for the "value" field (raw Any) */
 /* rest     — the fold result for "rest" (already folded) */
@@ -389,7 +389,7 @@ data Nat
     unfold Identity
         Zero -> True
     fold combine <in: Self, out: Self>
-        Zero -> in
+        Zero -> @in
         Succ :pred -> Succ pred: pred
 ```
 
@@ -450,16 +450,16 @@ data Stack
         rest:  Family
 
     fold pop <para, out: List>
-        demands :self -> self size > 0
-        ensures :self :old :result -> result size = 2
-        rescue :self :err :retry -> err
+        demands @self -> self size > 0
+        ensures @self @old @result -> result size = 2
+        rescue @self @err @retry -> err
 
         Empty -> (Error signal: "Cannot pop empty stack")
-        Push :value :rest -> value , old rest
+        Push :value :rest -> value , @old rest
 
     fold append <in: Any, out: Self>
-        demands :self :in -> in notNil
-        ensures :self :old :result :in -> result size = old size + 1
+        demands @self @in -> @in notNil
+        ensures @self @old @result @in -> result size = old size + 1
 
         Empty -> Push value: in rest: Empty
         Push :value :rest -> Push value: value rest: rest

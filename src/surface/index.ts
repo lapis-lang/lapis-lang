@@ -33,6 +33,7 @@
 export type {
     ArmHead,
     AtomType,
+    Binding,
     BinOp,
     Call,
     CaseArm,
@@ -61,6 +62,9 @@ export type {
 
 // The grammar (the AST-producing interpretation).
 export { AbstractSurface, SurfaceParse, type SurfaceShape } from "./grammar.ts"
+
+// The name/namespace constructors — the `@` / `:` distinction as a value.
+export { authorName, machineName } from "./ast.ts"
 
 // Lexical productions, exposed for diagnostics and for the unparser.
 export {

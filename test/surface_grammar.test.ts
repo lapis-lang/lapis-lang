@@ -8,6 +8,7 @@
 
 import { assertEquals } from "@std/assert"
 import {
+    type Binding,
     type CaseArm,
     type DataDecl,
     type Expr,
@@ -16,6 +17,7 @@ import {
     SurfaceParse,
     type VariantDecl,
 } from "../src/index.ts"
+import { authorName, machineName } from "../src/index.ts"
 
 /** Parse a program, failing the test when it does not parse. */
 function parse(source: string) {
@@ -28,6 +30,16 @@ function parse(source: string) {
 function parses(source: string): boolean {
     return new SurfaceParse().parseProgram(source) !== undefined
 }
+
+/**
+ * The names a head wrote, in order.
+ *
+ * Assertions about *which* names a head bound do not care about the namespace,
+ * and `Binding` carries it, so this flattens rather than making every assertion
+ * spell a `Name`. A test that DOES care compares the whole `Binding`.
+ */
+const boundNames = (bindings: readonly Binding[] | undefined) =>
+    (bindings ?? []).map((binding) => binding.name.text)
 
 /** The single `data` declaration of a program. */
 function dataOf(source: string): DataDecl {
@@ -338,7 +350,7 @@ Deno.test("foldDecl: every `properties:` law spelling is a parse failure", () =>
         {
             key: "properties",
             kind: "expr",
-            value: { kind: "paren", inner: { kind: "opRef", name: "commutative" } },
+            value: { kind: "paren", inner: { kind: "opRef", name: authorName("commutative") } },
         },
     )
 })
@@ -356,7 +368,7 @@ Deno.test("foldDecl: arms sit at column 8, not 4 or 12", () => {
 Deno.test("foldDecl: an arm head's wildcard binding is recorded", () => {
     const fold = foldOf(dataOf(STACK))
     const push = fold.arms.find((a) => a.head.variant === "Push")
-    assertEquals(push?.head.bindings, ["_", "rest"])
+    assertEquals(boundNames(push?.head.bindings), ["_", "rest"])
 })
 
 Deno.test("foldDecl: a discard is one derivation of the binding production", () => {
@@ -646,7 +658,7 @@ Deno.test("foldDecl: a contract clause parses with its bindings and body", () =>
 `))
     assertEquals(fold.contractClauses.length, 1)
     assertEquals(fold.contractClauses[0]?.kind, "ensures")
-    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old", "result"])
+    assertEquals(boundNames(fold.contractClauses[0]?.bindings), ["self", "old", "result"])
 })
 
 Deno.test("foldDecl: a contract clause body may be indented at column 12", () => {
@@ -659,7 +671,7 @@ Deno.test("foldDecl: a contract clause body may be indented at column 12", () =>
         Empty -> Empty
 `))
     assertEquals(fold.contractClauses.length, 1)
-    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old", "result"])
+    assertEquals(boundNames(fold.contractClauses[0]?.bindings), ["self", "old", "result"])
 })
 
 Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
@@ -689,7 +701,7 @@ Deno.test("foldDecl: a contract clause's head may bind nothing", () => {
         assertEquals(forest.size, 1, `expected one derivation for:\n${source}`)
         const fold = foldOf(dataOf(source))
         assertEquals(fold.contractClauses.length, 1)
-        assertEquals(fold.contractClauses[0]?.bindings, [])
+        assertEquals(boundNames(fold.contractClauses[0]?.bindings), [])
     }
 })
 
@@ -703,7 +715,7 @@ Deno.test("foldDecl: a named clause head stops at the arrow", () => {
 
         Empty -> Empty
 `))
-    assertEquals(fold.contractClauses[0]?.bindings, ["self", "old"])
+    assertEquals(boundNames(fold.contractClauses[0]?.bindings), ["self", "old"])
 })
 
 Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
@@ -732,7 +744,7 @@ Deno.test("foldDecl: a clause head admits `_` in any slot", () => {
         assertEquals(forest.size, 1, `expected one derivation for head: ${head}`)
         const fold = foldOf(dataOf(source))
         assertEquals(
-            fold.contractClauses[0]?.bindings,
+            boundNames(fold.contractClauses[0]?.bindings),
             head.split(" ").map((slot) => slot === "_" ? "_" : slot.slice(1)),
             `expected the head's slots in order: ${head}`,
         )
@@ -817,29 +829,29 @@ Deno.test("expr: a literal is a literal", () => {
 // declared variant like any other, so each spelling reaches the resolver as an ordinary reference
 // and a program that has not declared the name parses no value out of it.
 Deno.test("expr: `True`/`False` are variant references, not literals", () => {
-    assertEquals(exprOf("True"), { kind: "variantRef", name: "True" })
-    assertEquals(exprOf("False"), { kind: "variantRef", name: "False" })
+    assertEquals(exprOf("True"), { kind: "variantRef", name: machineName("True") })
+    assertEquals(exprOf("False"), { kind: "variantRef", name: machineName("False") })
 })
 
 Deno.test("expr: lowercase `true`/`false`/`nil` are operation references", () => {
-    assertEquals(exprOf("true"), { kind: "opRef", name: "true" })
-    assertEquals(exprOf("false"), { kind: "opRef", name: "false" })
-    assertEquals(exprOf("nil"), { kind: "opRef", name: "nil" })
+    assertEquals(exprOf("true"), { kind: "opRef", name: authorName("true") })
+    assertEquals(exprOf("false"), { kind: "opRef", name: authorName("false") })
+    assertEquals(exprOf("nil"), { kind: "opRef", name: authorName("nil") })
 })
 
 Deno.test("expr: a bare camelCase name is an operation reference", () => {
-    assertEquals(exprOf("double"), { kind: "opRef", name: "double" })
+    assertEquals(exprOf("double"), { kind: "opRef", name: authorName("double") })
 })
 
 Deno.test("expr: a bare PascalCase name is a variant reference", () => {
-    assertEquals(exprOf("Empty"), { kind: "variantRef", name: "Empty" })
+    assertEquals(exprOf("Empty"), { kind: "variantRef", name: machineName("Empty") })
 })
 
 Deno.test("expr: a qualified variant reference records the qualifier", () => {
     assertEquals(exprOf("Stack Empty"), {
         kind: "variantRef",
         qualifier: "Stack",
-        name: "Empty",
+        name: machineName("Empty"),
     })
 })
 
@@ -848,8 +860,8 @@ Deno.test("expr: a construction records its named fields in order", () => {
         kind: "construction",
         variant: "Push",
         fields: [
-            { key: "value", value: { kind: "variantRef", name: "Empty" } },
-            { key: "rest", value: { kind: "variantRef", name: "Empty" } },
+            { key: "value", value: { kind: "variantRef", name: machineName("Empty") } },
+            { key: "rest", value: { kind: "variantRef", name: machineName("Empty") } },
         ],
     })
 })
@@ -883,7 +895,7 @@ Deno.test("expr: a qualified construction records the qualifier", () => {
         kind: "construction",
         qualifier: "Stack",
         variant: "Push",
-        fields: [{ key: "value", value: { kind: "variantRef", name: "Empty" } }],
+        fields: [{ key: "value", value: { kind: "variantRef", name: machineName("Empty") } }],
     })
 })
 
@@ -922,8 +934,8 @@ Deno.test("expr: parentheses re-open the chain (§3.3)", () => {
 Deno.test("expr: a keyword send records a key/arg part", () => {
     assertEquals(exprOf("rest size: Empty"), {
         kind: "call",
-        receiver: { kind: "opRef", name: "rest" },
-        parts: [{ key: "size", value: { kind: "variantRef", name: "Empty" } }],
+        receiver: { kind: "opRef", name: authorName("rest") },
+        parts: [{ key: "size", value: { kind: "variantRef", name: machineName("Empty") } }],
         messages: [],
     })
 })
@@ -931,18 +943,18 @@ Deno.test("expr: a keyword send records a key/arg part", () => {
 Deno.test("expr: a unary postfix send records messages", () => {
     assertEquals(exprOf("Empty not"), {
         kind: "call",
-        receiver: { kind: "variantRef", name: "Empty" },
+        receiver: { kind: "variantRef", name: machineName("Empty") },
         parts: [],
         messages: ["not"],
     })
 })
 
 Deno.test("expr: `self` is a reference, not an operation", () => {
-    assertEquals(exprOf("self"), { kind: "ref", name: "self" })
+    assertEquals(exprOf("@self"), { kind: "ref", name: machineName("self") })
 })
 
 Deno.test("expr: `aux name` records the reference form", () => {
-    assertEquals(exprOf("aux depth"), { kind: "ref", name: "aux depth" })
+    assertEquals(exprOf("@aux depth"), { kind: "ref", name: machineName("aux depth") })
 })
 
 // ── Program shape (§4) ──────────────────────────────────────────────────────
@@ -1029,6 +1041,63 @@ Deno.test("mapDecl: a transform takes no lambda form", () => {
  * it asserts only the one fact it can decide, over every ```` ```lapis ````
  * fence and `.lapis` fixture under `_docs/` and `examples/`.
  */
+Deno.test("expr: every clause slot is readable in the body that declares it", () => {
+    // A clause body is applied to the machinery's arguments (`surface-grammar.md`
+    // §4.5), so each slot the head may declare must have a production in the
+    // body. `@result` did not: the canonical `ensures @self @old @result ->
+    // @result` parsed its head and then failed on its body, and no fixture caught
+    // it because every one wrote a predicate over another slot.
+    for (
+        const [kind, slots] of [
+            ["demands", ["@self"]],
+            ["ensures", ["@self", "@old", "@result"]],
+            ["rescue", ["@self", "@err", "@retry"]],
+        ] as const
+    ) {
+        for (const slot of slots) {
+            const source = `data Nat
+    Zero
+    fold f <out: Nat>
+        ${kind} ${slots.join(" ")} -> ${slot}
+
+        Zero -> Zero
+`
+            const { forest } = new SurfaceParse().parseToTree(source)
+            assertEquals(forest.size, 1, `${slot} must be readable in a ${kind} body`)
+        }
+    }
+})
+
+Deno.test("corpus: no doc teaches an unmarked machinery read or clause slot", () => {
+    // `old f` / `prev f` / `aux d` are the reads and `@old f` is the only spelling
+    // now; a clause head's slots are `@self`/`@old`/`@result`. Both are cheap to
+    // state and easy to drift, and the drift is invisible: an unmarked read still
+    // parses, as a send, so a stale example teaches a different meaning rather
+    // than failing.
+    const bareRead = /(?:->|\()\s*(old|prev|aux)\s+[a-z_][A-Za-z0-9_]*/m
+    const colonSlot = /^\s*(demands|ensures|rescue)\s+:[a-z]/m
+    const offenders: string[] = []
+    const roots = ["../_docs", "../_docs/theory", "../_docs/users", "../examples"]
+    for (const root of roots) {
+        let names: string[]
+        try {
+            names = [...Deno.readDirSync(new URL(root, import.meta.url))].map((e) => e.name)
+        } catch {
+            continue
+        }
+        for (const name of names) {
+            if (!name.endsWith(".md") && !name.endsWith(".lapis")) continue
+            const text = Deno.readTextFileSync(new URL(`${root}/${name}`, import.meta.url))
+            if (!bareRead.test(text) && !colonSlot.test(text)) continue
+            offenders.push(`${root}/${name}`.replace("../", ""))
+        }
+    }
+    assertEquals(
+        offenders,
+        [],
+        `these docs teach a spelling the grammar no longer has: ${offenders.join(", ")}`,
+    )
+})
 Deno.test("corpus: no doc teaches a bare clause head", () => {
     // `clauseKind`, then one or more bare lowercase slots, then the arrow.
     const bareHead =

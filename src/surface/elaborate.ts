@@ -34,7 +34,7 @@ import {
     type Type,
 } from "../core/index.ts"
 
-import { TypeRegistry } from "../core/grammar.ts"
+import { LC_RESERVED_WORDS, TypeRegistry } from "../core/grammar.ts"
 
 import type {
     AtomType,
@@ -45,6 +45,7 @@ import type {
     FieldTransform,
     FoldDecl,
     MapDecl,
+    Name,
     Primary,
     SurfaceProgram,
 } from "./ast.ts"
@@ -1187,7 +1188,9 @@ function emittedInBinding(fold: FoldDecl, carrier: DataType): string {
         // so a collision in any arm would shadow it there. An arm whose variant
         // is unresolvable contributes its written names, which is the
         // conservative reading for a name that must not collide.
-        const names = variant === undefined ? arm.head.bindings : armBinderNames(arm, variant)
+        const names = variant === undefined
+            ? arm.head.bindings.map((b) => b.name.text)
+            : armBinderNames(arm, variant)
         for (const name of names) taken.add(name)
     }
     return freeBinderName(taken, ["in_"])
@@ -1398,11 +1401,25 @@ function armBinderNames(arm: CaseArm, variant: Variant): string[] {
     const written = arm.head.bindings
     // The author-chosen names first: they are what the body reads, so they are
     // the ones a fallback must avoid, never the other way round.
-    const taken = new Set(written.filter((name) => name !== "_"))
+    const taken = new Set(
+        written.filter((b) => b.name.text !== "_").map((b) => b.name.text),
+    )
+    // **Label-keyed**: a binding names the field it fills, so the head's order
+    // carries no meaning. `Cons :rest :value` and `Cons :value :rest` denote the
+    // same handler, and the emitted argument list is always the declaration's
+    // order — which is what makes reordering a head mean what it reads like.
     return variant.fields.map((field, position) => {
-        const binder = written[position]
-        if (binder !== undefined && binder !== "_") return binder
-        const name = freeBinderName(taken, [field.name])
+        // A binding with a label names its field; a bare `_` has none, so it
+        // discards the field **in the position it was written** — the one place
+        // position still means something, because a discard carries no name to
+        // be keyed by (`label: _` is the unambiguous spelling, §4.1).
+        const binder = written.find((b) =>
+            b.label === field.name ||
+            (b.label === undefined && b.name.text === "_" &&
+                written.indexOf(b) === position)
+        )
+        if (binder !== undefined && binder.name.text !== "_") return coreLegalName(binder.name.text)
+        const name = coreLegalName(freeBinderName(taken, [field.name]))
         taken.add(name)
         return name
     })
@@ -1487,23 +1504,63 @@ function renderCall(
     return rendered
 }
 
+/**
+ * **The only place a surface name becomes emitted text.**
+ *
+ * Every name in a resolved surface program carries its namespace (`Name`), and
+ * every emitted name comes through here. That is deliberate: before this funnel
+ * the `ref` arm knew the `in -> in_` rename and the `opRef` arm did not, so when
+ * `in` stopped being a keyword the rename was silently skipped and the emitted
+ * body referenced a name the lambda did not bind. One funnel makes "forget a
+ * rename" unrepresentable rather than merely unlikely.
+ *
+ * The renames, and why each exists:
+ *
+ * - `Family`/`Self` are the recursive position; the core spells it as the
+ *   enclosing type's name (`lc.md` §5.2).
+ * - `in` is the fold's extra argument, renamed because the **core** reserves
+ *   `in` (`LC_RESERVED_WORDS`, its `let … in` delimiter).
+ * - A `map` transform's parameter stands for the field the handler binds, so it
+ *   renders as that field rather than as the name the author chose.
+ */
+function coreSpelling(name: Name, ctx: RenderCtx, qualifier?: string): string {
+    if (qualifier !== undefined) return `${qualifier} ${name.text}`
+    if (name.space === "machine") {
+        // The fold's extra argument, renamed because the **core** reserves `in`
+        // (`LC_RESERVED_WORDS`, its `let … in` delimiter).
+        if (name.text === "in") return ctx.inBinding
+        return name.text
+    }
+    if (name.text === "Family" || name.text === "Self") return ctx.decl.name
+    if (ctx.alias !== undefined && name.text === ctx.alias.name) return ctx.alias.as
+    return coreLegalName(name.text)
+}
+
+/**
+ * A user name made legal in the core, by appending `_` while the core reserves
+ * the spelling.
+ *
+ * `in` became an ordinary surface identifier when `@` took over the machine's
+ * namespace, so a field, an operation or an arm binder may be called `in` — and
+ * emitting it verbatim produces text the core cannot parse (`LC_RESERVED_WORDS`
+ * holds `in`, its `let … in` delimiter), which surfaced as one whole-definition
+ * `not-well-formed` with no span. Every site that emits a user-chosen name calls
+ * this, so the escape cannot exist at one site and not another; that is the same
+ * reason `coreSpelling` exists at all.
+ */
+function coreLegalName(text: string): string {
+    let legal = text
+    while (LC_RESERVED_WORDS.includes(legal)) legal = `${legal}_`
+    return legal
+}
+
 /** Render a primary as core concrete syntax. */
 function renderPrimary(primary: Primary, ctx: RenderCtx): string {
     switch (primary.kind) {
         case "lit":
             return primary.text
         case "ref":
-            // `Family`/`Self` in expression position denote the recursive
-            // position; the core spells that as the enclosing type's name.
-            if (primary.name === "Family" || primary.name === "Self") return ctx.decl.name
-            // The fold's extra argument: same rename as its binder, or the two
-            // would disagree.
-            if (primary.name === "in") return ctx.inBinding
-            // A `map` transform's parameter stands for the field the handler
-            // binds, so it renders as that field rather than as the name the
-            // author chose.
-            if (ctx.alias !== undefined && primary.name === ctx.alias.name) return ctx.alias.as
-            return primary.name
+            return coreSpelling(primary.name, ctx)
         case "variantRef": {
             // A zero-field variant is a *construction* in the core, not a bare
             // name: `Empty` in the core's syntax is a variable reference, and
@@ -1512,7 +1569,7 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // (`grammar.ts`'s `construction`), so elaboration supplies the
             // parens.
             const owner = constructionOwner(primary, ctx)
-            return renderConstruction(owner, primary.name, [])
+            return renderConstruction(owner, primary.name.text, [])
         }
         case "construction": {
             // The core's construction is positional, so the named arguments are
@@ -1547,17 +1604,10 @@ function renderPrimary(primary: Primary, ctx: RenderCtx): string {
             // spelling that would not parse.
             //
             // A `map` transform's parameter arrives here: a bare lowercase name
-            // is an `opRef`, and the handler binds it under the field's name, so
-            // the rename applies before the qualifier question.
-            if (
-                ctx.alias !== undefined && primary.qualifier === undefined &&
-                primary.name === ctx.alias.name
-            ) {
-                return ctx.alias.as
-            }
-            return primary.qualifier === undefined
-                ? primary.name
-                : `${primary.qualifier} ${primary.name}`
+            // is an `opRef`, and the handler binds it under the field's name.
+            // Same funnel as a `ref`, so the rename cannot exist in one arm and
+            // not the other.
+            return coreSpelling(primary.name, ctx, primary.qualifier)
     }
 }
 
@@ -1622,12 +1672,13 @@ function constructionOwner(
     construction: {
         readonly qualifier?: string
         readonly variant?: string
-        readonly name?: string
+        readonly name?: string | Name
     },
     ctx: RenderCtx,
     constructionCarrier: DataType | undefined = ctx.constructionCarrier,
 ): DataType | undefined {
-    const named = construction.variant ?? construction.name ?? ""
+    const written = construction.variant ?? construction.name ?? ""
+    const named = typeof written === "string" ? written : written.text
     if (construction.qualifier !== undefined) {
         const type = ctx.published.get(construction.qualifier)
         return type instanceof DataType ? type : undefined

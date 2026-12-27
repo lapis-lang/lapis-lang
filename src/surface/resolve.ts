@@ -179,24 +179,6 @@ export interface ResolutionResult {
 export const RESERVED_DECLARATION_NAMES: readonly string[] = ["Family", "Self"] as const
 
 /**
- * The names the machinery supplies to a body, which an author may read but
- * never introduce.
- *
- * `in` is the fold's extra argument, `self` the codata value an `unfold`
- * generator constructs, and `old`/`prev`/`aux` the paramorphism, histomorphism
- * and zygomorphism references (`elaboration.md` §4). Each is bound by the
- * surrounding form rather than by the author, so a binding that took one would
- * shadow it for every read beneath.
- */
-export const MACHINERY_BINDING_NAMES: readonly string[] = [
-    "in",
-    "self",
-    "old",
-    "prev",
-    "aux",
-] as const
-
-/**
  * The type names that resolve without a declaration (§3.8).
  *
  * `Any` and `Nothing` are the lattice bounds; `Family` and `Self` are the
@@ -503,41 +485,30 @@ function declareBinding(
 }
 
 /**
- * Reject a name the language defines where an **author chooses** a binding's
- * name.
+ * Reject a **type** name the language defines where an author chooses a
+ * binding's name.
  *
- * A `map` transform's parameter is chosen by the author and read only inside
- * that transform, so no machinery name may take it — `fieldTransformProd` admits
- * every name after the `:` marker (`grammar.ts`), which means `in`, `self`,
- * `old`, `prev` and `aux` all reach resolution as ordinary parameters and would
- * shadow the meaning each has everywhere else.
+ * Only `Family` and `Self` reach this check: they are *type* references
+ * (`RESERVED_DECLARATION_NAMES` forbids both as declaration names), and no
+ * binding may shadow one for a body beneath it.
  *
- * `Family` and `Self` are rejected at *every* site that admits a name, including
- * the clause head: `RESERVED_DECLARATION_NAMES` forbids both as declaration
- * names, and a clause head is the same kind of introduction. The rest of a
- * clause head's set is a different question — `demands:` legitimately binds
- * `self` and `old` because the machinery supplies them — and pinning that closed
- * set is the clause-head rule's job, not this one's
- * (`surface-grammar.md` §4.2). An arm head reaches this check too: its binders
- * are `:`-marked author names, so `in`/`self`/`old`/`prev`/`aux` are spellable
- * there and would shadow the machinery for the whole arm.
+ * The five machinery names are **not** reserved. `@` is the machine's namespace
+ * (`surface-grammar.md` §2.2.1), so `in`, `self`, `old`, `prev` and `aux` are
+ * ordinary identifiers: a field, an operation, a declaration or an arm binder
+ * may be named any of them, and the machine's value is reached as `@name`.
+ * Reserving them was what made `Bar in: Any` unspellable.
  */
 function rejectReservedBinding(
     name: string,
     context: string,
     errors: ResolutionError[],
-    machineryNames = false,
 ): void {
-    const reserved = machineryNames
-        ? [...RESERVED_DECLARATION_NAMES, ...MACHINERY_BINDING_NAMES]
-        : RESERVED_DECLARATION_NAMES
-    if (!reserved.includes(name)) return
+    if (!RESERVED_DECLARATION_NAMES.includes(name)) return
     errors.push({
         reason: "reserved-binding-name",
         message: `${context} binds "${name}", which the language defines — ` +
-            `\`Family\` is the carrier's μ-bound, \`Self\` the declaring type, and ` +
-            `\`in\`/\`self\`/\`old\`/\`prev\`/\`aux\` are supplied by the machinery, ` +
-            `so none may name a binding`,
+            `\`Family\` is the carrier's μ-bound and \`Self\` the declaring type, ` +
+            `so neither may name a binding`,
     })
 }
 
@@ -770,6 +741,7 @@ function validateBodyItem(
                 {
                     owner: "clause",
                     schemes: declaredSchemes(item.spec),
+                    declared: new Set(),
                     carrier: decl.name,
                 },
             )
@@ -804,12 +776,16 @@ function validateBodyItem(
                     transform.param,
                     `a transform of \`map ${item.name}\``,
                     errors,
-                    true,
                 )
                 // A transform's scope is its own parameter plus, when the map
                 // declares one, `in` — the extra argument the declaration says
                 // the transform takes. Reading `in` without it is an
                 // `unknown-operation` naming the missing key.
+                // A map transform has no head, so its `in:` argument is not
+                // declared the way an arm's is: the spec record's `in:` key IS
+                // the declaration (`surface-grammar.md` §4.3), and the body
+                // reads it as `@in`. Its own parameter is an author name, so it
+                // enters the scope bare.
                 validateExpression(
                     transform.body,
                     table,
@@ -817,7 +793,12 @@ function validateBodyItem(
                     declaresInParameter(item)
                         ? new Set([transform.param, "in"])
                         : new Set([transform.param]),
-                    { owner: "map-transform", schemes: NO_CONTEXT.schemes, carrier: decl.name },
+                    {
+                        owner: "map-transform",
+                        schemes: NO_CONTEXT.schemes,
+                        declared: new Set(),
+                        carrier: decl.name,
+                    },
                 )
             }
             // `inverse: #f` is a pairing claim (laws.ts's `inverse` kind,
@@ -906,6 +887,7 @@ function validateFold(
         {
             owner: "clause",
             schemes: declaredSchemes(fold.spec),
+            declared: new Set(),
             carrier: decl.name,
         },
     )
@@ -1052,7 +1034,9 @@ function requireClauseHead(
         // honest set to compare against.
         return
     }
-    const bound = new Set(clause.bindings.filter((name) => name !== "_"))
+    const bound = new Set(
+        clause.bindings.filter((b) => b.name.text !== "_").map((b) => b.name.text),
+    )
     const unknown = [...bound].filter((name) => !slots.includes(name))
     // `_` discards the slot **in its own position**, so it covers that slot
     // without naming it: it is the way to say "this argument exists and I do not
@@ -1060,11 +1044,11 @@ function requireClauseHead(
     const covered = new Set<string>()
     for (const [position, binding] of clause.bindings.entries()) {
         const slot = slots[position]
-        if (binding === "_") {
+        if (binding.name.text === "_") {
             if (slot !== undefined) covered.add(slot)
             continue
         }
-        covered.add(binding)
+        covered.add(binding.name.text)
     }
     const uncovered = slots.filter((slot) => !covered.has(slot))
     if (unknown.length === 0 && uncovered.length === 0) return
@@ -1168,12 +1152,14 @@ function validateContractClause(
     // The head IS the scope: a clause name denotes the argument the machinery
     // passes in that position and nothing is ambient, so `self` is readable
     // exactly when the head wrote it.
-    const scope = new Set(clause.bindings.filter((name) => name !== "_"))
+    const scope = new Set(
+        clause.bindings.filter((b) => b.name.text !== "_").map((b) => b.name.text),
+    )
     const clauseBindings = new Set<string>()
     for (const binding of clause.bindings) {
-        if (binding === "_") continue
+        if (binding.name.text === "_") continue
         declareBinding(
-            binding,
+            binding.name.text,
             clauseBindings,
             "duplicate-binding",
             `the \`${clause.kind}\` clause of \`${label}\` binds "${binding}" more ` +
@@ -1182,7 +1168,7 @@ function validateContractClause(
             errors,
         )
         rejectReservedBinding(
-            binding,
+            binding.name.text,
             `the \`${clause.kind}\` clause of \`${label}\``,
             errors,
         )
@@ -1190,6 +1176,7 @@ function validateContractClause(
     validateExpression(clause.body, table, errors, scope, {
         owner: "clause",
         schemes: context.schemes,
+        declared: new Set(),
         carrier: context.carrier,
     })
 }
@@ -1211,13 +1198,14 @@ function validateArm(
     // parameter. `self` is deliberately absent: a fold arm has no codata value to
     // name (`rejectUnintroducedReference`), unlike an unfold generator. Another
     // arm's bindings are NOT in scope — each arm is a separate clause.
-    const scope = new Set(arm.head.bindings)
+    const scope = new Set(arm.head.bindings.map((b) => b.name.text))
     if (declaresIn) scope.add("in")
     // The prefixed reads are only meaningful in the scheme their fold declares,
     // which the fold's own spec record states (`surface-grammar.md` §2.9).
     const context: ReferenceContext = {
         owner: "fold-arm",
         schemes: declaredSchemes(fold.spec),
+        declared: declaredReads(arm),
         carrier: decl.name,
     }
 
@@ -1298,7 +1286,11 @@ function validateArmBindings(
     arm: CaseArm,
     errors: ResolutionError[],
 ): void {
-    const bound = arm.head.bindings.length
+    // A `@name` binding is a **machine parameter**, not a field, so the field
+    // arity counts author bindings only: `Succ :pred @in` binds one field and a
+    // parameter, and the parameter is not a second field.
+    const fieldBindings = arm.head.bindings.filter((b) => b.name.space === "author")
+    const bound = fieldBindings.length
     const fields = variant.fields.length
     if (bound !== fields) {
         errors.push({
@@ -1313,25 +1305,55 @@ function validateArmBindings(
         return
     }
 
+    // **Every binding must land on a declared field.** The emitter matches a
+    // binding's label to the variant's field names, so a label the variant does
+    // not declare leaves a field uncovered and the body reading a name no
+    // handler binds — which surfaces as one whole-definition `not-well-formed`
+    // with no span unless it is reported here (§12.115).
+    //
+    // The shorthand makes the same claim as `label: name`, not a weaker one:
+    // `:x` says field `x` exists. Renaming is `label: name` and nothing else,
+    // which is why there is no positional fallback to appeal to.
+    // Every field must be covered exactly once, and **the label is what covers
+    // it** — the emitter matches `label` to the field's name, so a shorthand
+    // whose name is not a field name covers nothing and the body then reads a
+    // name no handler binds. That failure used to be invisible here and surfaced
+    // at elaboration as one whole-definition `not-well-formed` with no span,
+    // which is the defect class this pass exists to remove.
+    for (const binding of fieldBindings) {
+        // A bare `_` names no field, so it covers none by label: it discards the
+        // field at the position it was written, which is the one place position
+        // still means something (`label: _` is the form that names its field).
+        if (binding.label === undefined && binding.name.text === "_") continue
+        const label = binding.label ?? binding.name.text
+        if (variant.fields.some((declared) => declared.name === label)) continue
+        errors.push({
+            reason: "unknown-field",
+            message: `the arm for "${variant.name}" binds a field "${label}", which the variant ` +
+                `does not declare — a binding names its field, and this one declares ` +
+                `${variant.fields.map((f) => `\`${f.name}\``).join(", ")}`,
+        })
+    }
+
     // A `:`-marked binder introduces a name, so two of them in one head is the
     // same duplicate-introduction every other binding site rejects. It became
     // possible when the names stopped being the fields': field names are
     // distinct by construction, an author's need not be.
     const seen = new Set<string>()
-    for (const binding of arm.head.bindings) {
-        if (binding === "_") continue
+    for (const binding of fieldBindings) {
+        if (binding.name.text === "_") continue
         declareBinding(
-            binding,
+            binding.name.text,
             seen,
             "duplicate-binding",
-            `the arm for "${variant.name}" binds "${binding}" more than once — an arm head ` +
+            `the arm for "${variant.name}" binds "${binding.name.text}" more than once — an arm head ` +
                 `binds one name per field, so the second would shadow the first`,
             errors,
         )
         // A binder is now an author's name, so the machinery's names are
         // reachable here for the first time: `M :in` would shadow the fold's own
         // argument for the whole arm.
-        rejectReservedBinding(binding, `the arm for "${variant.name}"`, errors, true)
+        rejectReservedBinding(binding.name.text, `the arm for "${variant.name}"`, errors)
     }
 }
 
@@ -1517,6 +1539,14 @@ interface ReferenceContext {
     /** The schemes the enclosing declaration declares. Empty elsewhere. */
     readonly schemes: ReadonlySet<SchemeRead>
     /**
+     * The scheme reads the enclosing **arm head** declared.
+     *
+     * Nothing in a body is ambient: `@old f` is readable exactly where the head
+     * wrote `@old` (`surface-grammar.md` §4.1). Empty for every other body,
+     * which is why a clause or a transform derives no read.
+     */
+    readonly declared: ReadonlySet<SchemeRead>
+    /**
      * The type the enclosing declaration is declared on.
      *
      * `aux d` resolves against this carrier's own operations, because
@@ -1529,6 +1559,7 @@ interface ReferenceContext {
 const NO_CONTEXT: ReferenceContext = {
     owner: "other",
     schemes: new Set(),
+    declared: new Set(),
     carrier: undefined,
 }
 
@@ -1803,7 +1834,7 @@ function validatePrimary(
                 {
                     kind: "construction",
                     qualifier: primary.qualifier,
-                    variant: primary.name,
+                    variant: primary.name.text,
                     fields: [],
                 },
                 table,
@@ -1817,7 +1848,7 @@ function validatePrimary(
         // the name into the emitted core text, where it surfaces as one
         // whole-definition type error with no span and no name.
         case "opRef":
-            requireOperationName(primary.name, "reference", table, errors, scope)
+            requireOperationName(primary.name.text, "reference", table, errors, scope)
             return
         // A literal is matched text and names nothing.
         case "lit":
@@ -1828,7 +1859,7 @@ function validatePrimary(
         // and `self` names nothing in a fold arm or a map transform; see
         // `rejectUnintroducedReference`.
         case "ref":
-            rejectUnintroducedReference(primary.name, context, scope, table, errors)
+            rejectUnintroducedReference(primary.name.text, context, scope, table, errors)
             return
     }
 }
@@ -1942,6 +1973,17 @@ function rejectUnintroducedReference(
     })
 }
 
+/** The scheme reads an arm head declared, for its body's read check. */
+function declaredReads(arm: CaseArm): ReadonlySet<SchemeRead> {
+    const declared = new Set<SchemeRead>()
+    for (const binding of arm.head.bindings) {
+        if (binding.name.space !== "machine") continue
+        const text = binding.name.text
+        if (text === "old" || text === "prev" || text === "aux") declared.add(text)
+    }
+    return declared
+}
+
 /** How each prefixed read is spelled with an operand, for a diagnostic. */
 const SCHEME_EXAMPLE: Readonly<Record<SchemeRead, string>> = {
     old: "old f",
@@ -2013,9 +2055,24 @@ function requireSchemeRead(
     if (!context.schemes.has(read)) {
         errors.push({
             reason: "unknown-operation",
-            message: `\`${read}\` is the ${SCHEME_DESCRIPTION[read]} read, and ` +
+            message: `\`@${read}\` is the ${SCHEME_DESCRIPTION[read]} read, and ` +
                 `this \`fold\` declares no ${SCHEME_WARRANT[read]} — a body ` +
                 `outside that scheme has no such value to read`,
+        })
+        return
+    }
+    // **The head declares what the body reads.** An arm head is the body's whole
+    // scope (`surface-grammar.md` §4.1), so `<para>` makes `@old` *available*
+    // rather than readable without saying so: the arm that reads it writes
+    // `@old` in its head. That is what keeps a reader from having to scan the
+    // fold's spec record to know what a body may use, and it is why an arm whose
+    // variant has no recursive field simply omits the parameter.
+    if (!context.declared.has(read)) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`@${read}\` is not declared by this arm's head, and \`fold\` declares ` +
+                `${SCHEME_WARRANT[read]} — write \`@${read}\` in the head of the arm that ` +
+                `reads it`,
         })
         return
     }
