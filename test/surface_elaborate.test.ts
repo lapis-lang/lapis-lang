@@ -1183,7 +1183,11 @@ data IntList
     )
     const forest = [
         ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry).parseWith(
-            "#toStr(Cons(Zero(), Nil()))",
+            // The carrier is named because TWO types declare `Nil` and `Cons`, and
+            // neither is the receiver's type. A bare name would be a construction
+            // with no derivable carrier — the ambiguity the emitted text avoids and
+            // this term must spell out.
+            "#toStr(#IntList Cons(Zero(), #IntList Nil()))",
             new ValueEnv(),
         ),
     ]

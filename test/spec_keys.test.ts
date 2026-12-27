@@ -271,6 +271,35 @@ Deno.test("elaborate: a term argument's construction names its carrier", () => {
     // other construction follows (`overview.md` §12.78). Without them the term
     // degrades to a bare name the core resolves by its name-keyed index — the
     // declaration-order dependence the emitter exists to remove.
+    //
+    // `Zero` is written QUALIFIED at both depths it appears bare-by-default: two
+    // unrelated types declare it, so a bare `Zero` has no derivable carrier and
+    // the claim is reported instead of installed. A single-declarer name needs no
+    // qualifier — see the test below, which is the control.
+    const result = elaborate(`${NAT}
+data Int
+    Zero
+    I value: Any
+
+data Num
+    N value: Int
+
+    fold scale <in: Self, out: Self, identity: (Num N value: (I value: Nat Zero))>
+        N :value -> N value: value
+`)
+    const [claim] = result.laws.lookup("scale")
+    assertEquals(claim?.kind, "identity")
+    assert(claim?.argument?.includes("#Num"), claim?.argument)
+    assert(claim?.argument?.includes("#Int"), claim?.argument)
+    assert(claim?.argument?.includes("#Nat Zero()"), claim?.argument)
+})
+
+Deno.test("elaborate: a term argument with no derivable carrier is reported, not installed", () => {
+    // The negative control for the test above: the same program with the inner
+    // `Zero` left bare. Two unrelated types declare it, so the emitted term would
+    // mean whichever carrier the core's index answers — declaration order. The
+    // claim is reported and nothing enters `E`; the operation itself still
+    // installs, exactly as an `invalid-law` claim leaves it alone.
     const result = elaborate(`${NAT}
 data Int
     Zero
@@ -282,10 +311,26 @@ data Num
     fold scale <in: Self, out: Self, identity: (Num N value: (I value: Zero))>
         N :value -> N value: value
 `)
+    assertEquals(result.errors.map((e) => e.reason), ["not-well-formed"])
+    assertEquals(result.laws.lookup("scale"), [])
+    assertEquals(result.opRegistry.unique("scale")?.name, "scale")
+})
+
+Deno.test("elaborate: a single declarer needs no qualifier in a term argument", () => {
+    // The control in the other direction: one type declares `Zero`, so the name
+    // alone is unambiguous and the emitter names the carrier anyway. Nothing is
+    // reported, so the reporting rule above is about ambiguity and not about
+    // qualifiers being required.
+    const result = elaborate(`${NAT}
+data Num
+    N value: Nat
+
+    fold scale <in: Self, out: Self, identity: (Num N value: (Succ pred: Zero))>
+        N :value -> N value: value
+`)
+    assertEquals(result.errors, [])
     const [claim] = result.laws.lookup("scale")
-    assertEquals(claim?.kind, "identity")
-    assert(claim?.argument?.includes("#Num"), claim?.argument)
-    assert(claim?.argument?.includes("#Int"), claim?.argument)
+    assert(claim?.argument?.includes("#Nat Zero()"), claim?.argument)
 })
 
 // ── The vocabulary has one owner ────────────────────────────────────────────

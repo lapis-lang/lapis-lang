@@ -191,8 +191,25 @@ export class TypeRegistryError extends Error {
 
 export class TypeRegistry {
     private readonly types = new Map<string, DataType | CodataType>()
-    private readonly variantIndex = new Map<string, DataType>()
-    private readonly observerIndex = new Map<string, CodataType>()
+    /**
+     * Variant name → every REGISTERED carrier whose lineage declares it, in
+     * registration order.
+     *
+     * An array rather than a single entry because a name reaches more than one
+     * carrier in two legitimate ways: a comb child inherits a parent's variant
+     * (`allVariants` walks the chain, so the variant belongs to both), and two
+     * unrelated carriers can pick the same name. The second is a real collision,
+     * not an error at REGISTRATION time — a type is registered independently of
+     * the types around it — so the index records every carrier and leaves the
+     * answer to `lookupVariant`, which asks first whether the name is DECLARED or
+     * merely inherited, and only then whether ancestry picks one carrier.
+     *
+     * A single-entry map cannot represent either: the second registrant
+     * overwrites the first, so the collision is unrepresentable and the answer
+     * is whatever registered last (`overview.md` §12.78).
+     */
+    private readonly variantIndex = new Map<string, DataType[]>()
+    private readonly observerIndex = new Map<string, CodataType[]>()
     private readonly patternIndex = new Map<string, DataType>()
 
     /**
@@ -228,16 +245,31 @@ export class TypeRegistry {
             )
         }
         this.types.set(type.name, type)
-        // Index variants for reverse lookup
+        // Index variants for reverse lookup. Appending, never replacing: two
+        // carriers declaring one name is representable here, and `lookupVariant`
+        // is what decides whether that is inheritance or a collision.
         if (type instanceof DataType) {
             for (const variant of type.allVariants()) {
-                this.variantIndex.set(variant.name, type)
+                const declarers = this.variantIndex.get(variant.name)
+                if (declarers === undefined) {
+                    this.variantIndex.set(variant.name, [type])
+                } else if (!declarers.includes(type)) {
+                    declarers.push(type)
+                }
             }
         }
-        // Index observers for reverse lookup
+        // Index observers for reverse lookup. Appending, never replacing, for the
+        // same reason the variant walk above does: a codata child inherits a
+        // parent's observer, and two unrelated carriers can pick one name, so the
+        // index holds every carrier and `lookupObserver` decides between them.
         if (type instanceof CodataType) {
             for (const observer of type.allObservers()) {
-                this.observerIndex.set(observer.name, type)
+                const declarers = this.observerIndex.get(observer.name)
+                if (declarers === undefined) {
+                    this.observerIndex.set(observer.name, [type])
+                } else if (!declarers.includes(type)) {
+                    declarers.push(type)
+                }
             }
         }
         // Index patterns for reverse lookup: the pattern's canonical source
@@ -283,10 +315,12 @@ export class TypeRegistry {
     }
 
     /**
-     * Whether `ancestor` is in `type`'s parent chain — the lineage test the
-     * pattern re-claim applies (a subtype's registration re-points inherited
-     * patterns to itself; a collision between unrelated carriers does not
-     * re-point). Chain identity is object identity (`parent` links are
+     * Whether `ancestor` is in `type`'s parent chain — the lineage test that
+     * separates inheritance from collision. Two callers: the pattern re-claim
+     * (a subtype's registration re-points inherited patterns to itself; a
+     * collision between unrelated carriers does not re-point) and
+     * `lineageCarrier` (the most specific carrier answers a variant name its
+     * family declares). Chain identity is object identity (`parent` links are
      * published instances).
      *
      * The walk itself lives in `types.ts` (`descendsFrom`), because the subtype
@@ -294,7 +328,10 @@ export class TypeRegistry {
      * re-claim and a subtype premise that disagreed about lineage would be the
      * same defect in two places.
      */
-    private isAncestorOf(ancestor: DataType, type: DataType): boolean {
+    private isAncestorOf(
+        ancestor: DataType | CodataType,
+        type: DataType | CodataType,
+    ): boolean {
         // Strict: a carrier does not re-claim its own entry, only an ancestor's.
         return type !== ancestor && descendsFrom(type, ancestor)
     }
@@ -303,14 +340,126 @@ export class TypeRegistry {
         return this.types.get(name)
     }
 
-    /** Reverse lookup: find the DataType that declares a variant by name. */
+    /**
+     * Reverse lookup: find the DataType that declares a variant by name.
+     *
+     * Answers for a name one lineage denotes, and declines for a name two
+     * unrelated carriers denote. Two questions decide it, in this order, because
+     * inheriting a name and declaring one are not the same claim:
+     *
+     * 1. **Which carriers DECLARE the name** (in their own `variants`, not an
+     *    ancestor's)? A base variant inherited by two sibling children is
+     *    declared once, so the base is the answer — the children added no
+     *    declaration to be ambiguous about.
+     * 2. Among those, **which is most specific?** A child that re-declares an
+     *    inherited variant narrows it (`surface-grammar.md` §2.8), and a child
+     *    value is a parent value, so the child is the answer whichever
+     *    registered first.
+     *
+     * Failing both — several unrelated declarers — no carrier is right for the
+     * others, so a bare name denotes nothing and the term must name its carrier
+     * (the `#T Cₖ(…)` form, `lc.md` §2.2). Silently returning either is what
+     * made a value's identity follow declaration order (`overview.md` §12.78).
+     *
+     * When nothing declares the name but a lineage inherits it — only the
+     * child is registered — the inherited carriers answer by the same
+     * most-specific rule, so a registry holding one carrier of a family still
+     * resolves the variants that family declares.
+     *
+     * Returns `undefined` for a name no registered carrier's lineage declares,
+     * and for one whose declarers are unrelated.
+     */
     lookupVariant(variantName: string): DataType | undefined {
-        return this.variantIndex.get(variantName)
+        const pool = this.declaringPool(
+            variantName,
+            this.variantIndex,
+            (carrier) => carrier.variants,
+        )
+        if (pool.length === 0) return undefined
+        if (pool.length === 1) return pool[0]
+        // Several: the most specific answers, a collision does not.
+        return this.lineageCarrier(pool)
     }
 
-    /** Reverse lookup: find the CodataType that declares an observer by name. */
+    /**
+     * Reverse lookup: find the CodataType that declares an observer by name.
+     *
+     * The same two questions `lookupVariant` asks, for the same reasons: a name
+     * one lineage denotes is answered by its most specific carrier, and a name
+     * two unrelated carriers declare denotes neither.
+     *
+     * One difference matters to the caller, and it is why this rule alone does
+     * not fix every observation: a bare CONSTRUCTION can name its carrier when a
+     * name is ambiguous (`#T Cₖ(…)`, `lc.md` §2.2), while an observation has no
+     * such spelling — `e.oₖ` is the whole form. So an ambiguous observer makes
+     * the observation ill-typed, with the qualifier unavailable as a remedy. That
+     * is a premise question (`T-Obs` already has `Γ ⊢ e : T`, so the scrutinee
+     * can select), not a storage question, and it is tracked separately
+     * (`overview.md` §12.78).
+     */
     lookupObserver(observerName: string): CodataType | undefined {
-        return this.observerIndex.get(observerName)
+        const pool = this.declaringPool(
+            observerName,
+            this.observerIndex,
+            (carrier) => carrier.observers,
+        )
+        if (pool.length === 0) return undefined
+        if (pool.length === 1) return pool[0]
+        return this.lineageCarrier(pool)
+    }
+
+    /**
+     * The carriers a bare name is answered from, in registration order.
+     *
+     * The declared ones when any carrier declares it, otherwise the carriers
+     * that merely inherit it — the fallback exists so registering one member of
+     * a family still resolves the names that family declares. See
+     * `lookupVariant` for why declaration is asked first.
+     *
+     * Shared by both reverse indexes: `own` is the carrier's OWN member slot
+     * (`variants` / `observers`), so "declares" means the carrier's own
+     * declaration and never an ancestor's.
+     */
+    private declaringPool<T extends DataType | CodataType>(
+        name: string,
+        index: ReadonlyMap<string, T[]>,
+        own: (carrier: T) => readonly { readonly name: string }[],
+    ): readonly T[] {
+        const carriers = index.get(name)
+        if (carriers === undefined) return []
+        const declaring = carriers.filter((carrier) =>
+            own(carrier).some((member) => member.name === name)
+        )
+        return declaring.length > 0 ? declaring : carriers
+    }
+
+    /**
+     * The most specific carrier among a pool, or `undefined` when they are
+     * unrelated.
+     *
+     * "Most specific" is the one every other member descends from, which is the
+     * comb-inheritance answer: a child re-declaring an inherited member owns it,
+     * because the child's value is equally a parent's. The search runs over the
+     * pool rather than over each candidate's whole family, so a registration
+     * order cannot decide it (the defect `patternIndex`'s re-claim had to add a
+     * lineage test to avoid).
+     *
+     * `undefined` means the pool is not one lineage — at least two members have
+     * no ancestry relation, so no single carrier is right for both.
+     */
+    private lineageCarrier<T extends DataType | CodataType>(
+        declarers: readonly T[],
+    ): T | undefined {
+        for (const candidate of declarers) {
+            if (
+                declarers.every((other) =>
+                    other === candidate || this.isAncestorOf(other, candidate)
+                )
+            ) {
+                return candidate
+            }
+        }
+        return undefined
     }
 
     /**

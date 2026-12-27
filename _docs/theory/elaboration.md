@@ -66,10 +66,10 @@ hold up. Each emitted operation is checked against its declared signature by the
 one judgement rather than two. A declaration that fails is absent from `Ω` and named in `errors`;
 the rest of the program stays usable.
 
-The failure reasons are `not-well-formed` and `unevaluated-contract`. The first is the emitted
-definition not typing as `paramTypes → resultType` (`lc.md` §2.5, well-formedness). One reason
-covers every way the two can disagree, because they are one condition — the signature comes from the
-spec (`in:` value, `out:` result), the definition from the arms, and `Ω` requires agreement
+The failure reasons are `not-well-formed`, `unevaluated-contract`, and `invalid-law`. The first is
+the emitted definition not typing as `paramTypes → resultType` (`lc.md` §2.5, well-formedness). One
+reason covers every way the two can disagree, because they are one condition — the signature comes
+from the spec (`in:` value, `out:` result), the definition from the arms, and `Ω` requires agreement
 component-wise. It also covers what the core's declaration checks reject beyond typing: a
 **self-referential** body, whose self-call `Ω`'s acyclicity rule forbids. That is narrower than
 recursion as a whole — a structural fold never names itself, so its recursion is the fold's
@@ -77,11 +77,21 @@ induction and installs normally (`lc.md` §5.2); what cannot be installed is the
 spelling, and reporting it here is honest because it genuinely does not type as a terminating
 operation.
 
-`unevaluated-contract` is the second, and it is the one case where a declaration is reported and
-**still installed**: a clause-bearing operation is well formed, so it enters `Ω`, while `ok` is
-false because the clause states a claim the emitted term does not make (§5). That is deliberate —
-withholding it would make every later body that calls it fail as undeclared — and it is the only
-operation for which "installed" and "passed" disagree.
+`unevaluated-contract` is the second, and it is reported **with the operation installed**: a
+clause-bearing operation is well formed, so it enters `Ω`, while `ok` is false because the clause
+states a claim the emitted term does not make (§5). That is deliberate — withholding it would make
+every later body that calls it fail as undeclared.
+
+`invalid-law` is the third, and it is reported **per claim** rather than per operation: the spec
+record named a law the law machinery rejects, so no claim enters `E` while the operation's own
+definition is untouched (§6.1). A construction the emitter could not name a carrier for is
+`not-well-formed`, the same reason a fold body's would be — in a law's term argument it is reported
+without withholding the operation, because the ambiguity is in the claim rather than the definition
+(`surface-grammar.md` §2.8).
+
+So "installed" and "passed" can disagree in two ways: `unevaluated-contract`, which keeps the
+operation and fails `ok`, and `invalid-law` or an unnamed construction in a law term, which keep the
+operation and withhold only the claim.
 
 ### 1.3 An operation's result type is declared, or inferred from its arms
 

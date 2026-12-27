@@ -837,6 +837,36 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   distinct question, owned by `#86`: `overview.md` §2.4 already says a lookup on a child "first
   checks what `Point3` declares, then delegates to `Point2`", and that delegation rule is not
   settled here.
+- **The variant index holds every declarer, and a bare name is answered only for one lineage.** A
+  name has more than one declaring carrier for two reasons, and the index has to represent both: a
+  comb child inherits a parent's variant (`allVariants` walks the chain, so the variant belongs to
+  both), and two unrelated carriers can pick the same name. One `Map<string, DataType>` could
+  represent neither — the second registrant replaced the first, so the collision was not merely
+  mis-answered, it was unrepresentable (overview §12.78). The index is therefore name → carriers in
+  registration order, and the bare-name question is answered in two steps: from the carriers that
+  **declare** the name (a base variant its children merely inherit is declared once, so they add no
+  ambiguity), then, among those, by the most specific — a child that re-declares an inherited
+  variant narrows it and owns it. Registration order is deliberately not consulted for the answer;
+  that is the property the pattern index had to add a lineage test to get, and doing it in the
+  lookup keeps the rule in one place. There is no public plural accessor: the only askers would be a
+  diagnostic and a test, and neither exists yet (overview §12.120).
+- **The observer index has the same rule, and the rule alone is not enough for an observation.** The
+  storage is identical — name → carriers in registration order, answered by declaring carriers first
+  and then the most specific — and both indexes share one `declaringPool`/`lineageCarrier`
+  implementation, so the two cannot drift. What differs is the remedy available to a caller: a bare
+  construction can name its carrier when a name is ambiguous (`#T Cₖ(…)`), while `e.oₖ` has no
+  qualified form. So refusing an ambiguous observer name would make a legal observation unspellable
+  rather than merely require a qualifier. `T-Obs` already has `Γ ⊢ e : T`, which is the answer — the
+  receiver selects its carrier, the rule `Ω` uses — but the implementation reads the index before
+  the scrutinee, and that premise change is tracked separately (overview §12.78, #221).
+- **A law's term argument is emitted like any other construction — or not installed.** A law's term
+  is rendered in the declaring type's scope with the operation's carrier standing in for case 2 (a
+  fold's carrier), because it belongs to no arm and so has nothing finer to narrow the answer. Every
+  other case applies unchanged: a name several unrelated types declare, none of them that carrier,
+  has no answer, and the claim is reported as `not-well-formed` — the same reason a fold arm's
+  unnamed construction gets, because it is the same defect — with nothing entering `E`. The
+  alternative is an axiom about a value whose identity the core would resolve by declaration order.
+  The operation itself still installs, mirroring `invalid-law` (surface-grammar §2.8).
 - **The law machinery is a consumer, not a bystander.** A law names its target operation, so a law
   on a name two carriers declare has to name which one it constrains. Until the surface can spell
   that (`properties:` is unimplemented — finding §12.35), the core resolves a law's target by

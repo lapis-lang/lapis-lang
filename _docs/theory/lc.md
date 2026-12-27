@@ -271,8 +271,11 @@ match("p") ⇓ tok                                    (E-Pattern)
 
 Cₖ(vⱼ) ⇓ ⟨Cₖ, T, {xⱼ ↦ vⱼ}⟩                            (E-Variant)
   where T is the type the registry's variant index associates with the
-  name Cₖ — the bare form's carrier, meaningful while that answer is
-  unique (E-Variant, qualified, is the form that states it).
+  name Cₖ — the bare form's carrier. The index answers only when the
+  name denotes one carrier (or one lineage, by the most specific
+  carrier), so a term that reaches this rule has a T to read; whether a
+  given term does is T-Variant's premise (§5.1), not this rule's.
+  (E-Variant, qualified, is the form that states its carrier.)
 
 fold [T] (Cₖ(vⱼ)) {Cᵢ(xⱼ) → tᵢ}
   → [xⱼ ↦ vⱼ'] tₖ                                    (E-Fold, variant arm)
@@ -507,9 +510,21 @@ design constraint the rule is written to, not a current behaviour.)
                       Γ ⊢ tok : T
 ```
 
-`T-Variant` is applied **at** a `T` it is given, and the bare construction's `T` is whatever the
-implementation's variant index answers for the name `Cₖ` — sound only while that answer is unique.
-`T-Variant` is therefore also the shape of the qualified form, with the carrier taken from the term
+`T-Variant` is applied **at** a `T` it is given. The qualified form takes that `T` from the term, so
+its premise is stated in the term itself. The bare form's `T` is whatever the implementation's
+variant index answers for the name `Cₖ`, and that answer exists only while the name denotes **one**
+carrier:
+
+- Several declare the name and are related by `<:` — the most specific of them is the answer. A
+  child that re-declares an inherited variant narrows it, and a child value is a parent value, so
+  the child's carrier is valid wherever the parent's would be.
+- Only one carrier **declares** it, the rest merely inheriting through `<:` — the declarer is the
+  answer. Inheriting a name is not declaring it, so siblings that inherit one variant from a common
+  base add no ambiguity to it.
+- Several **declare** it with **no** `<:` relation between them — no answer. A bare construction is
+  then ill-typed, not typed as whichever carrier a registration order chose.
+
+`T-Variant` therefore has the shape of the qualified form, with the carrier taken from the term
 rather than looked up:
 
 ```
