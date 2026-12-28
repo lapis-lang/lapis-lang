@@ -405,30 +405,32 @@ export class TypeRegistry {
      * The codata type `T-Obs` reads `observerName` out of, given that the
      * scrutinee has type `scrutinee`.
      *
-     * The rule's premises bind the carrier to the scrutinee's OWN type:
-     * `T = ν α. Πⱼ oⱼ(Gⱼ(α))` and `Γ ⊢ e : T`, with the conclusion rewriting
-     * `Gₖ` at that same `T` (`lc.md` §5.3). So `T` is the answer whenever it
-     * declares the name, and a carrier the scrutinee merely inhabits is a
-     * **fallback** for the two cases `T` cannot answer: `T` is `⊥`, or `T` does
-     * not declare an observer of that name.
+     * `lc.md` §5.3 binds the carrier to the scrutinee's own type: the premises
+     * are `T = ν α. Πⱼ oⱼ(Gⱼ(α))` and `Γ ⊢ e : T`, and the conclusion rewrites
+     * `Gₖ` at that same `T`. So the answer is the scrutinee itself when it
+     * declares the observer, and otherwise a carrier the scrutinee INHABITS
+     * that declares it — the two cases `T` cannot answer being `⊥`, which
+     * declares nothing, and a type whose declaration and lineage omit the name.
      *
-     * That order is what makes narrowing observable. A subtype narrows an
-     * observer's type, and contravariance makes the NARROW one the subtype
-     * (`S-Codata-Depth`), so "the most specific carrier the scrutinee inhabits"
-     * would read a narrowed child's type for a value the spec types at the
-     * parent. Asking the scrutinee's own declaration first gives `head : Any` at
-     * the parent and `head : Nat` at the child, each per its own definition.
+     * The fallback asks the inhabited candidates directly rather than going
+     * through `lookupObserver`, and that is what makes it agree with the rule.
+     * `lookupObserver` answers a name two UNRELATED carriers declare with
+     * nothing, on the grounds that no bare name denotes either — a sound rule
+     * for a name without a receiver, which is not this question. Here the
+     * scrutinee supplies the receiver, so `⊥` is observable through a carrier
+     * it inhabits whatever else declares the name.
      *
-     * Two UNRELATED carriers declaring one observer name are not a question for
-     * this rule: the scrutinee's own type names one of them, so the observation
-     * is well-typed. Reading the index before the scrutinee is what made such an
-     * observation ill-typed in BOTH registration orders (`overview.md` §12.78).
+     * Narrowing is why the scrutinee's own declaration is asked FIRST rather
+     * than deferring to the most specific inhabited carrier. `S-Codata-Depth`
+     * is contravariant, so a child that narrows an inherited observer is the
+     * SUBTYPE of its base: the most specific carrier would answer a parent
+     * value with the child's narrowed type. Asking `T` first gives each
+     * carrier what it declares.
      *
-     * The inhabitance judgement is INJECTED rather than called: `isSubtype`
-     * lives in `subtyping.ts`, which imports this module, so calling it here
-     * closes an import cycle. `ops.ts` injects its well-formedness check for the
-     * same reason, rather than putting a second copy of a judgement beside the
-     * one that owns it.
+     * The inhabitance judgement is INJECTED: this module must not own a second
+     * copy of the subtype relation (`lc.md` §4), and `ops.ts` injects its
+     * well-formedness check on the same principle. The fallback answers the one
+     * carrier the scrutinee inhabits, so no ordering rule is needed here.
      */
     lookupObserverOf(
         scrutinee: Type,
@@ -442,10 +444,20 @@ export class TypeRegistry {
         ) {
             return scrutinee
         }
-        // Fallback: the name-keyed answer, when the scrutinee inhabits it.
-        const byName = this.lookupObserver(observerName)
-        if (byName === undefined) return undefined
-        return inhabitedBy(byName) ? byName : undefined
+        // Otherwise a carrier the scrutinee inhabits. For a lineage that is the
+        // declaration `allObservers` lets the scrutinee see, and a carrier it
+        // does not inhabit is excluded, so an unrelated declarer cannot answer.
+        const inhabited = this.declaringPool(
+            observerName,
+            this.observerIndex,
+            (carrier) => carrier.observers,
+        ).filter(inhabitedBy)
+        if (inhabited.length === 0) return undefined
+        // More than one inhabitant is `⊥`: `S-Bot` is the only way to inhabit
+        // two unrelated carriers. Which one answers is unobservable — the
+        // conclusion is `⊥` by nothing propagation, before any observer type is
+        // read — so the premise asks only that SOME carrier declares the name.
+        return inhabited[0]
     }
 
     /**

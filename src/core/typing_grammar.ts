@@ -572,9 +572,12 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
         // premises so a genuine type error is never masked.
         if (scrutinee.isUninhabited()) return Nothing
 
-        // Result: Gₖ(T)[α:=T]. For continuation observers, the type is T itself.
+        // Result: Gₖ(T)[α := T]. A continuation observer is the recursive
+        // position, so its `Gₖ(T)` is `T` — the SCRUTINEE's type, not the type
+        // that declared the observer. An inherited `next : Self` on a child
+        // therefore answers the child (`lc.md` §5.3).
         if (observer.isContinuation) {
-            return codataType
+            return scrutinee
         }
         return observer.type
     }
@@ -617,9 +620,8 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      *
      * `T = ν α. Πⱼ oⱼ(Gⱼ(α))` binds `T` to the scrutinee's own type, so that
      * type is asked first — a narrowed child's observer is its own, not its
-     * parent's — and a type declaring no such observer (`⊥`, or a carrier that
-     * inherits nothing of that name) falls back to a carrier the scrutinee
-     * inhabits.
+     * parent's — and a type declaring no observer of that name falls back to a
+     * carrier the SCRUTINEE inhabits (`lookupObserverOf`).
      *
      * Both T-Obs sites go through here, so the premise and the conclusion can
      * never disagree about which carrier an observation is written against.

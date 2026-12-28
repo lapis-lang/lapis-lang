@@ -743,13 +743,18 @@ Deno.test("typing: a family's observers are read per carrier, not per lineage", 
     assertEquals(headTypeOf(registry, "ChildStream"), "Any")
 })
 
-Deno.test("typing: an inherited observer types on a family that registers one member", () => {
-    // The fallback: registering only the child leaves the base out of the
-    // registry, so the child's own observer is what answers — the base's
-    // observer is inherited, not declared, and is not a competing answer.
+Deno.test("typing: an inherited declaration answers for a type that declares nothing", () => {
+    // The fallback's first case. The child declares NO observer, so the
+    // scrutinee's own type cannot answer and the carrier is reached through the
+    // lineage it inhabits. The base is left out of the registry, which is the
+    // only way to tell "answered from the child's own declaration" apart from
+    // "answered from the base's" — `headAt` cannot express this, since building
+    // it always declares `head`.
     const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
-    const base = headAt("StreamBase", Any)
-    const child = headAt("ChildStream", nat, base)
+    const base = CodataType.define("StreamBase")
+        .addObserver(new Observer("head", nat, false))
+        .build()
+    const child = CodataType.define("ChildStream", base).build()
 
     const registry = new TypeRegistry()
     registry.register(nat)
@@ -758,25 +763,89 @@ Deno.test("typing: an inherited observer types on a family that registers one me
     assertEquals(headTypeOf(registry, "ChildStream"), "Nat")
 })
 
-Deno.test("typing: a continuation observer's result is its carrier (control)", () => {
-    // `Gₖ(T)[α:=T]` at a continuation field is `T` itself, so this pins that the
-    // continuation branch returns the SELECTED carrier rather than a fresh
-    // lookup. It is a control: the name-keyed answer agrees wherever only one
-    // carrier declares the observer, so it passes before and after this change
-    // and guards the branch rather than the selection.
+Deno.test("typing: an inherited declaration is read at its own type, not a stranger's", () => {
+    // The fallback asks the carriers the scrutinee INHABITS, so a carrier it
+    // does not inhabit cannot answer — which is what keeps an unrelated
+    // declarer of the same name out of a lineage's answer. `lookupObserver`
+    // would refuse the name outright here; the scrutinee supplies the receiver
+    // that makes the question answerable.
     const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
-    const stream = CodataType.define("Stream")
-        .addObserver(new Observer("head", nat, false), new Observer("tail", Any, true))
+    const bool = DataType.define("Bool").addVariant(new Variant("True", [])).build()
+    const base = CodataType.define("StreamBase")
+        .addObserver(new Observer("head", Any, false))
+        .build()
+    const child = CodataType.define("ChildStream", base).build()
+    const stranger = CodataType.define("Stranger")
+        .addObserver(new Observer("head", bool, false))
         .build()
 
     const registry = new TypeRegistry()
     registry.register(nat)
-    registry.register(stream)
+    registry.register(bool)
+    registry.register(base)
+    registry.register(child)
+    registry.register(stranger)
 
-    const result = new LCTypeCheck().setRegistry(registry)
-        .parseWith("\\x:Stream. x.tail", new TypeEnv())
-    assertEquals(result.size, 1)
-    const [type] = result
-    assert(type instanceof FunType)
-    assertEquals(String(type.result), "Stream")
+    assertEquals(headTypeOf(registry, "ChildStream"), "Any", "the inherited declaration")
+})
+
+Deno.test("typing: the bottom type is observable through any carrier that declares the observer", () => {
+    // The fallback's second case, and the only one where inhabitance cannot
+    // disambiguate: `S-Bot` puts `⊥` below every carrier, so two unrelated
+    // declarers are BOTH inhabited. The premise asks that some carrier declares
+    // the observer; the conclusion is `⊥` by nothing propagation, so no choice
+    // between them is needed — and no choice can be observed.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const bool = DataType.define("Bool").addVariant(new Variant("True", [])).build()
+    for (
+        const carriers of [
+            [headAt("BottomA", nat)],
+            [headAt("BottomB", nat), headAt("BottomC", bool)],
+        ]
+    ) {
+        const registry = new TypeRegistry()
+        registry.register(nat)
+        registry.register(bool)
+        for (const carrier of carriers) registry.register(carrier)
+        assertEquals(headTypeOf(registry, "Nothing"), "Nothing", `${carriers.length} carrier(s)`)
+    }
+    // A name no carrier declares stays unobservable at `⊥`: there is no
+    // behaviour to observe, so the premise fails before nothing propagation.
+    const registry = new TypeRegistry()
+    registry.register(headAt("BottomD", nat))
+    const missing = new LCTypeCheck().setRegistry(registry)
+        .parseWith("\\x:Nothing. x.nowhere", new TypeEnv())
+    assertEquals(missing.size, 0)
+})
+
+Deno.test("typing: an inherited continuation observer answers the scrutinee's type", () => {
+    // `Gₖ(T)[α := T]` at a continuation field is `T` itself, so an inherited
+    // `next : Self` on a child answers the CHILD, not the base that declared it.
+    // The two differ here, which is what makes the assertion discriminate: a
+    // branch returning the declaring carrier answers `StreamB` for both.
+    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    // The knot: `tail` names the builder being built, so its type is the base.
+    const baseBuilder = CodataType.define("StreamB")
+    const base = baseBuilder
+        .addObserver(
+            new Observer("head", nat, false),
+            new Observer("tail", baseBuilder, true),
+        )
+        .build()
+    const child = CodataType.define("ChildB", base).build()
+
+    const registry = new TypeRegistry()
+    registry.register(nat)
+    registry.register(base)
+    registry.register(child)
+
+    const typeOf = (scrutinee: string): string | undefined => {
+        const result = new LCTypeCheck().setRegistry(registry)
+            .parseWith(`\\x:${scrutinee}. x.tail`, new TypeEnv())
+        if (result.size !== 1) return undefined
+        const [type] = result
+        return type instanceof FunType ? String(type.result) : undefined
+    }
+    assertEquals(typeOf("StreamB"), "StreamB")
+    assertEquals(typeOf("ChildB"), "ChildB")
 })

@@ -770,11 +770,16 @@ Verse has no algebraic-law story; the exploitation tier is unoccupied there too.
   what it observes. A name-keyed index consulted before the scrutinee is what made such an
   observation ill-typed in every registration order, and the conclusion has to make the same choice
   as the premise or it types the observation against the wrong carrier.
-- **A narrowed observer is read per carrier, never by most-specific typing.** Because
-  `S-Codata-Depth` is contravariant, a child that narrows an inherited observer's type is the
-  **subtype** of its base, so "the most specific carrier the scrutinee inhabits" answers with the
-  child's type for a value the base types. The scrutinee's own declaration is the only reading that
-  gives each carrier what it declares; a subtype-ordered rule cannot be substituted for it.
+- **A narrowed observer is read from the scrutinee's own declaration, not by most-specific typing.**
+  Because `S-Codata-Depth` is contravariant, a child that narrows an inherited observer's type is
+  the **subtype** of its base, so "the most specific carrier the scrutinee inhabits" answers with
+  the child's type for a value the base types. The scrutinee's own declaration is the only reading
+  that gives each carrier what it declares. The most-specific question survives only in one place,
+  and inverted: when the scrutinee declares nothing, the carrier is whatever its `allObservers` walk
+  reaches, which the inhabitants make decidable without an ordering rule.
+- **A continuation observer's result is the scrutinee's type.** `Gₖ(T)[α := T]` at a continuation
+  position is `T` itself, so an inherited `next: Self` observed on a child is the child. Returning
+  the declaring carrier instead would make the recursive position collapse outwards.
 - **There is no `Type operation` form.** A type name is not a value, so `Int double` is not a
   qualified reference — it is a meaningless expression, and resolution rejects it as
   `unknown-constructor`. An operation is reachable only through an instance of its carrier

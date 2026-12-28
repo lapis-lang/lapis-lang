@@ -642,13 +642,21 @@ inherited observer at a narrower type, and each carrier answers with its own. `S
 specific type the scrutinee inhabits" rule would agree with this one; the scrutinee's own
 declaration is the only reading that does.
 
-A `T` that declares no such observer of its own **inherits** one only from its parent chain: a
-codata child's behavior includes its parent's observers (`allObservers` walks the chain), so `e.oₖ`
-on a child is the inherited `oₖ`, read at the child's type. An observer its lineage does not declare
-at all is ill-typed — a name no ancestor declares has no behavior to observe. `⊥` (`Nothing`) is the
-one type outside that rule: it declares nothing and `S-Bot` puts it below every type, so an
-observation of `⊥` has every carrier's behavior available, and its result is `⊥` (§3.1, nothing
-propagation).
+A continuation observer `oₖ(α)` is the recursive position, so `Gₖ(T)[α := T]` is `T` — an inherited
+`next: Self` observed on a child is the **child**, not the type that declared `next`.
+
+A `T` that declares no such observer of its own takes one from its lineage: a codata child's
+behavior includes its parent's observers (`allObservers` walks the chain), so `e.oₖ` on a child is
+the inherited `oₖ`. The carrier is the one whose declaration the scrutinee inhales through that walk
+— an unrelated type declaring the same name is excluded because the scrutinee does not inhabit it.
+An observer no declaration in that chain names is ill-typed: a name nothing declares has no behavior
+to observe.
+
+`⊥` (`Nothing`) is the one type reached by both clauses at once: it declares nothing, and `S-Bot`
+puts it below every type, so it inhabits every carrier and any carrier declaring `oₖ` makes the
+observation well-typed. When several do, which one answers is unobservable — the conclusion is `⊥`
+by nothing propagation before any observer type is read — so the premise asks only that the name is
+declared somewhere (§3.1).
 
 ### 5.4 Unfold (anamorphism — codata introduction)
 
