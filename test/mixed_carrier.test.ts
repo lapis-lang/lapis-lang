@@ -673,26 +673,47 @@ function headAt(name: string, headType: typeof Any, parent?: CodataType): Codata
         .build()
 }
 
+/** A fresh single-variant `Nat`. The typing tests need only a second type. */
+function natType(): DataType {
+    return DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+}
+
+/** A fresh single-variant `Bool`, the same way. */
+function boolType(): DataType {
+    return DataType.define("Bool").addVariant(new Variant("True", [])).build()
+}
+
 /**
- * The type `λx:T. x.head` is given, or `undefined` when it does not type.
+ * The result type of `λx:<scrutinee>. x.<observer>`, or `undefined` when the
+ * observation does not type.
  *
  * The forest-size check keeps "the observation denotes" separate from "some
- * other parse of the same text succeeded".
+ * other parse of the same text succeeded", and the carrier is a parameter so the
+ * same helper serves a continuation field and a value field.
  */
-function headTypeOf(registry: TypeRegistry, scrutinee: string): string | undefined {
+function observedTypeOf(
+    registry: TypeRegistry,
+    scrutinee: string,
+    observer: string,
+): string | undefined {
     const result = new LCTypeCheck().setRegistry(registry)
-        .parseWith(`\\x:${scrutinee}. x.head`, new TypeEnv())
+        .parseWith(`\\x:${scrutinee}. x.${observer}`, new TypeEnv())
     if (result.size !== 1) return undefined
     const [type] = result
     return type instanceof FunType ? String(type.result) : undefined
+}
+
+/** The result type of `λx:<scrutinee>. x.head` — the common case. */
+function headTypeOf(registry: TypeRegistry, scrutinee: string): string | undefined {
+    return observedTypeOf(registry, scrutinee, "head")
 }
 
 Deno.test("typing: observation reads the scrutinee's carrier, not the registration order", () => {
     // Both carriers declare `head` at a DIFFERENT type, so a wrong carrier shows
     // up as a wrong type rather than merely as a failure: `Any` would be a
     // plausible-looking accident here, so the two are `Nat` and `Bool`.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
-    const bool = DataType.define("Bool").addVariant(new Variant("True", [])).build()
+    const nat = natType()
+    const bool = boolType()
     const stream = headAt("Stream", nat)
     const natStream = headAt("NatStream", bool)
 
@@ -712,7 +733,7 @@ Deno.test("typing: a narrowed observer is read from the scrutinee's own type", (
     // makes the NARROW carrier the SUBTYPE (`S-Codata-Depth`), so "the most
     // specific carrier the scrutinee inhabits" answers `Nat` for both. The
     // scrutinee's own declaration is what keeps `Wide` at its `Any`.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const nat = natType()
     const wide = headAt("Wide", Any)
     const narrow = headAt("Narrow", nat, wide)
 
@@ -730,7 +751,7 @@ Deno.test("typing: a family's observers are read per carrier, not per lineage", 
     // the name-keyed index returns the base. The base's OWN `head : Nat` is what
     // `T-Obs` demands at `StreamBase`, and answering with the child's `Any` is
     // the observable symptom of reading the index instead of the scrutinee.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const nat = natType()
     const base = headAt("StreamBase", nat)
     const child = headAt("ChildStream", Any, base)
 
@@ -750,7 +771,7 @@ Deno.test("typing: an inherited declaration answers for a type that declares not
     // only way to tell "answered from the child's own declaration" apart from
     // "answered from the base's" — `headAt` cannot express this, since building
     // it always declares `head`.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const nat = natType()
     const base = CodataType.define("StreamBase")
         .addObserver(new Observer("head", nat, false))
         .build()
@@ -769,8 +790,8 @@ Deno.test("typing: an inherited declaration is read at its own type, not a stran
     // declarer of the same name out of a lineage's answer. `lookupObserver`
     // would refuse the name outright here; the scrutinee supplies the receiver
     // that makes the question answerable.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
-    const bool = DataType.define("Bool").addVariant(new Variant("True", [])).build()
+    const nat = natType()
+    const bool = boolType()
     const base = CodataType.define("StreamBase")
         .addObserver(new Observer("head", Any, false))
         .build()
@@ -795,8 +816,8 @@ Deno.test("typing: the bottom type is observable through any carrier that declar
     // declarers are BOTH inhabited. The premise asks that some carrier declares
     // the observer; the conclusion is `⊥` by nothing propagation, so no choice
     // between them is needed — and no choice can be observed.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
-    const bool = DataType.define("Bool").addVariant(new Variant("True", [])).build()
+    const nat = natType()
+    const bool = boolType()
     for (
         const carriers of [
             [headAt("BottomA", nat)],
@@ -823,7 +844,7 @@ Deno.test("typing: an inherited continuation observer answers the scrutinee's ty
     // `next : Self` on a child answers the CHILD, not the base that declared it.
     // The two differ here, which is what makes the assertion discriminate: a
     // branch returning the declaring carrier answers `StreamB` for both.
-    const nat = DataType.define("Nat").addVariant(new Variant("Zero", [])).build()
+    const nat = natType()
     // The knot: `tail` names the builder being built, so its type is the base.
     const baseBuilder = CodataType.define("StreamB")
     const base = baseBuilder
@@ -839,13 +860,6 @@ Deno.test("typing: an inherited continuation observer answers the scrutinee's ty
     registry.register(base)
     registry.register(child)
 
-    const typeOf = (scrutinee: string): string | undefined => {
-        const result = new LCTypeCheck().setRegistry(registry)
-            .parseWith(`\\x:${scrutinee}. x.tail`, new TypeEnv())
-        if (result.size !== 1) return undefined
-        const [type] = result
-        return type instanceof FunType ? String(type.result) : undefined
-    }
-    assertEquals(typeOf("StreamB"), "StreamB")
-    assertEquals(typeOf("ChildB"), "ChildB")
+    assertEquals(observedTypeOf(registry, "StreamB", "tail"), "StreamB")
+    assertEquals(observedTypeOf(registry, "ChildB", "tail"), "ChildB")
 })
