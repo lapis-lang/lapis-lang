@@ -630,6 +630,34 @@ T = ν α. Πⱼ oⱼ(Gⱼ(α))     oₖ ∈ {oⱼ}
 Γ ⊢ e.oₖ : Gₖ(T)[α := T]
 ```
 
+**`T` is the scrutinee's own type, and the observer is read out of it.** `oₖ ∈ {oⱼ}` is a membership
+test against that `T`'s observer list, not against a name-indexed table of every declaration — so
+two unrelated types declaring an observer of one name are not in conflict: an observation of `e`
+reads the declaration of `e`'s type. This is the same position `T-Op` takes, where the receiver's
+type is the operation's owner (§5.8).
+
+`Gₖ` is likewise that `T`'s, so a narrowed observer is read per carrier: a subtype may re-declare an
+inherited observer at a narrower type, and each carrier answers with its own. `S-Codata-Depth`
+(§4.3) makes the narrowed declaration the **subtype** where an observer's type widens, so no "most
+specific type the scrutinee inhabits" rule would agree with this one; the scrutinee's own
+declaration is the only reading that does.
+
+A continuation observer `oₖ(α)` is the recursive position, so `Gₖ(T)[α := T]` is `T` — an inherited
+`next: Self` observed on a child is the **child**, not the type that declared `next`.
+
+A `T` that declares no such observer of its own takes one from its lineage: a codata child's
+behavior includes its parent's observers (`allObservers` walks the chain), so `e.oₖ` on a child is
+the inherited `oₖ`. The carrier is the one whose declaration the scrutinee inhales through that walk
+— an unrelated type declaring the same name is excluded because the scrutinee does not inhabit it.
+An observer no declaration in that chain names is ill-typed: a name nothing declares has no behavior
+to observe.
+
+`⊥` (`Nothing`) is the one type reached by both clauses at once: it declares nothing, and `S-Bot`
+puts it below every type, so it inhabits every carrier and any carrier declaring `oₖ` makes the
+observation well-typed. When several do, which one answers is unobservable — the conclusion is `⊥`
+by nothing propagation before any observer type is read — so the premise asks only that the name is
+declared somewhere (§3.1).
+
 ### 5.4 Unfold (anamorphism — codata introduction)
 
 ```

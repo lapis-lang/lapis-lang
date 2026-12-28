@@ -341,68 +341,108 @@ export class TypeRegistry {
     }
 
     /**
-     * Reverse lookup: find the DataType that declares a variant by name.
+     * Reverse lookup: the DataType one bare variant name denotes.
      *
-     * Answers for a name one lineage denotes, and declines for a name two
-     * unrelated carriers denote. Two questions decide it, in this order, because
-     * inheriting a name and declaring one are not the same claim:
+     * A name two unrelated carriers declare denotes neither — no carrier is
+     * right for the other, so the term must name its carrier (the `#T Cₖ(…)`
+     * form, `lc.md` §2.2). Silently returning either is what made a value's
+     * identity follow declaration order (`overview.md` §12.78).
      *
-     * 1. **Which carriers DECLARE the name** (in their own `variants`, not an
-     *    ancestor's)? A base variant inherited by two sibling children is
-     *    declared once, so the base is the answer — the children added no
-     *    declaration to be ambiguous about.
-     * 2. Among those, **which is most specific?** A child that re-declares an
-     *    inherited variant narrows it (`surface-grammar.md` §2.8), and a child
-     *    value is a parent value, so the child is the answer whichever
-     *    registered first.
-     *
-     * Failing both — several unrelated declarers — no carrier is right for the
-     * others, so a bare name denotes nothing and the term must name its carrier
-     * (the `#T Cₖ(…)` form, `lc.md` §2.2). Silently returning either is what
-     * made a value's identity follow declaration order (`overview.md` §12.78).
-     *
-     * When nothing declares the name but a lineage inherits it — only the
-     * child is registered — the inherited carriers answer by the same
-     * most-specific rule, so a registry holding one carrier of a family still
-     * resolves the variants that family declares.
-     *
-     * Returns `undefined` for a name no registered carrier's lineage declares,
-     * and for one whose declarers are unrelated.
+     * See `variantPool` for which carriers are asked, and `pickOneOrInherited`
+     * for how several are reduced to one.
      */
     lookupVariant(variantName: string): DataType | undefined {
-        const pool = this.declaringPool(
+        return this.pickOneOrInherited(this.variantPool(variantName))
+    }
+
+    /**
+     * Reverse lookup: the CodataType one bare observer name denotes.
+     *
+     * The question `lookupVariant` asks, for the same reasons — the most specific
+     * declaring carrier answers, and a name two unrelated carriers declare
+     * denotes neither. An OBSERVATION does not ask this question: see
+     * `lookupObserverOf`.
+     */
+    lookupObserver(observerName: string): CodataType | undefined {
+        return this.pickOneOrInherited(this.observerPool(observerName))
+    }
+
+    /**
+     * The codata type `T-Obs` reads `observerName` out of, given that the
+     * scrutinee has type `scrutinee`.
+     *
+     * The scrutinee's own declaration answers when it declares the observer;
+     * otherwise a carrier the scrutinee INHABITS does (`lc.md` §5.3). Asking `T`
+     * first is what keeps a narrowed observer at its own carrier, since
+     * `S-Codata-Depth` makes the narrowing child the SUBTYPE.
+     *
+     * The fallback filters the declaring pool by inhabitance rather than asking
+     * `lookupObserver`, and that is deliberate: `lookupObserver` refuses a name
+     * two unrelated carriers declare, which is right for a name WITHOUT a
+     * receiver and wrong here — a `⊥` scrutinee inhabits every carrier.
+     *
+     * The inhabitance judgement is injected because this module must not own a
+     * second copy of the subtype relation (`lc.md` §4), on the same principle
+     * `ops.ts` follows for well-formedness.
+     */
+    lookupObserverOf(
+        scrutinee: Type,
+        observerName: string,
+        inhabitedBy: (carrier: CodataType) => boolean,
+    ): CodataType | undefined {
+        // `T`: the scrutinee's own declaration answers, narrowing included.
+        if (
+            scrutinee instanceof CodataType &&
+            scrutinee.observers.some((observer) => observer.name === observerName)
+        ) {
+            return scrutinee
+        }
+        // Otherwise a carrier the scrutinee inhabits. For a lineage that is the
+        // declaration `allObservers` lets the scrutinee see, and a carrier it
+        // does not inhabit is excluded, so an unrelated declarer cannot answer.
+        const inhabited = this.observerPool(observerName).filter(inhabitedBy)
+        if (inhabited.length === 0) return undefined
+        // More than one inhabitant is `⊥`: `S-Bot` is the only way to inhabit
+        // two unrelated carriers. Which one answers is unobservable — the
+        // conclusion is `⊥` by nothing propagation, before any observer type is
+        // read — so the premise asks only that SOME carrier declares the name.
+        return inhabited[0]
+    }
+
+    /**
+     * The carriers that declare a variant name — or, when none declares it,
+     * the carriers that merely inherit it.
+     *
+     * The second half is a real case, not a convenience: a child may be the only
+     * registered member of its family, and the names its base declares must
+     * still resolve. Declaration is asked first because inheriting a name is not
+     * declaring one.
+     */
+    private variantPool(variantName: string): readonly DataType[] {
+        return this.declaringPool(
             variantName,
             this.variantIndex,
             (carrier) => carrier.variants,
         )
-        if (pool.length === 0) return undefined
-        if (pool.length === 1) return pool[0]
-        // Several: the most specific answers, a collision does not.
-        return this.lineageCarrier(pool)
     }
 
-    /**
-     * Reverse lookup: find the CodataType that declares an observer by name.
-     *
-     * The same two questions `lookupVariant` asks, for the same reasons: a name
-     * one lineage denotes is answered by its most specific carrier, and a name
-     * two unrelated carriers declare denotes neither.
-     *
-     * One difference matters to the caller, and it is why this rule alone does
-     * not fix every observation: a bare CONSTRUCTION can name its carrier when a
-     * name is ambiguous (`#T Cₖ(…)`, `lc.md` §2.2), while an observation has no
-     * such spelling — `e.oₖ` is the whole form. So an ambiguous observer makes
-     * the observation ill-typed, with the qualifier unavailable as a remedy. That
-     * is a premise question (`T-Obs` already has `Γ ⊢ e : T`, so the scrutinee
-     * can select), not a storage question, and it is tracked separately
-     * (`overview.md` §12.78).
-     */
-    lookupObserver(observerName: string): CodataType | undefined {
-        const pool = this.declaringPool(
+    /** The observer counterpart of `variantPool`, over the same rule. */
+    private observerPool(observerName: string): readonly CodataType[] {
+        return this.declaringPool(
             observerName,
             this.observerIndex,
             (carrier) => carrier.observers,
         )
+    }
+
+    /**
+     * The one carrier a pool denotes: its single member, or the most specific of
+     * several. `undefined` for an empty pool and for one whose members are
+     * unrelated — no bare name is right for either.
+     */
+    private pickOneOrInherited<T extends DataType | CodataType>(
+        pool: readonly T[],
+    ): T | undefined {
         if (pool.length === 0) return undefined
         if (pool.length === 1) return pool[0]
         return this.lineageCarrier(pool)

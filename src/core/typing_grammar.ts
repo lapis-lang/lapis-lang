@@ -555,23 +555,29 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
     )
     protected obs(scrutinee: Type, observerName: string): Type {
         // T-Obs: Γ ⊢ e : T ⟹ Γ ⊢ e.oₖ : Gₖ(T)[α:=T]
-        // Look up the observer in the registry to find its CodataType.
-        // Premises (observer declared, scrutinee <: codata type) are enforced
-        // in the `obsProd` override below — this action is only reached on the
-        // verified path, so it computes the conclusion directly.
-        const codataType = this.registry.lookupObserver(observerName)
-        if (!codataType) return Any // unknown observer → ill-typed
-        const observer = codataType.findObserver(observerName)
-        if (!observer) return Any
+        // The SCRUTINEE selects the carrier: `Γ ⊢ e : T` is the rule's own
+        // premise, so the type of `e` is the `T` the conclusion substitutes
+        // into. Premises are enforced in the `obsProd` override below; this
+        // action is only reached on the verified path, so it computes the
+        // conclusion for the same carrier the premise was checked against.
+        const codataType = this.selectObserverCarrier(scrutinee, observerName)
+        if (!codataType) return Any // no carrier the scrutinee inhabits → ill-typed
+        // Present by construction: the carrier answered because its own
+        // lineage declares the name (`selectObserverCarrier`), and
+        // `findObserver` searches the same lineage.
+        const observer = codataType.findObserver(observerName)!
 
         // Nothing propagation: observing an uninhabited scrutinee yields an
         // uninhabited result (principle of explosion). Checked after the
         // premises so a genuine type error is never masked.
         if (scrutinee.isUninhabited()) return Nothing
 
-        // Result: Gₖ(T)[α:=T]. For continuation observers, the type is T itself.
+        // Result: Gₖ(T)[α := T]. A continuation observer is the recursive
+        // position, so its `Gₖ(T)` is `T` — the SCRUTINEE's type, not the type
+        // that declared the observer. An inherited `next : Self` on a child
+        // therefore answers the child (`lc.md` §5.3).
         if (observer.isContinuation) {
-            return codataType
+            return scrutinee
         }
         return observer.type
     }
@@ -601,15 +607,34 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
     }
 
     /**
-     * Check the T-Obs premises for one observation: the observer is declared
-     * in the registry and the scrutinee type is a subtype of the observer's
-     * codata type.
+     * Check the T-Obs premises for one observation: a carrier the scrutinee's
+     * type inhabits declares the observer.
      */
     private obsPremiseHolds(scrutinee: Type, observerName: string): boolean {
-        const codataType = this.registry.lookupObserver(observerName)
-        if (!codataType) return false // unknown observer
-        if (!codataType.findObserver(observerName)) return false
-        return isSubtype(scrutinee, codataType)
+        return this.selectObserverCarrier(scrutinee, observerName) !== undefined
+    }
+
+    /**
+     * The carrier an observation denotes: the codata type `T-Obs` reads
+     * `observerName` out of, given that the scrutinee has type `scrutinee`.
+     *
+     * `T = ν α. Πⱼ oⱼ(Gⱼ(α))` binds `T` to the scrutinee's own type, so that
+     * type is asked first — a narrowed child's observer is its own, not its
+     * parent's — and a type declaring no observer of that name falls back to a
+     * carrier the SCRUTINEE inhabits (`lookupObserverOf`).
+     *
+     * Both T-Obs sites go through here, so the premise and the conclusion can
+     * never disagree about which carrier an observation is written against.
+     */
+    private selectObserverCarrier(
+        scrutinee: Type,
+        observerName: string,
+    ): CodataType | undefined {
+        return this.registry.lookupObserverOf(
+            scrutinee,
+            observerName,
+            (carrier) => isSubtype(scrutinee, carrier),
+        )
     }
 
     /**

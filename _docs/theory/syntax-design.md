@@ -22,7 +22,7 @@ primary declaration forms.
 | Newline                   | Statement separator                                                                                                                                                                                                                       |
 | `double` / `Int double`   | Function value — an operation reference, optionally type-qualified; there is no block literal                                                                                                                                             |
 | `Variant :fields -> body` | Pattern case in fold/unfold: `->` separates the pattern from the body; single-expression bodies inline, multi-line bodies indent below                                                                                                    |
-| `(key: val, ...)`         | Inline spec / named-argument record                                                                                                                                                                                                       |
+| `<key: value, ...>`       | Inline spec record — a keyword list                                                                                                                                                                                                       |
 | Keyword message           | Multi-argument send: `size: 3` or `contains: 2`                                                                                                                                                                                           |
 | Unary message             | Zero or single argument: `instance size`, `Color Red toHex`                                                                                                                                                                               |
 | Uniform access            | No call/getter distinction — `size` and `toHex` are unary messages (declared folds), and `head` is one when it names a codata observation; a _field_ is read by a declared projection fold, never by its own name (`elaboration.md` §2.5) |
@@ -167,7 +167,7 @@ data Fib
         Succ :pred -> pred + prev pred
 ```
 
-In `<histo>` folds, fields bind the current fold result; `prev fieldName` steps back one level in
+In `<histo>` folds, fields bind the current fold result; `@prev fieldName` steps back one level in
 the course of values.
 
 ---
@@ -584,11 +584,11 @@ asynchronously.
 | `query` + indented body                    | Behavior with cospan structure / Prolog-style search                                                                                                                                                        |
 | `io` + indented body                       | Mealy machine: state fields + PascalCase step handlers                                                                                                                                                      |
 | `double` / `Int double`                    | Function value — an operation reference, optionally type-qualified; no block literal                                                                                                                        |
-| `(key: val, ...)`                          | Inline spec or named-argument record                                                                                                                                                                        |
+| `<key: value, ...>`                        | Inline spec record — a keyword list                                                                                                                                                                         |
 | `Variant :fields -> body`                  | Pattern case: `->` separates pattern from body; single-expression bodies inline, multi-line bodies indent below                                                                                             |
 | `in: Type`                                 | Declares the fold's one extra argument (the carrier is always the first). The body reads it as the keyword `in`; no arm head names it, and the emitted parameter is a curried lambda, not a handler binding |
-| `old fieldName`                            | Raw pre-fold sub-node (paramorphism)                                                                                                                                                                        |
-| `prev fieldName`                           | Previous fold result, one step back (histomorphism)                                                                                                                                                         |
-| `aux foldName`                             | Auxiliary fold result (zygomorphism)                                                                                                                                                                        |
+| `@old fieldName`                           | Raw pre-fold sub-node (paramorphism)                                                                                                                                                                        |
+| `@prev fieldName`                          | Previous fold result, one step back (histomorphism)                                                                                                                                                         |
+| `@aux foldName`                            | Auxiliary fold result (zygomorphism)                                                                                                                                                                        |
 | `self`                                     | Current instance, always in scope                                                                                                                                                                           |
 | `Family` / `Self`                          | Recursive self-reference (data / behavior)                                                                                                                                                                  |
