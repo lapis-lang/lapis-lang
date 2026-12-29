@@ -255,7 +255,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     /** Assemble a `protocol` declaration (`surface-grammar.md` §4.6). */
     protected abstract protocolDecl(
         name: string,
-        parent: string | undefined,
+        parents: readonly string[],
         members: ProtocolMember[],
     ): ProtocolDecl
 
@@ -371,7 +371,13 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         )
     }
 
-    /** The optional `<: Parent` clause (§4.1). */
+    /**
+     * The optional `<: Parent` clause (`surface-grammar.md` §4.1). One parent only —
+     * a data type's variant set is a chain's union, so a second parent would have
+     * to say which chain a constructor belongs to
+     * (`design-decisions.md` §"A protocol's parents are a set; a data type's is a
+     * link").
+     */
     private parentClause(): Parser<string | undefined> {
         return seq(hws, literal("<:"), hws1, pascalIdent)
             .map(([, , , parent]) => parent as string)
@@ -380,12 +386,41 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
-     * `protocolDecl ::= "protocol" pascalIdent ( "<:" ␣ pascalIdent )? ⏎ protocolBody`,
+     * The optional `<: A, B, …` clause a **protocol** head admits
+     * (`surface-grammar.md` §4.6).
+     *
+     * A protocol's obligation set is a union of obligations, so two parents ask for
+     * one thing rather than conflicting over which chain a constructor belongs to
+     * (`design-decisions.md` §"A protocol's parents are a set; a data type's is a
+     * link"). The comma's `hws` is *inside* the repeated group and absent from the
+     * first item, so `A, B` and `A ,B` each have exactly one derivation.
+     */
+    private protocolParentClause(): Parser<readonly string[] | undefined> {
+        return seq(
+            hws,
+            literal("<:"),
+            hws1,
+            pascalIdent,
+            seq(hws, literal(","), hws, pascalIdent).many(),
+        )
+            .map(([, , , first, rest]) => [
+                first as string,
+                ...(rest as unknown[][]).map(([, , , parent]) => parent as string),
+            ])
+            .opt()
+            .map((parents) => parents ?? undefined)
+    }
+
+    /**
+     * ```
+     * protocolDecl ::= "protocol" pascalIdent ( "<:" ␣ pascalIdent ( "," ␣ pascalIdent )* )? ⏎ protocolBody
+     * ```
      * body at 4 (`surface-grammar.md` §4.6).
      *
      * A protocol is the one declaration whose members are signatures rather than
      * definitions: it declares no variants, so nothing here can recurse and no
-     * member body is an arm list.
+     * member body is an arm list. Its head is also the one that admits more than one
+     * parent.
      */
     @rule
     protected protocolDeclProd(): Parser<S["declaration"]> {
@@ -393,13 +428,13 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             keyword("protocol"),
             hws1,
             this.declarationName(),
-            this.parentClause(),
+            this.protocolParentClause(),
             lineEnd,
             this.body(DECL_BODY_COLUMN, (c) => this.protocolMemberProd(c)),
-        ).map(([, , name, parent, , members]) =>
+        ).map(([, , name, parents, , members]) =>
             this.protocolDecl(
                 name as string,
-                parent as string | undefined,
+                (parents as string[] | undefined) ?? [],
                 members as ProtocolMember[],
             )
         )
@@ -1482,12 +1517,14 @@ export class SurfaceParse extends AbstractSurface<SurfaceShape> {
 
     protected protocolDecl(
         name: string,
-        parent: string | undefined,
+        parents: readonly string[],
         members: ProtocolMember[],
     ): ProtocolDecl {
-        return parent === undefined
-            ? { kind: "protocol", name, members }
-            : { kind: "protocol", name, parent, members }
+        // Absent and empty are the same declaration, so `parents` is always a list
+        // and a reader never juggles both spellings of "no parent".
+        return parents.length === 0
+            ? { kind: "protocol", name, parents: [], members }
+            : { kind: "protocol", name, parents, members }
     }
 
     protected protocolMember(

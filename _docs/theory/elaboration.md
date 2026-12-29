@@ -584,6 +584,38 @@ laws and unions the child's. There is no runtime "is this an `Ordered`?" test in
 conformance is a typing fact (`τ <: Ordered`), not a value-level query. A program that wants such a
 question declares its own fold for it.
 
+**A member's law keys are axioms about the conforming type's operation, and they union with the
+conformer's own.** A claim is identified by its kind and its argument — `identity: Zero` and
+`identity: One` are two axioms, while two records both saying `associative` state one — so a member
+restating what a conformer already claimed installs nothing twice. The union runs in **both**
+directions: a protocol may require an axiom the conformer did not state, and a conformer may carry
+one the protocol does not, and neither overrides the other. That is what makes re-declaring an
+operation able to _add_ a property but never remove one, which is the same Liskov constraint
+elaborated below. A member's claim is judged against the operation's signature exactly as a fold's
+own claim is, so a `commutative` on a getter is rejected rather than installed against an arity its
+schema cannot instantiate.
+
+**An inherited operation carries the member's axioms too.** A conformer that does not redeclare the
+operation still satisfies the member — an inherited implementation always wins — so the member's
+claims attach to the operation the declaration inherits, and they union with **that** operation's
+own record. The alternative, attaching them only where the conforming type writes the operation out
+itself, would drop the axiom of every conformer that obtains it by comb inheritance, which is the
+ordinary case rather than an edge.
+
+**A claim stated by both records is judged once.** A member restating what the operation's own
+record already says is one claim, and the machinery reports a rejected claim once: a claim the
+source states twice must not produce two diagnostics, whichever record it came from.
+
+**A protocol with several parents requires the union of their ancestries' members.**
+`AbelianGroup <:
+Group, CommutativeMonoid` is not a tree node, so a conformer must discharge
+`Group`'s requirements and `CommutativeMonoid`'s, each transitively. A member two parents both
+declare is one obligation when they agree — same kind, arity, written `in:`/`out:` names, and set of
+clause kinds — and `diamond-mismatch` at the child's head when they do not, with re-declaring it the
+remedy. A parent reachable from another parent is an order rather than a branch, so the nearer
+declaration wins there by the same rule a chain uses (`surface-grammar.md` §4.6). The parent graph
+must be acyclic; `parent-cycle` reports an ancestry that closes.
+
 ### 3.4 `relation` → data + span projections
 
 A `relation` is sugar over `data` with two required fold operations:
@@ -1459,6 +1491,10 @@ child:  properties: [commutative]
 ```
 
 If the child does not redeclare the operation, the parent's properties are inherited wholesale.
+
+The same union applies to a **protocol member's** claims (`§3.3`): a conforming type's operation
+carries the union of its own claims and every ancestor protocol member's, by kind and argument, so a
+restated axiom is one obligation rather than two.
 
 ## 7. Elaboration of Subtyping
 

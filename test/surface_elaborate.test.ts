@@ -17,8 +17,10 @@ import {
     FunType,
     LCEval,
     LCTypeCheck,
+    type ProtocolDecl,
     resolveProgram,
     SurfaceParse,
+    type SurfaceProgram,
     type Type,
     TypeEnv,
     TypeRegistry,
@@ -5846,4 +5848,455 @@ data N
         N -> A
 `)
     assertEquals(ok.errors, [])
+})
+
+// ── A protocol member's law keys install, and union across the ancestry ─────
+
+Deno.test("elaborate: a protocol member's law keys install on the conforming type", () => {
+    // `elaboration.md` §3.3/§6.2 state the union rule, and a claim read only off
+    // the operation the *conformer* declares leaves a member's record parsed,
+    // validated and dropped (`overview.md` §12.122).
+    const { laws, errors } = pipeline(`protocol Monoid
+    fold combine <in: Self, out: Self, associative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self>
+        Zero -> in
+        Succ :pred -> in
+    satisfies: Monoid
+`)
+    assertEquals(errors, [])
+    assertEquals(laws.all().map((l) => `${l.target}:${l.kind}`), ["combine:associative"])
+})
+
+Deno.test("elaborate: a member law and a conformer law union, neither overriding", () => {
+    // The Liskov direction: re-declaring an operation may ADD a property, never
+    // remove one. Both records contribute, so `E` holds two axioms.
+    const { laws, errors } = pipeline(`protocol Monoid
+    fold combine <in: Self, out: Self, associative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self, commutative>
+        Zero -> in
+        Succ :pred -> in
+    satisfies: Monoid
+`)
+    assertEquals(errors, [])
+    assertEquals(laws.all().map((l) => `${l.target}:${l.kind}`).sort(), [
+        "combine:associative",
+        "combine:commutative",
+    ])
+})
+
+Deno.test("elaborate: a child protocol's re-declaration unions its parent's laws", () => {
+    // `elaboration.md` §3.3: "a member re-declared in the child keeps the
+    // parent's laws and unions the child's."
+    const { laws, errors } = pipeline(`protocol Monoid
+    fold combine <in: Self, out: Self, associative>
+
+protocol Group <: Monoid
+    fold combine <in: Self, out: Self, commutative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self>
+        Zero -> in
+        Succ :pred -> in
+    satisfies: Group
+`)
+    assertEquals(errors, [])
+    assertEquals(laws.all().map((l) => `${l.target}:${l.kind}`).sort(), [
+        "combine:associative",
+        "combine:commutative",
+    ])
+})
+
+Deno.test("elaborate: the same law on a member and its conformer installs once", () => {
+    // A restated claim is one obligation, not two. Without the identity test the
+    // union would push the same axiom into `E` twice — `LawRegistry.declareLaw`
+    // has no duplicate rule of its own.
+    const { laws } = pipeline(`protocol Monoid
+    fold combine <in: Self, out: Self, associative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self, associative>
+        Zero -> in
+        Succ :pred -> in
+    satisfies: Monoid
+`)
+    assertEquals(laws.all().map((l) => `${l.target}:${l.kind}`), ["combine:associative"])
+})
+
+Deno.test("elaborate: a conformer's own law is unchanged when no protocol is claimed", () => {
+    // The control: the pre-existing path, which is what makes the four tests
+    // above discriminators rather than restatements of it.
+    const { laws, errors } = pipeline(`data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self, commutative>
+        Zero -> in
+        Succ :pred -> in
+`)
+    assertEquals(errors, [])
+    assertEquals(laws.all().map((l) => `${l.target}:${l.kind}`), ["combine:commutative"])
+})
+
+Deno.test("elaborate: a member law the operation cannot bear is reported, not installed", () => {
+    // The claim is the member's own, so it is judged against the operation's
+    // signature like any other: `commutative` instantiates over two operands.
+    const { laws, errors } = pipeline(`protocol Monoid
+    fold unary <out: Self, commutative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold unary <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    satisfies: Monoid
+`)
+    assertEquals(errors.map((e) => e.reason), ["invalid-law"])
+    assertEquals(laws.all(), [])
+})
+
+// ── Multi-parent protocols ───────────────────────────────────────────────────
+
+Deno.test("parse: a protocol head admits a parent list, every comma spelling once", () => {
+    // A protocol's obligation set is a union of obligations, so two parents ask for
+    // one thing (`design-decisions.md` §"A protocol's parents are a set; a data
+    // type's is a link"). Each spelling must have exactly ONE derivation: the
+    // comma's `hws` sits inside the repeated group, so a run of spaces cannot split
+    // between two productions.
+    for (
+        const parents of [
+            "Group",
+            "Group, CommutativeMonoid",
+            "Group,CommutativeMonoid",
+            "Group ,CommutativeMonoid",
+            "Group , CommutativeMonoid",
+        ]
+    ) {
+        const source = `protocol AbelianGroup <: ${parents}\n    fold inverse <out: Self>\n`
+        const forest = [...new SurfaceParse().parse(source)]
+        assertEquals(forest.length, 1, `${parents} has one derivation`)
+        const program = forest[0] as SurfaceProgram
+        const decl = program.declarations[0] as ProtocolDecl
+        assertEquals(decl.parents, parents.split(",").map((p) => p.trim()))
+    }
+})
+
+Deno.test("parse: a data head still admits exactly one parent", () => {
+    // The asymmetry is deliberate: a variant set is a chain's union, so a second
+    // parent would have to say which chain a constructor belongs to.
+    assert(
+        new SurfaceParse().parseProgram(`data Child <: Parent
+    X
+`) !== undefined,
+    )
+    assertEquals(
+        new SurfaceParse().parseProgram(`data Child <: P1, P2
+    X
+`),
+        undefined,
+    )
+})
+
+Deno.test("resolve: a cycle through a parent set is reported per offending parent", () => {
+    assertEquals(
+        reasonsOf(`protocol A <: B
+    fold f <out: Self>
+
+protocol B <: A
+    fold g <out: Self>
+`),
+        ["parent-cycle", "parent-cycle"],
+    )
+    // A diamond is not a cycle: two paths to one ancestor terminate.
+    assertEquals(
+        reasonsOf(`protocol Root
+    fold size <out: Self>
+
+protocol L <: Root
+    fold left <out: Self>
+
+protocol R <: Root
+    fold right <out: Self>
+
+protocol Both <: L, R
+    fold other <out: Self>
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: an incomparable pair declaring one member differently is a diamond mismatch", () => {
+    // A difference between two parents is an ambiguity with no order to settle it,
+    // unlike a chain where the nearer declaration rightly wins.
+    for (
+        const source of [
+            // differing `out:`
+            `protocol P1
+    fold size <out: Self>
+
+protocol P2
+    fold size <out: Any>
+
+protocol Both <: P1, P2
+    fold other <out: Self>
+`,
+            // differing kind
+            `protocol P1
+    fold size <out: Self>
+
+protocol P2
+    map size <out: Self>
+
+protocol Both <: P1, P2
+    fold other <out: Self>
+`,
+            // differing arity
+            `protocol P1
+    fold size <in: Self, out: Self>
+
+protocol P2
+    fold size <out: Self>
+
+protocol Both <: P1, P2
+    fold other <out: Self>
+`,
+            // differing contract presence
+            `protocol P1
+    fold size <out: Self>
+
+protocol P2
+    fold size <out: Self>
+        demands @self -> Zero
+
+        self
+
+protocol Both <: P1, P2
+    fold other <out: Self>
+`,
+        ]
+    ) {
+        assertEquals(reasonsOf(source), ["diamond-mismatch"])
+    }
+})
+
+Deno.test("resolve: a settled member, an agreeing pair and a chain are not diamond mismatches", () => {
+    // Each is a control the rule must not fire on.
+    for (
+        const source of [
+            // the child re-declares the member
+            `protocol P1
+    fold size <out: Self>
+
+protocol P2
+    fold size <out: Any>
+
+protocol Both <: P1, P2
+    fold size <out: Self>
+    fold other <out: Self>
+`,
+            // the two parents agree
+            `protocol P1
+    fold size <in: Self, out: Self>
+
+protocol P2
+    fold size <in: Self, out: Self>
+
+protocol Both <: P1, P2
+    fold other <out: Self>
+`,
+            // a chain re-declaration is an override, not an ambiguity
+            `protocol A
+    fold size <out: Any>
+
+protocol B <: A
+    fold size <out: Self>
+
+protocol C <: B
+    fold other <out: Self>
+`,
+            // the same re-declaration reached through TWO parents — the only shape
+            // that exercises the incomparability test, because `B` is `A`'s
+            // descendant and so the pair is an order rather than an ambiguity
+            `protocol A
+    fold size <out: Any>
+
+protocol B <: A
+    fold size <out: Self>
+
+protocol C <: B, A
+    fold other <out: Self>
+`,
+            // two parents supplying the SAME clause kind compose
+            `protocol P1
+    fold size <out: Self>
+        demands @self -> Zero
+
+        self
+
+protocol P2
+    fold size <out: Self>
+        demands @self -> Zero
+
+        self
+
+protocol Both <: P1, P2
+    fold other <out: Self>
+`,
+        ]
+    ) {
+        assertEquals(reasonsOf(source), [])
+    }
+})
+
+Deno.test("elaborate: a diamond's requirement is the union of both ancestries' members", () => {
+    // `AbelianGroup` is the canonical multi-parent protocol: a conformer must
+    // provide every member either parent's ancestry names. `commutes` is declared
+    // only by the SECOND parent, so visiting one parent cannot satisfy the claim.
+    const conforming = pipeline(`protocol Semigroup
+    fold combine <in: Self, out: Self>
+
+protocol Monoid <: Semigroup
+    fold identity <out: Self>
+
+protocol Group <: Monoid
+    fold inverse <out: Self>
+
+protocol CommutativeMonoid <: Semigroup
+    fold commutes <in: Self, out: Self>
+
+protocol AbelianGroup <: Group, CommutativeMonoid
+    fold square <out: Self>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self>
+        Zero -> in
+        Succ :pred -> in
+    fold identity <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    fold inverse <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    fold commutes <in: Self, out: Self>
+        Zero -> in
+        Succ :pred -> in
+    fold square <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    satisfies: AbelianGroup
+`)
+    assertEquals(conforming.errors, [])
+
+    // Omitting the member the SECOND parent alone declares is reported.
+    const missing = pipeline(`protocol Semigroup
+    fold combine <in: Self, out: Self>
+
+protocol Monoid <: Semigroup
+    fold identity <out: Self>
+
+protocol Group <: Monoid
+    fold inverse <out: Self>
+
+protocol CommutativeMonoid <: Semigroup
+    fold commutes <in: Self, out: Self>
+
+protocol AbelianGroup <: Group, CommutativeMonoid
+    fold square <out: Self>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self>
+        Zero -> in
+        Succ :pred -> in
+    fold identity <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    fold inverse <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    fold square <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    satisfies: AbelianGroup
+`)
+    const reasons = [...new Set(missing.errors.map((e) => e.reason))]
+    assertEquals(reasons, ["missing-operation"])
+    assert(
+        missing.errors.some((e) => e.message.includes("commutes")),
+        `the reported member is the one the second parent alone declares, got: ${
+            missing.errors.map((e) => e.message).join(" / ")
+        }`,
+    )
+})
+
+Deno.test("elaborate: a member's law reaches an operation the conformer inherits", () => {
+    // An inherited operation satisfies the member — `elaboration.md` §3.3, "an
+    // inherited one always wins too" — so the member's axioms attach to it. Skipping
+    // the law step on the inherited path drops the axiom of every conformer that
+    // inherits the operation, which is the ordinary comb-inheritance case.
+    const { laws, errors } = pipeline(`protocol Monoid
+    fold combine <in: Self, out: Self, associative>
+
+data Base
+    Zero
+    Succ pred: Family
+    fold combine <in: Self, out: Self>
+        Zero -> in
+        Succ :pred -> in
+
+data Nat <: Base
+    Neg
+    satisfies: Monoid
+`)
+    assertEquals(errors, [])
+    assertEquals(laws.all().map((l) => `${l.target}:${l.kind}`), ["combine:associative"])
+})
+
+Deno.test("elaborate: a claim the machinery rejected is reported once, not once per record", () => {
+    // `validateLaw` has no duplicate rule, so a claim stated by both the conformer's
+    // record and a member's must be judged once: `installMemberLaws` seeds its
+    // dedupe with every claim the declaration stated, installed or reported.
+    const { errors } = pipeline(`protocol P
+    fold size <out: Self, commutative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Self, commutative>
+        Zero -> Zero
+        Succ :pred -> Zero
+    satisfies: P
+`)
+    assertEquals(errors.map((e) => `${e.reason}@${e.operation}`), ["invalid-law@size"])
+})
+
+Deno.test("elaborate: a claim stated only by the member is reported once", () => {
+    // The control for the test above: the conformer states nothing, so the single
+    // report comes from the member and no dedupe is involved.
+    const { errors } = pipeline(`protocol P
+    fold size <out: Self, commutative>
+
+data Nat
+    Zero
+    Succ pred: Family
+    fold size <out: Self>
+        Zero -> Zero
+        Succ :pred -> Zero
+    satisfies: P
+`)
+    assertEquals(errors.map((e) => `${e.reason}@${e.operation}`), ["invalid-law@size"])
 })

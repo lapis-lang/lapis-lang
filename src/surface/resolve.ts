@@ -103,6 +103,7 @@ export interface ResolutionError {
         | "unknown-protocol"
         | "duplicate-member"
         | "duplicate-satisfies"
+        | "diamond-mismatch"
     readonly message: string
 }
 
@@ -128,7 +129,16 @@ export interface ResolvedData {
 /** One declared `protocol`, as resolution and elaboration see it. */
 export interface ResolvedProtocol {
     readonly name: string
-    readonly parent?: string
+    /**
+     * Every protocol this one extends, in declaration order.
+     *
+     * A list rather than one name: a protocol's obligation set is a union of
+     * obligations, so a multi-parent head asks for more requirements rather than
+     * needing to say which chain a member belongs to
+     * (`design-decisions.md` §"A protocol's parents are a set; a data type's is a
+     * link").
+     */
+    readonly parents: readonly string[]
     readonly members: readonly ProtocolMember[]
 }
 
@@ -521,9 +531,7 @@ function resolveProtocol(
         // `validateMember` checks against the table.
     }
 
-    return decl.parent === undefined
-        ? { name: decl.name, members: decl.members }
-        : { name: decl.name, parent: decl.parent, members: decl.members }
+    return { name: decl.name, parents: decl.parents, members: decl.members }
 }
 
 /**
@@ -648,10 +656,11 @@ function validateDeclaration(
             return
         }
         case "protocol": {
-            if (decl.parent !== undefined) {
-                requireProtocolName(decl.parent, `the parent of "${decl.name}"`, table, errors)
-                validateProtocolParent(decl, table, errors)
+            for (const parent of decl.parents) {
+                requireProtocolName(parent, `the parent of "${decl.name}"`, table, errors)
             }
+            validateProtocolParents(decl, table, errors)
+            validateDiamond(decl, table, errors)
             for (const member of decl.members) {
                 validateMember(member, decl, table, errors)
             }
@@ -2622,14 +2631,13 @@ function requireProtocolName(
  * `A` conformer satisfies `B`" true of nothing. The check mirrors the data
  * parent-cycle rule, one namespace over.
  */
-function validateProtocolParent(
+function validateProtocolParents(
     decl: ProtocolDecl,
     table: DeclarationTable,
     errors: ResolutionError[],
 ): void {
-    const parent = decl.parent
-    if (parent === undefined) return
-    if (parent === decl.name || ancestorOfProtocol(decl.name, parent, table)) {
+    for (const parent of decl.parents) {
+        if (parent !== decl.name && !reachesProtocol(parent, decl.name, table)) continue
         errors.push({
             reason: "parent-cycle",
             message: `"${decl.name}" <: "${parent}" is a cycle — a protocol's conformance is ` +
@@ -2638,20 +2646,183 @@ function validateProtocolParent(
     }
 }
 
-/** Whether `name` is reachable from `ancestor` by following protocol parents. */
-function ancestorOfProtocol(
-    ancestor: string,
-    name: string,
+/**
+ * Whether `target` is reachable from `start` by following protocol parents.
+ *
+ * A parent **set** makes the ancestry a graph rather than a chain, so the walk
+ * carries its own visited set and returns if it meets one — which is what keeps a
+ * diamond (two paths to one ancestor) from looping, and what makes an ancestry
+ * shared by two parents terminate.
+ */
+function reachesProtocol(
+    start: string,
+    target: string,
     table: DeclarationTable,
 ): boolean {
     const seen = new Set<string>()
-    let current: string | undefined = name
-    while (current !== undefined && !seen.has(current)) {
-        if (current === ancestor) return true
+    const stack: string[] = [start]
+    while (stack.length > 0) {
+        const current = stack.pop() as string
+        if (current === target) return true
+        if (seen.has(current)) continue
         seen.add(current)
-        current = table.protocols.get(current)?.parent
+        const decl = table.protocols.get(current)
+        if (decl !== undefined) stack.push(...decl.parents)
     }
     return false
+}
+
+/**
+ * Report two **incomparable** ancestors declaring one member name differently
+ * (`design-decisions.md` §"A protocol's parents are a set; a data type's is a
+ * link").
+ *
+ * The incomparability test is what keeps this from firing on a chain: `C <: B <: A`
+ * with `B` and `A` both declaring `size` is an ordinary re-declaration, and the
+ * nearer declaration rightly wins. Two parents that are not each other's ancestor
+ * have no such order, so a difference between them is an ambiguity the author has
+ * to settle by re-declaring the member.
+ *
+ * Three things are compared, and any one of them differing is a mismatch:
+ *
+ * - the **kind**, because a `map` and a `fold` are different obligations;
+ * - whether the member takes an `in:` value, because that is its arity;
+ * - the **written atom names** of `in:`/`out:`, with `Self` compared as one name.
+ *   No conforming type exists here, so the comparison cannot be structural — that
+ *   would need the built lattice, which is elaboration's business;
+ * - the **kinds of contract clause** in use, because two parents each supplying a
+ *   `demands` give two preconditions rather than a disagreement, because
+ *   `semantics.md` §6.3 makes `demands` weaken, while one supplying a `demands`
+ *   and the other
+ *   none is a difference in what the member promises.
+ *
+ * A member the protocol itself declares is settled, so it is skipped: the child's
+ * record is the obligation, and `elaboration.md` §3.3 unions its laws with every
+ * ancestor's.
+ */
+function validateDiamond(
+    decl: ProtocolDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (decl.parents.length < 2) return
+
+    // Every ancestor's declaration of every name, tagged with the protocol that
+    // wrote it. The walk is bounded by the protocols declared, so a malformed
+    // graph cannot make it diverge.
+    const declared = new Map<
+        string,
+        { readonly protocol: string; readonly member: ProtocolMember }[]
+    >()
+    const visited = new Set<string>()
+    const stack = [...decl.parents]
+    while (stack.length > 0) {
+        const name = stack.pop() as string
+        if (name === decl.name || visited.has(name)) continue
+        visited.add(name)
+        const ancestor = table.protocols.get(name)
+        if (ancestor === undefined) continue
+        for (const member of ancestor.members) {
+            const entries = declared.get(member.name) ?? []
+            entries.push({ protocol: name, member })
+            declared.set(member.name, entries)
+        }
+        stack.push(...ancestor.parents)
+    }
+
+    const own = new Set(decl.members.map((m) => m.name))
+    for (const [name, entries] of declared) {
+        if (own.has(name)) continue
+        const reported = reportDiamondClash(decl, name, entries, table, errors)
+        if (reported) continue
+    }
+}
+
+/**
+ * Report the first incomparable disagreement over one member name, if any.
+ *
+ * Every pair is examined so the message can name **both** parents; the first
+ * disagreeing pair is reported and the rest of that name is skipped, because one
+ * name is one mistake and the author's remedy — re-declare the member — settles all
+ * of them at once.
+ */
+function reportDiamondClash(
+    decl: ProtocolDecl,
+    memberName: string,
+    entries: readonly { readonly protocol: string; readonly member: ProtocolMember }[],
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): boolean {
+    for (let i = 0; i < entries.length; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+            const left = entries[i] as {
+                readonly protocol: string
+                readonly member: ProtocolMember
+            }
+            const right = entries[j] as {
+                readonly protocol: string
+                readonly member: ProtocolMember
+            }
+            if (left.protocol === right.protocol) continue
+            // A chain is an order, not an ambiguity: the nearer declaration wins.
+            if (
+                reachesProtocol(left.protocol, right.protocol, table) ||
+                reachesProtocol(right.protocol, left.protocol, table)
+            ) continue
+            const difference = memberDifference(left.member, right.member)
+            if (difference === undefined) continue
+            errors.push({
+                reason: "diamond-mismatch",
+                message:
+                    `"${decl.name}" extends both "${left.protocol}" and "${right.protocol}", ` +
+                    `which declare "${memberName}" differently (${difference}) — re-declare ` +
+                    `"${memberName}" in "${decl.name}" to say which one it means`,
+            })
+            return true
+        }
+    }
+    return false
+}
+
+/** What two ancestor declarations of one member disagree about, or `undefined`. */
+function memberDifference(left: ProtocolMember, right: ProtocolMember): string | undefined {
+    if (left.operation !== right.operation) {
+        return `a ${left.operation} against a ${right.operation}`
+    }
+    // The arity is compared before the types, because a member with no `in:` and one
+    // with `in:` are different operations and `in: Self` against "no `in:`" reads as
+    // a type difference when the real difference is one fewer argument.
+    const leftIn = memberTypeName(left, "in")
+    const rightIn = memberTypeName(right, "in")
+    if ((leftIn === undefined) !== (rightIn === undefined)) {
+        return leftIn === undefined
+            ? `no \`in:\` against \`in: ${rightIn}\``
+            : `\`in: ${leftIn}\` against no \`in:\``
+    }
+    // Both declare an `in:`, or neither does, so the remaining comparison is over the
+    // names each writes — including `in:`'s, which can differ when both are present.
+    for (const key of ["in", "out"] as const) {
+        const a = memberTypeName(left, key)
+        const b = memberTypeName(right, key)
+        if (a !== b) return `\`${key}: ${a ?? "none"}\` against \`${key}: ${b ?? "none"}\``
+    }
+    const a = contractKindSignature(left)
+    const b = contractKindSignature(right)
+    if (a !== b) return `clauses [${a}] against [${b}]`
+    return undefined
+}
+
+/** The atom name a member's `in:`/`out:` entry writes, or `undefined` when absent. */
+function memberTypeName(member: ProtocolMember, key: "in" | "out"): string | undefined {
+    for (const entry of member.spec.entries) {
+        if (entry.key === key && entry.kind === "type") return entry.type.name
+    }
+    return undefined
+}
+
+/** The clause kinds a member carries, sorted, as one comparable string. */
+function contractKindSignature(member: ProtocolMember): string {
+    return [...new Set(member.contractClauses.map((c) => c.kind))].sort().join(",")
 }
 
 /**

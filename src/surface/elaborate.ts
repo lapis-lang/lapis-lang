@@ -54,6 +54,7 @@ import type {
     Primary,
     ProtocolDecl,
     ProtocolMember,
+    SpecEntry,
     SpecRecord,
     SurfaceProgram,
 } from "./ast.ts"
@@ -399,7 +400,10 @@ function checkConformance(
     types: readonly DataType[],
     registry: TypeRegistry,
     opRegistry: OpRegistry,
+    laws: LawRegistry,
     protocols: readonly ProtocolDecl[],
+    asserted: ReadonlyMap<string, readonly LawClaim[]>,
+    published: ReadonlyMap<string, Type>,
     errors: ElaborationError[],
 ): void {
     const protocol = protocols.find((p) => p.name === protocolName)
@@ -470,14 +474,21 @@ function checkConformance(
             // protocol names, whatever its name and arity. An operation this
             // declaration does not itself declare is its ancestor's, and so is any
             // disagreement in its signature.
-            if (ownArities === undefined) continue
-            for (const key of ["in", "out"] as const) {
-                const required = memberType(member, key, carrier, registry)
-                const provided = providedType(decl, member.name, key, carrier, registry)
-                if (
-                    required !== undefined && provided !== undefined &&
-                    !isSubtype(provided, required)
-                ) {
+            //
+            // An inherited operation still satisfies the member, so the member's law
+            // keys are installed for it below: `elaboration.md` §3.3 unions a
+            // member's axioms with the operation's own record, and the operation's
+            // record is the ancestor's — "an inherited one always wins too". Skipping
+            // the law step here would drop the axiom of every conformer that inherits
+            // the operation, which is the ordinary comb-inheritance case.
+            if (ownArities !== undefined) {
+                for (const key of ["in", "out"] as const) {
+                    const required = memberType(member, key, carrier, registry)
+                    const provided = providedType(decl, member.name, key, carrier, registry)
+                    if (
+                        required === undefined || provided === undefined ||
+                        isSubtype(provided, required)
+                    ) continue
                     errors.push({
                         reason: "signature-mismatch",
                         operation: member.name,
@@ -488,6 +499,18 @@ function checkConformance(
                     break
                 }
             }
+            installMemberLaws(
+                protocol,
+                member.name,
+                protocols,
+                carrier,
+                laws,
+                opRegistry,
+                registry,
+                asserted.get(member.name) ?? [],
+                published,
+                errors,
+            )
             continue
         }
 
@@ -621,17 +644,85 @@ function requiredMembers(
 ): readonly ProtocolMember[] {
     const ordered: ProtocolMember[] = []
     const seen = new Set<string>()
+    const visited = new Set<string>()
     const visit = (decl: ProtocolDecl | undefined): void => {
-        if (decl === undefined) return
+        if (decl === undefined || visited.has(decl.name)) return
+        visited.add(decl.name)
         for (const member of decl.members) {
             if (seen.has(member.name)) continue
             seen.add(member.name)
             ordered.push(member)
         }
-        visit(protocols.find((p) => p.name === decl.parent))
+        // A parent set is walked in declaration order, and a diamond reaches one
+        // ancestor twice — `visited` keeps the second arrival from contributing a
+        // second time. Order matters only for which declaration's record is kept,
+        // which is why the child is always visited first.
+        for (const parent of decl.parents) {
+            visit(protocols.find((p) => p.name === parent))
+        }
     }
     visit(protocol)
     return ordered
+}
+
+/**
+ * Every law claim a protocol imposes on one of its members, its own first and
+ * then its ancestors'.
+ *
+ * A **restated claim is one obligation**, not two: `elaboration.md` §3.3 says "a
+ * member re-declared in the child keeps the parent's laws and unions the child's",
+ * and `elaboration.md` §6.2 says the same for a re-declared operation. The union is by `lawIdentity`, so an ancestor repeating `associative` adds nothing
+ * while an ancestor adding `commutative` contributes it — which is what makes a
+ * child able to *add* a law but never remove one. That direction is the Liskov
+ * constraint the two sections state, one layer up from a conforming type's own
+ * record.
+ *
+ * Terms are rendered against the **conforming** type's carrier, because a
+ * member's `Self` is the conformer by definition (`elaboration.md` §3.3), and its
+ * scope is the conformer's, not the protocol's.
+ */
+function inheritedLawClaims(
+    protocol: ProtocolDecl,
+    memberName: string,
+    protocols: readonly ProtocolDecl[],
+    carrier: DataType,
+    published: ReadonlyMap<string, Type>,
+): readonly LawClaimOutcome[] {
+    const contributed = new Set<string>()
+    const claims: LawClaimOutcome[] = []
+    const visited = new Set<string>()
+    // Breadth-first over the parent set: every parent contributes before any
+    // grandparent, so a diamond's two paths meet at one ancestor whose claims are
+    // already counted.
+    const queue: ProtocolDecl[] = [protocol]
+    while (queue.length > 0) {
+        const current = queue.shift() as ProtocolDecl
+        if (visited.has(current.name)) continue
+        visited.add(current.name)
+        const member = current.members.find((m) => m.name === memberName)
+        if (member !== undefined) {
+            for (const outcome of lawClaimsOf(member.spec, memberName, carrier, published)) {
+                // A claim the ancestor could not state is reported once, on the
+                // ancestor that wrote it, and neither blocks nor duplicates a
+                // claim a descendant states successfully.
+                if ("failure" in outcome) {
+                    if (!claims.some((c) => "failure" in c && c.failure === outcome.failure)) {
+                        claims.push(outcome)
+                    }
+                    continue
+                }
+                const identity = lawIdentity(outcome.claim)
+                if (contributed.has(identity)) continue
+                contributed.add(identity)
+                claims.push(outcome)
+            }
+        }
+        for (const parent of current.parents) {
+            const decl = protocols.find((p) => p.name === parent)
+            if (decl !== undefined) queue.push(decl)
+        }
+    }
+    return claims
 }
 
 /**
@@ -683,6 +774,20 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
     // against it; a self-reference or forward reference is still rejected by
     // `declare`'s acyclicity check, and surfaces here as `not-well-formed`.
     const declsByName = new Map(dataDecls.map((d) => [d.name, d] as const))
+    // Every law claim an operation's own record stated, keyed by operation name,
+    // recorded whether or not it installed. Conformance runs later and needs them:
+    // a protocol member's claims state axioms about the *same* operation, and the
+    // two records union (`elaboration.md` §3.3). Holding the *attempted* set rather
+    // than the installed one is what keeps one mistake to one message — a claim
+    // `validateLaw` already rejected is not retried, and re-reported, by a member
+    // restating it.
+    //
+    // The key is the operation's name and not its carrier because that is the whole
+    // of what the law machinery can address: `validateLaw` resolves a target with
+    // `OpRegistry.unique`, which is name-keyed, so an operation two carriers declare
+    // is not a law target at all (`overview.md` §12.125). Keying this map the same way
+    // keeps the bookkeeping answerable to the machinery that acts on it.
+    const claimedLaws = new Map<string, readonly LawClaim[]>()
     for (const decl of dataDecls) {
         for (const operation of elaborateFolds(decl, types, registry, declsByName)) {
             const verdict = operation.error ?? installOperation(operation, registry, opRegistry)
@@ -716,7 +821,24 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
             // signature it just registered. A rejected claim is reported per
             // operation and leaves the operation itself alone — the definition
             // and the claim are independent judgements.
-            for (const outcome of lawClaimsOf(operation.source, carrierOf(operation), published)) {
+            for (
+                const outcome of lawClaimsOf(
+                    operation.source.spec,
+                    operation.name,
+                    carrierOf(operation),
+                    published,
+                )
+            ) {
+                // The attempt is recorded before it is judged, so the conformance
+                // pass knows the claim was already stated here — installed or
+                // reported. Without this a member restating a claim the machinery
+                // rejected would submit it a second time and report it again.
+                if ("claim" in outcome) {
+                    claimedLaws.set(operation.name, [
+                        ...(claimedLaws.get(operation.name) ?? []),
+                        outcome.claim,
+                    ])
+                }
                 // A term the emitter could not name a carrier for is a claim
                 // stated about a value whose identity is undeclared — reported,
                 // not installed, and with the operation's own verdict unchanged.
@@ -760,7 +882,10 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
                 types,
                 registry,
                 opRegistry,
+                laws,
                 protocols,
+                claimedLaws,
+                published,
                 errors,
             )
         }
@@ -775,6 +900,62 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
         protocols,
         errors,
         ok: errors.length === 0,
+    }
+}
+
+/**
+ * Install the law claims a protocol's member states about the conforming type's
+ * operation, unioned with what the declaration itself already claimed.
+ *
+ * This is `elaboration.md` §3.3/§6.2's union rule. Without it a member's law keys
+ * are parsed and validated and then dropped, so a protocol can declare an axiom
+ * and install none (`overview.md` §12.122). It runs after the signature checks
+ * because a claim's arity is judged against the operation's signature, and before
+ * anything reads `E`.
+ *
+ * **The union is in both directions.** A protocol can add an axiom a conformer did
+ * not state, and a conformer can carry its own — `E` holds both, and neither
+ * overrides. That is the Liskov constraint: re-declaring an operation may add a
+ * property, never remove one. A restated claim is identified by `lawIdentity`, so
+ * an ancestor repeating what the declaration already said installs nothing twice.
+ *
+ * `ownClaims` is every claim the declaration's record **stated**, installed or
+ * reported. Judging a claim twice is what would report one mistake twice, so a
+ * member's claim matching one of them is taken as already settled — including the
+ * case where the machinery rejected it.
+ *
+ * A member's `Self` is the conforming type, so its terms render against `carrier`
+ * and its `in:`/`out:` were already checked by the signature loop above.
+ */
+function installMemberLaws(
+    protocol: ProtocolDecl,
+    memberName: string,
+    protocols: readonly ProtocolDecl[],
+    carrier: DataType,
+    laws: LawRegistry,
+    opRegistry: OpRegistry,
+    registry: TypeRegistry,
+    ownClaims: readonly LawClaim[],
+    published: ReadonlyMap<string, Type>,
+    errors: ElaborationError[],
+): void {
+    const seen = new Set(ownClaims.map(lawIdentity))
+    for (const outcome of inheritedLawClaims(protocol, memberName, protocols, carrier, published)) {
+        if ("failure" in outcome) {
+            errors.push({
+                reason: "not-well-formed",
+                operation: memberName,
+                message: outcome.failure,
+            })
+            continue
+        }
+        const identity = lawIdentity(outcome.claim)
+        if (seen.has(identity)) continue
+        seen.add(identity)
+        const reason = installLaw(outcome.claim, opRegistry, laws, registry)
+        if (reason !== undefined) {
+            errors.push({ reason: "invalid-law", operation: memberName, message: reason })
+        }
     }
 }
 
@@ -863,67 +1044,68 @@ function installOperation(
  * pass does not invent a second one.
  */
 function lawClaimsOf(
-    source: FoldDecl | MapDecl,
+    record: SpecRecord | undefined,
+    target: string,
     carrier: DataType,
     published: ReadonlyMap<string, Type>,
 ): readonly LawClaimOutcome[] {
     const claims: LawClaimOutcome[] = []
     const kinds = new Set<string>()
-    for (const entry of source.spec?.entries ?? []) {
+    for (const entry of record?.entries ?? []) {
         if (!isLawKind(entry.key)) continue
         // A repeated kind is resolution's `duplicate-law`, so this pass takes the
         // first and moves on: one mistake keeps one message, and installing the
         // second claim would state an axiom the author was already told about.
         if (kinds.has(entry.key)) continue
         kinds.add(entry.key)
-        if (entry.kind === "ref") {
-            claims.push({
-                claim: { kind: entry.key, target: source.name, argument: entry.name },
-            })
-        } else if (entry.kind === "expr") {
-            const unresolvedConstructions = new Set<string>()
-            const ctx: RenderCtx = {
-                declName: carrier.name,
-                published,
-                carrier,
-                inBinding: "",
-                unresolvedConstructions,
-            }
-            const argument = renderExpr(entry.value, ctx)
-            // A term's construction names the type it belongs to like every other
-            // emitted construction (`surface-grammar.md` §2.8). A term the emitter
-            // cannot name a carrier for is a law stating an axiom about a value
-            // whose identity follows declaration order — so it is reported rather
-            // than installed, the same call the fold and map paths make for their
-            // own bodies. An install would store text that means something the
-            // author did not write.
-            const failure = firstUnresolved(ctx)
-            if (failure !== undefined) {
-                claims.push({ failure })
-                continue
-            }
-            claims.push({
-                claim: { kind: entry.key, target: source.name, argument },
-            })
-        } else {
-            claims.push({ claim: { kind: entry.key, target: source.name } })
-        }
+        claims.push(claimOfEntry(entry, target, carrier, published))
     }
     return claims
 }
 
 /**
- * A law claim, or why the claim could not be stated.
+ * One law key of a spec record as a claim the law machinery can validate.
  *
- * A term argument whose construction the emitter could not name a carrier for is
- * a `failure` rather than a claim, so the caller reports it and nothing enters
- * `E`. Storing the term anyway would install an axiom about a value whose
- * identity the core resolves by declaration order — the defect
- * `overview.md` §12.78 names.
+ * The record is read by name (`design-decisions.md` §"A law is a spec key, not a
+ * nested list"), so a key's value shape follows from the kind rather than from a
+ * delimiter the author chose: a flag carries nothing, a term carries an
+ * expression, and an operation-carrying kind carries a reference.
  */
-type LawClaimOutcome =
-    | { readonly claim: LawClaim }
-    | { readonly failure: string }
+function claimOfEntry(
+    entry: SpecEntry,
+    target: string,
+    carrier: DataType,
+    published: ReadonlyMap<string, Type>,
+): LawClaimOutcome {
+    // `lawClaimsOf` filters to law keys before calling, so the key is a `LawKind`;
+    // the `SpecEntry` union types it as `string` because a spec record also
+    // carries the shape keys and the two scheme flags.
+    const kind = entry.key as LawKind
+    if (entry.kind === "ref") {
+        return { claim: { kind, target, argument: entry.name } }
+    }
+    if (entry.kind !== "expr") {
+        return { claim: { kind, target } }
+    }
+    const unresolvedConstructions = new Set<string>()
+    const ctx: RenderCtx = {
+        declName: carrier.name,
+        published,
+        carrier,
+        inBinding: "",
+        unresolvedConstructions,
+    }
+    const argument = renderExpr(entry.value, ctx)
+    // A term's construction names the type it belongs to like every other
+    // emitted construction (`surface-grammar.md` §2.8). A term the emitter cannot
+    // name a carrier for is a law stating an axiom about a value whose identity
+    // follows declaration order — so it is reported rather than installed, the
+    // same call the fold and map paths make for their own bodies. An install
+    // would store text that means something the author did not write.
+    const failure = firstUnresolved(ctx)
+    if (failure !== undefined) return { failure }
+    return { claim: { kind, target, argument } }
+}
 
 /** The type whose body declared this operation — `Ω`'s owner, by another name. */
 function carrierOf(operation: ElaboratedOperation): DataType {
@@ -940,6 +1122,36 @@ type LawClaim = {
     readonly kind: LawKind
     readonly target: string
     readonly argument?: string
+}
+
+/**
+ * A law claim, or why the claim could not be stated.
+ *
+ * A term argument whose construction the emitter could not name a carrier for is
+ * a `failure` rather than a claim, so the caller reports it and nothing enters
+ * `E`. Storing the term anyway would install an axiom about a value whose
+ * identity the core resolves by declaration order — the defect
+ * `overview.md` §12.78 names.
+ */
+type LawClaimOutcome =
+    | { readonly claim: LawClaim }
+    | { readonly failure: string }
+
+/**
+ * Identify a claim by what states it, so the ancestry union can count one axiom
+ * once.
+ *
+ * Two records can restate the same claim — a member and its ancestor, or two
+ * parents of one protocol — and `elaboration.md` §3.3 says such a restatement
+ * *unions*, not duplicates. The argument is part of the identity because
+ * `identity: Zero` and `identity: One` are two different axioms, while
+ * `distributive: #add` and `distributive: #multiply` relate the target to two
+ * different operations. `LawRegistry.validateLaw` has no duplicate rule of its
+ * own, so this string is the only thing keeping a union from installing the same
+ * axiom twice.
+ */
+function lawIdentity(claim: LawClaim): string {
+    return `${claim.kind}\u0000${claim.argument ?? ""}`
 }
 
 /**
