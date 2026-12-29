@@ -1001,19 +1001,19 @@ same question answered two ways (`overview.md` §12.79).
   `child <: parent`; same-declaration pairs are admitted by reflection. Every case the spec wants
   accepted passes today, so the carrier premise can only ever _reject_. The only observable change
   is that unrelated same-shaped carriers stop being mutual subtypes.
-- **The positive case is not yet reachable from the surface.** `<:` is parsed, validated, then
-  discarded, so `DataType.parent` is `null` for every surface declaration and a declared descendant
-  inherits nothing (`#86`). The chain half of the premise is therefore exercised only by types built
-  directly at the type layer, as the tests do. This decision agrees with #86's model — a declared
-  descendant is a family member — but nothing enforces it end to end until #86 lands; the rule is
-  written so that it starts holding the moment `parent` is populated, with no second edit.
+- **The positive case is reachable from the surface.** `<:` is parsed and resolved, and elaboration
+  passes the declared parent to the builder's `withParent`, so `DataType.parent` is populated for a
+  surface declaration and `allVariants()` walks the chain: `data IntList <: List` publishes
+  `parent=List` and inherits `Nil`/`Cons` beside its own `Neg`. The chain half of the premise
+  therefore holds end to end, not only for types built at the type layer.
 - **Codata is included, and must be.** A protocol is the intersection of its members (`lc.md` §2.1:
   `σ ∧ τ` is the protocol-conformance type), so `data`-style `S-Codata-Width` admits any unrelated
-  behavior that happens to declare the required observers — for a protocol that is the _feature_.
-  Protocols are not `CodataType`s today (`behavior`/`protocol` have no production,
-  `src/surface/grammar.ts`), so including codata forecloses nothing the protocol story needs.
-  Deciding data alone would leave the relation nominal for `data` and structural for `behavior`,
-  which is the original defect one kind over.
+  behavior that happens to declare the required observers — for a protocol that is the _feature_. A
+  protocol is not a `CodataType`: a `protocol` declaration is a surface AST node whose conformance
+  is discharged at elaboration and which has no image in `lc.md`'s type grammar (`elaboration.md`
+  §3.7), so including codata forecloses nothing the protocol story needs. Deciding data alone would
+  leave the relation nominal for `data` and structural for `behavior`, which is the original defect
+  one kind over.
 - **The cost, stated.** Unrelated carriers cannot both appear in one expression's join, so a fold
   whose arms disagree across families now infers `Any` and is reported by §"A fold's result type is
   declared or inferred" rather than silently joining. That is the intended outcome — a declared
@@ -1476,6 +1476,49 @@ it needs no special case.
   operation" goes unchecked. It is `invalid-law` instead, and the scheme opt-in for a fold with no
   companion is spelled the same way every other absent claim is: by not writing the key.
 
+## A protocol's parents are a set; a data type's is a link
+
+A `protocol` may name more than one parent and a `data` declaration may not, and the asymmetry is
+not an oversight: **the two compose different things.** A data type's variant set is the union of a
+_chain's_ — a child inherits its parent's constructors and narrows them, so a second parent would
+have to answer which chain a constructor belongs to. A protocol's obligation set is the union of
+_obligations_, and an obligation is satisfied or not; two parents asking for `combine` ask for one
+thing. So the protocol head is a list and the data head stays a link.
+
+- **The comparison is on the member records, not on built types.** Two parents disagreeing about a
+  member must be decided at resolution, where no conforming type exists. So "identical `in`/`out`"
+  means the **written atom names** — `Self` compared as one name — never the resolved lattice. That
+  is sound for every case the surface can write: two parents either spell the same name or they do
+  not. Resolving `Self` per conformer would move the check into elaboration, and is available later
+  as a strengthening without changing any spelling.
+- **"Matching contract presence" is the set of kinds in use.** A `ContractClause` carries a `kind`,
+  bindings and a body of surface `Expr`, and two expressions have no canonical form, so clause
+  equality is not decidable here. Presence of `demands`/`ensures`/`rescue` is what the rule tests,
+  and it is the right test because the LSP direction already makes them compose rather than conflict
+  (`semantics.md` §6.3: `demands` weakens, `ensures` strengthens). A diamond whose parents each
+  supply a `demands` has two preconditions, not a disagreement.
+- **A child's re-declaration unions, and that is a derivation not a decision.** `elaboration.md`
+  §3.3 already states it for one parent — "a member re-declared in the child keeps the parent's laws
+  and unions the child's" — so the diamond applies the same sentence to a set of parents. Nothing
+  new is decided; the rule is that the union is over _every_ ancestor, and a child can add a law but
+  never remove one.
+- **`diamond-mismatch` is one reason for one mistake.** A kind, arity or name disagreement between
+  two parents is reported once, naming both parents and the member, because the author's remedy is
+  one act: re-declare the member. It does not also raise the conformance pass's `arity-mismatch`,
+  which answers a different question — whether a conforming type discharged the obligation.
+- **Two parents in an ancestry relation are an order, not an ambiguity.** `C <: B, A` with `B <: A`
+  declares the same re-declaration twice; the nearer declaration wins, by the rule a chain already
+  uses. Reporting that pair would reject a legal spelling for agreeing with itself.
+- **A repeated parent is accepted, and that is a gap rather than a rule.** `protocol C <: A, A`
+  resolves `ok`; conformance is unaffected because the walk visits by name, but every other binding
+  site here rejects a repeat (`overview.md` §12.123).
+
+**Precondition: a member's law keys must install at all.** They do not. `lawClaimsOf` reads a claim
+off the operation the conforming type declares, and never reads a member's record, so
+`protocol Monoid / fold combine <in: Self, out: Self, associative>` installs nothing and the union
+rule above would be an operation over two empty sets (`overview.md` §12.122). That half must land
+first; it is the same defect's cause, not a separate feature.
+
 ## Citing the specification
 
 A section number is not a citation unless it names its document. `_docs/theory/` has **six** `§2.4`
@@ -1637,10 +1680,14 @@ the pipeline then drops — `overview.md` §12.1's "accept-and-drop" class.
 
 Admission is decided per form, not per family, so the record is:
 
-- **`data`** — admitted. It has both.
-- **`behavior`** and **`protocol`** — admitted. Both have a production target and an elaboration
-  whose core prerequisite already exists: `CodataType` for the former, `IntersectionType` with the
-  S-And rules for the latter (`lc.md` §4.3, §4.4).
+- **`data`** and **`protocol`** — admitted and implemented. `protocol` elaborates to a constraint
+  over `IntersectionType` (`lc.md` §4.4), with conformance discharged at elaboration
+  (`elaboration.md` §3.3).
+- **`behavior`** — not admitted, and it is the one form whose _core_ target already stands:
+  `CodataType` with its observations types and evaluates (`lc.md` §4.3), and `elaboration.md` §3.2
+  states the ν-type encoding. What is absent is the normative production, so this is a shape to
+  write rather than a decision to make — a different case from the three below, and the reason it is
+  not in their sentence.
 - **`relation`**, **`query`**, **`io`** — declined for this version. Each is short a _semantic_, not
   a shape: a `relation`'s and a `query`'s value is partly carried by auto-generated operations
   (`closure()`, `reachableFrom()`, `reachingTo()`, `explore()`) that Lapis has not decided are `Ω`

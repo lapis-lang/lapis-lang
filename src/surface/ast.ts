@@ -226,16 +226,23 @@ export interface DataDecl {
 }
 
 /**
- * `protocol Name <: Parent?` with an indented body of operation signatures.
+ * `protocol Name <: Parent1, Parent2?` with an indented body of operation
+ * signatures.
  *
  * A member is a signature, not a definition: the protocol declares no variants,
  * so a member's `Self` is the conforming type, resolved per conformer
  * (`elaboration.md` §3.3).
+ *
+ * `parents` is always a list, and an absent clause is the empty one, so a reader
+ * never has to tell "no parent" from "not yet known". More than one parent is legal
+ * here and not on a `data` declaration: an obligation set is a union of
+ * obligations (`design-decisions.md` §"A protocol's parents are a set; a data
+ * type's is a link").
  */
 export interface ProtocolDecl {
     readonly kind: "protocol"
     readonly name: string
-    readonly parent?: string
+    readonly parents: readonly string[]
     readonly members: readonly ProtocolMember[]
 }
 
