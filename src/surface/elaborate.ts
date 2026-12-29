@@ -52,6 +52,9 @@ import type {
     MapDecl,
     Name,
     Primary,
+    ProtocolDecl,
+    ProtocolMember,
+    SpecRecord,
     SurfaceProgram,
 } from "./ast.ts"
 
@@ -311,7 +314,14 @@ export interface ElaborationError {
      * the claim, not in the definition, so the operation keeps its own verdict and
      * no claim enters `E`.
      */
-    readonly reason: "not-well-formed" | "unevaluated-contract" | "invalid-law"
+    readonly reason:
+        | "not-well-formed"
+        | "unevaluated-contract"
+        | "invalid-law"
+        | "missing-operation"
+        | "kind-mismatch"
+        | "arity-mismatch"
+        | "signature-mismatch"
     /** The operation whose elaboration failed. */
     readonly operation: string
     readonly message: string
@@ -345,10 +355,283 @@ export interface ElaborationResult {
      * which is the law-checking pass's work (`elaboration.md` §6.1 steps 2–3).
      */
     readonly laws: LawRegistry
+    /**
+     * The declared protocols, in source order.
+     *
+     * A protocol is a constraint, not a value or a type, so it is reported
+     * alongside `types` rather than inside them. Whether each conforming type
+     * actually satisfies one is `errors`, not this list.
+     */
+    readonly protocols: readonly ProtocolDecl[]
     /** The per-declaration failures, in source order. */
     readonly errors: readonly ElaborationError[]
     /** Whether every declaration elaborated to a well-formed operation. */
     readonly ok: boolean
+}
+
+/**
+ * Check that a conforming type provides every operation a protocol requires.
+ *
+ * The order of the four cases is the rule, not an implementation detail: a
+ * declared operation wins, then an inherited one (comb inheritance makes the
+ * parent's operation the child's), and only then does a default install. That is
+ * what makes a default a fallback: an author who declares the operation is never
+ * overridden by the protocol, and an ancestor's implementation is never replaced
+ * by one.
+ *
+ * Conformance is transitive (`elaboration.md` §3.3), so the parent protocol's
+ * requirements are checked first. A requirement is satisfied by the operation
+ * being installed *on this carrier*, which `lookupBy` answers by walking the
+ * carrier chain — so an inherited operation counts and a same-named operation on
+ * an unrelated carrier does not.
+ *
+ * **A default is not installed here.** Elaborating a default body means emitting a
+ * fold over the conforming type, and `demands`/`ensures` around it are the
+ * contracts stage (`elaboration.md` §5, which nothing implements). So a default
+ * that would be installed is reported as `missing-operation` with that reason
+ * stated, rather than being silently counted as satisfying the protocol: a
+ * conformance claim that nothing discharges is worse than a reported gap, because
+ * a body may then send to an operation that does not exist.
+ */
+function checkConformance(
+    protocolName: string,
+    decl: DataDecl,
+    types: readonly DataType[],
+    registry: TypeRegistry,
+    opRegistry: OpRegistry,
+    protocols: readonly ProtocolDecl[],
+    errors: ElaborationError[],
+): void {
+    const protocol = protocols.find((p) => p.name === protocolName)
+    if (protocol === undefined) return // resolution reported unknown-protocol
+
+    const carrier = types.find((t) => t.name === decl.name)
+    if (carrier === undefined) return
+
+    for (const member of requiredMembers(protocol, protocols)) {
+        // A default's contract clauses are parsed and nothing runs them, so a
+        // member carrying one is reported exactly as a fold is: a `demands:` reads
+        // as a check, and accepting one that nothing evaluates makes the
+        // precondition syntax a comment (`elaboration.md` §5). Reported whether or
+        // not the requirement is otherwise satisfied, because the claim is the
+        // member's own.
+        if (member.contractClauses.length > 0) {
+            errors.push({
+                reason: "unevaluated-contract",
+                operation: member.name,
+                message:
+                    `"${protocolName}"'s member "${member.name}" carries a contract clause, and no ` +
+                    `clause elaborates yet — contract elaboration is a later stage`,
+            })
+        }
+
+        const installed = opRegistry.lookupBy(carrier, member.name)
+        // An inherited operation satisfies the requirement without being the
+        // child's own entry: `lookupBy` walks the carrier chain, so a parent's
+        // operation is found for the child and an unrelated carrier's is not.
+        if (installed !== undefined) {
+            // A signature fixes the operation's kind as well as its shape: a
+            // protocol that requires a `fold` is not satisfied by a `map` of the
+            // same name, because the two are different obligations — a map
+            // rebuilds the carrier and a fold collapses it. `Ω`'s entry carries no
+            // kind, so the answer comes from the surface declaration that
+            // produced it.
+            const declaredKind = operationKind(decl, member.name)
+            if (declaredKind !== undefined && declaredKind !== member.operation) {
+                errors.push({
+                    reason: "kind-mismatch",
+                    operation: member.name,
+                    message:
+                        `"${decl.name}" satisfies "${protocolName}" but declares "${member.name}" as a ` +
+                        `${declaredKind}, and the protocol requires a ${member.operation}`,
+                })
+                continue
+            }
+            // A signature fixes the **arity** as well as the kind:
+            // `elaboration.md` §3.3 says a member requires "a fold `equals : Self → Bool`",
+            // so a getter (`<out: …>` with no `in:`) is a different operation from a
+            // binary fold and does not discharge it. The member's own record says
+            // which it is, and the conformer's says which it provides.
+            const ownArities = declaresInOf(decl, member.name)
+            if (ownArities !== undefined && ownArities !== declaresIn(member)) {
+                errors.push({
+                    reason: "arity-mismatch",
+                    operation: member.name,
+                    message:
+                        `"${decl.name}" satisfies "${protocolName}" but its "${member.name}" is ` +
+                        `${ownArities ? "binary" : "a getter"}, and the protocol requires ` +
+                        `${declaresIn(member) ? "a binary fold" : "a getter"}`,
+                })
+                continue
+            }
+            // The **declared types** are the rest of the signature. A member saying
+            // `out: Int` requires a conformer whose `out:` is a subtype of it; a
+            // conformer answering `out: Bool` has not provided the operation the
+            // protocol names, whatever its name and arity. An operation this
+            // declaration does not itself declare is its ancestor's, and so is any
+            // disagreement in its signature.
+            if (ownArities === undefined) continue
+            for (const key of ["in", "out"] as const) {
+                const required = memberType(member, key, carrier, registry)
+                const provided = providedType(decl, member.name, key, carrier, registry)
+                if (
+                    required !== undefined && provided !== undefined &&
+                    !isSubtype(provided, required)
+                ) {
+                    errors.push({
+                        reason: "signature-mismatch",
+                        operation: member.name,
+                        message:
+                            `"${decl.name}" satisfies "${protocolName}" but its "${member.name}" declares ` +
+                            `\`${key}: ${provided}\`, and the protocol requires \`${key}: ${required}\``,
+                    })
+                    break
+                }
+            }
+            continue
+        }
+
+        errors.push({
+            reason: "missing-operation",
+            operation: member.name,
+            message:
+                `"${decl.name}" satisfies "${protocolName}" but provides no "${member.name}" — ` +
+                (member.body === undefined
+                    ? `the protocol requires a ${member.operation} of that name and declares no default`
+                    : `the protocol declares a default, and no default installs yet (contract ` +
+                        `elaboration is a later stage), so declare the ${member.operation} on ` +
+                        `"${decl.name}"`),
+        })
+    }
+}
+
+/**
+ * The type a protocol member's `in:`/`out:` entry names, resolved against the
+ * conforming type (`Self`) and the registry.
+ *
+ * A member's `Self` is the conforming type by definition (`elaboration.md` §3.3), so
+ * it is the carrier — the same interpretation `T-Variant` gives it, one layer up.
+ */
+function memberType(
+    member: ProtocolMember,
+    key: "in" | "out",
+    carrier: DataType,
+    registry: TypeRegistry,
+): Type | undefined {
+    return resolveMemberType(member.spec, key, carrier, registry)
+}
+
+/** Whether the operation this declaration provides under `name` declares `key`. */
+function providedType(
+    decl: DataDecl,
+    name: string,
+    key: "in" | "out",
+    carrier: DataType,
+    registry: TypeRegistry,
+): Type | undefined {
+    for (const item of decl.items) {
+        if ((item.kind === "foldDecl" || item.kind === "mapDecl") && item.name === name) {
+            return item.spec === undefined
+                ? undefined
+                : resolveMemberType(item.spec, key, carrier, registry)
+        }
+    }
+    return undefined
+}
+
+/**
+ * Resolve one spec record's `in:`/`out:` entry to a core type.
+ *
+ * `Self` is the carrier, `Family` is the carrier's recursive position (the carrier
+ * itself, a `data` type being its own μ-binder), `Any`/`Nothing` are the lattice
+ * bounds, and any other name is a declared type looked up in the registry. An
+ * unresolvable name is `undefined` rather than an error: resolution already
+ * reported `unknown-type`, and one mistake should not produce two diagnostics.
+ */
+function resolveMemberType(
+    spec: SpecRecord,
+    key: "in" | "out",
+    carrier: DataType,
+    registry: TypeRegistry,
+): Type | undefined {
+    const entry = spec.entries.find((e) => e.key === key)
+    if (entry === undefined || entry.kind !== "type") return undefined
+    const name = entry.type.name
+    if (name === "Self" || name === "Family") return carrier
+    if (name === "Any") return Any
+    if (name === "Nothing") return Nothing
+    return registry.lookup(name)
+}
+
+/**
+ * Whether a protocol member declares an `in:` parameter.
+ *
+ * A member's record is the signature: `<in: …>` makes it binary, and its absence
+ * makes it a getter. `elaboration.md` §3.3's "a fold `equals : Self → Bool`" is the
+ * binary reading, so the two are different obligations.
+ */
+function declaresIn(member: ProtocolMember): boolean {
+    return member.spec.entries.some((entry) => entry.key === "in")
+}
+
+/**
+ * Whether the operation this declaration provides under `name` is binary, or
+ * `undefined` when this declaration does not provide one of its own.
+ *
+ * The `undefined` is load-bearing: an inherited operation's arity is its
+ * ancestor's signature, so a disagreement there is the ancestor's conformance
+ * problem. Returning `false` for "not mine" would report every inherited getter as
+ * an arity mismatch.
+ */
+function declaresInOf(decl: DataDecl, name: string): boolean | undefined {
+    for (const item of decl.items) {
+        if ((item.kind === "foldDecl" || item.kind === "mapDecl") && item.name === name) {
+            return item.spec?.entries.some((entry) => entry.key === "in") ?? false
+        }
+    }
+    return undefined
+}
+
+/**
+ * The kind of operation a `data` body declares under `name`, or `undefined` when
+ * the declaration is not this type's own.
+ *
+ * Only this body's own items are consulted: an inherited operation's kind is its
+ * ancestor's declaration, and a kind disagreement there is the ancestor's
+ * conformance problem rather than this declaration's.
+ */
+function operationKind(decl: DataDecl, name: string): ProtocolMember["operation"] | undefined {
+    for (const item of decl.items) {
+        if (item.kind === "foldDecl" && item.name === name) return "fold"
+        if (item.kind === "mapDecl" && item.name === name) return "map"
+    }
+    return undefined
+}
+
+/**
+ * Every member a protocol requires, its own first and then its ancestors'.
+ *
+ * A child re-declaring a member replaces the parent's — one name, one obligation
+ * — which mirrors the variant rule and keeps a diamond from demanding the same
+ * operation twice.
+ */
+function requiredMembers(
+    protocol: ProtocolDecl,
+    protocols: readonly ProtocolDecl[],
+): readonly ProtocolMember[] {
+    const ordered: ProtocolMember[] = []
+    const seen = new Set<string>()
+    const visit = (decl: ProtocolDecl | undefined): void => {
+        if (decl === undefined) return
+        for (const member of decl.members) {
+            if (seen.has(member.name)) continue
+            seen.add(member.name)
+            ordered.push(member)
+        }
+        visit(protocols.find((p) => p.name === decl.parent))
+    }
+    visit(protocol)
+    return ordered
 }
 
 /**
@@ -460,12 +743,36 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
         }
     }
 
+    const protocols = program.declarations.filter((d): d is ProtocolDecl => d.kind === "protocol")
+
+    // Conformance is checked after every operation is installed, because a
+    // conforming type may satisfy a requirement with an operation it inherits or
+    // declares anywhere in its own body, and a protocol default only installs
+    // where the type provides nothing. The order is declared → inherited →
+    // default → missing, which is what makes a default a *fallback* rather than
+    // an override (`elaboration.md` §3.7).
+    for (const decl of dataDecls) {
+        for (const protocol of decl.items) {
+            if (protocol.kind !== "satisfies") continue
+            checkConformance(
+                protocol.protocol,
+                decl,
+                types,
+                registry,
+                opRegistry,
+                protocols,
+                errors,
+            )
+        }
+    }
+
     return {
         types,
         operations,
         registry,
         opRegistry,
         laws,
+        protocols,
         errors,
         ok: errors.length === 0,
     }

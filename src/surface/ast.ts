@@ -202,8 +202,20 @@ export interface SurfaceProgram {
     readonly declarations: readonly Declaration[]
 }
 
-/** Only `data` has a production; the other five forms plug into this same pipeline. */
-export type Declaration = DataDecl
+/**
+ * The forms a source file may declare.
+ *
+ * **Declined rather than pending:** `behavior`, `relation`, `query` and `io`
+ * have no arm here because each lacks a *semantic* in the core, not merely a
+ * production. A `relation`/`query` value is carried partly by auto-generated
+ * operations that are not decided to be `Ω` entries, and an `io` transition
+ * function returns a record, which the calculus has no type for. Giving one an
+ * AST node with no production would put a form in the union that nothing can
+ * reach, which is the shape this rule exists to reject
+ * (`design-decisions.md` §"A declaration form exists only where a specification
+ * and a semantic both do").
+ */
+export type Declaration = DataDecl | ProtocolDecl
 
 /** `data Name <: Parent?` with an indented body. The head is a bare `pascalIdent`. */
 export interface DataDecl {
@@ -213,8 +225,64 @@ export interface DataDecl {
     readonly items: readonly DataBodyItem[]
 }
 
+/**
+ * `protocol Name <: Parent?` with an indented body of operation signatures.
+ *
+ * A member is a signature, not a definition: the protocol declares no variants,
+ * so a member's `Self` is the conforming type, resolved per conformer
+ * (`elaboration.md` §3.3).
+ */
+export interface ProtocolDecl {
+    readonly kind: "protocol"
+    readonly name: string
+    readonly parent?: string
+    readonly members: readonly ProtocolMember[]
+}
+
+/**
+ * The operations a protocol member may name, in this version.
+ *
+ * `unfold`, `merge` and `scan` are **not** here, and the reason is not policy: a
+ * protocol member is an obligation on every conforming type, and no `data` body
+ * can declare any of the three (they have no body-item production), so a member
+ * of one of those kinds would be an obligation nothing could ever discharge. The
+ * kinds return when their declarations do.
+ */
+export type ProtocolMemberOperation = "fold" | "map"
+
+/**
+ * One protocol member: an operation kind keyword plus its spec and optional
+ * default body.
+ *
+ * The spec record is **required**: it is the member's type, and a signature
+ * without one says nothing a conformer could provide. A `fold`/`map` member may
+ * take a default; nothing else is a member this version admits.
+ */
+export interface ProtocolMember {
+    readonly kind: "protocolMember"
+    readonly operation: ProtocolMemberOperation
+    readonly name: string
+    readonly spec: SpecRecord
+    /** The default body, when the member supplies one. */
+    readonly body?: Expr
+    /**
+     * A default's contract clauses.
+     *
+     * Parsed, not elaborated: no clause elaborates yet (`elaboration.md` §5, the
+     * contracts stage), so a member carrying one reports `unevaluated-contract`
+     * exactly as a fold does.
+     */
+    readonly contractClauses: readonly ContractClause[]
+}
+
 /** A `data` body item. */
-export type DataBodyItem = VariantDecl | FoldDecl | MapDecl
+export type DataBodyItem = VariantDecl | FoldDecl | MapDecl | SatisfiesClause
+
+/** `satisfies: ProtocolName` — conformance, a typing fact rather than a value. */
+export interface SatisfiesClause {
+    readonly kind: "satisfies"
+    readonly protocol: string
+}
 
 /** Fields in declaration order; the surface spells them by name. */
 export interface VariantDecl {
