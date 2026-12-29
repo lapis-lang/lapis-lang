@@ -40,6 +40,8 @@ import type {
     FoldDecl,
     MapDecl,
     Primary,
+    ProtocolDecl,
+    ProtocolMember,
     SpecEntry,
     SpecRecord,
     SurfaceProgram,
@@ -98,6 +100,9 @@ export interface ResolutionError {
         | "invalid-narrowing"
         | "parent-cycle"
         | "invalid-field-type"
+        | "unknown-protocol"
+        | "duplicate-member"
+        | "duplicate-satisfies"
     readonly message: string
 }
 
@@ -116,6 +121,15 @@ export interface ResolvedData {
     readonly variants: readonly ResolvedVariant[]
     readonly folds: readonly FoldDecl[]
     readonly maps: readonly MapDecl[]
+    /** The protocols this declaration claims conformance to, in source order. */
+    readonly satisfies: readonly string[]
+}
+
+/** One declared `protocol`, as resolution and elaboration see it. */
+export interface ResolvedProtocol {
+    readonly name: string
+    readonly parent?: string
+    readonly members: readonly ProtocolMember[]
 }
 
 /** What a program declares, indexed for resolution. */
@@ -173,6 +187,15 @@ export interface DeclarationTable {
      * it, rather than as an unknown name. It resolves nothing.
      */
     readonly fields: ReadonlyMap<string, readonly string[]>
+    /**
+     * The declared protocols, in source order.
+     *
+     * A `protocol` declares no values and no types — it is a constraint — so it
+     * lives in its own index rather than in `types`. A `satisfies:` claim is
+     * checked against it, and elaboration turns each claim into an intersection
+     * (`elaboration.md` §3.7).
+     */
+    readonly protocols: ReadonlyMap<string, ResolvedProtocol>
 }
 
 /** A resolution outcome: the table, the errors, or both. */
@@ -235,17 +258,18 @@ function collectTable(
     errors: ResolutionError[],
 ): DeclarationTable {
     const types = new Map<string, ResolvedData>()
+    const protocols = new Map<string, ResolvedProtocol>()
 
     for (const decl of declarations) {
+        if (RESERVED_DECLARATION_NAMES.includes(decl.name)) {
+            errors.push({
+                reason: "reserved-declaration-name",
+                message: `"${decl.name}" is reserved by the language and cannot name a ` +
+                    `declaration — choose another name`,
+            })
+        }
         switch (decl.kind) {
             case "data": {
-                if (RESERVED_DECLARATION_NAMES.includes(decl.name)) {
-                    errors.push({
-                        reason: "reserved-declaration-name",
-                        message: `"${decl.name}" is reserved by the language and cannot name a ` +
-                            `declaration — choose another name`,
-                    })
-                }
                 if (types.has(decl.name)) {
                     errors.push({
                         reason: "duplicate-declaration",
@@ -254,6 +278,19 @@ function collectTable(
                     continue
                 }
                 types.set(decl.name, resolveData(decl, errors))
+                break
+            }
+            // A protocol takes a declaration slot but is not a type: it declares
+            // no variants, so nothing constructs it and it never reaches `types`.
+            case "protocol": {
+                if (types.has(decl.name) || protocols.has(decl.name)) {
+                    errors.push({
+                        reason: "duplicate-declaration",
+                        message: `"${decl.name}" is declared more than once`,
+                    })
+                    continue
+                }
+                protocols.set(decl.name, resolveProtocol(decl, errors))
                 break
             }
         }
@@ -317,6 +354,7 @@ function collectTable(
         operations,
         operationsByCarrier,
         fields,
+        protocols,
     }
 }
 
@@ -396,6 +434,7 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
     const variants: ResolvedVariant[] = []
     const folds: FoldDecl[] = []
     const maps: MapDecl[] = []
+    const satisfies: string[] = []
     const seen = new Set<string>()
 
     for (const item of decl.items) {
@@ -422,12 +461,69 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
             case "mapDecl":
                 maps.push(item)
                 break
+            // A conformance claim is collected here and validated in phase two,
+            // because the protocol it names may be declared below this type.
+            case "satisfies":
+                // A repeated claim is one obligation, not two: the conformance
+                // check would otherwise run twice over the same requirements and
+                // report every missing member twice. Every other binding site
+                // rejects a repetition, so this one does too.
+                if (satisfies.includes(item.protocol)) {
+                    errors.push({
+                        reason: "duplicate-satisfies",
+                        message:
+                            `"${decl.name}" claims conformance to "${item.protocol}" more than once`,
+                    })
+                    break
+                }
+                satisfies.push(item.protocol)
+                break
         }
     }
 
     return decl.parent === undefined
-        ? { name: decl.name, variants, folds, maps }
-        : { name: decl.name, parent: decl.parent, variants, folds, maps }
+        ? { name: decl.name, satisfies, variants, folds, maps }
+        : { name: decl.name, parent: decl.parent, satisfies, variants, folds, maps }
+}
+
+/**
+ * Collect a `protocol`'s members, reporting what is decidable from the
+ * declaration alone.
+ *
+ * **A name is declared once.** Two members of one name would give a conformer two
+ * things to supply for one word.
+ *
+ * The rest of a member's shape is the grammar's, not this pass's: the kind is
+ * restricted to the two a `data` body can discharge, the spec record is required,
+ * and the name is an `operationName` for both, so no case rule is needed. Whether a
+ * *conformer* provides each required operation is answered at elaboration, when a
+ * conforming type is in hand.
+ */
+function resolveProtocol(
+    decl: ProtocolDecl,
+    errors: ResolutionError[],
+): ResolvedProtocol {
+    const seen = new Set<string>()
+
+    for (const member of decl.members) {
+        if (seen.has(member.name)) {
+            errors.push({
+                reason: "duplicate-member",
+                message: `"${decl.name}" declares the member "${member.name}" more than once`,
+            })
+        }
+        seen.add(member.name)
+        // Everything else a member can get wrong is decided by a shape this pass
+        // already sees: the kind is restricted by the grammar to the two a `data`
+        // body can discharge, the spec is required by the grammar, and the name's
+        // case follows from the kind because both admitted kinds take
+        // `operationName`. What remains is the member's own references, which
+        // `validateMember` checks against the table.
+    }
+
+    return decl.parent === undefined
+        ? { name: decl.name, members: decl.members }
+        : { name: decl.name, parent: decl.parent, members: decl.members }
 }
 
 /**
@@ -539,7 +635,25 @@ function validateDeclaration(
                 validateParent(decl, table, errors)
             }
             for (const item of decl.items) {
+                if (item.kind === "satisfies") {
+                    requireProtocolName(
+                        item.protocol,
+                        `the conformance claim of "${decl.name}"`,
+                        table,
+                        errors,
+                    )
+                }
                 validateBodyItem(decl, item, table, errors, inverses)
+            }
+            return
+        }
+        case "protocol": {
+            if (decl.parent !== undefined) {
+                requireProtocolName(decl.parent, `the parent of "${decl.name}"`, table, errors)
+                validateProtocolParent(decl, table, errors)
+            }
+            for (const member of decl.members) {
+                validateMember(member, decl, table, errors)
             }
             return
         }
@@ -2472,6 +2586,144 @@ function requireTypeName(
         reason: "unknown-type",
         message: `"${name}" (in ${context}) is not a declared type — the surface has no type ` +
             `variables, so every type name must be declared or built in`,
+    })
+}
+
+/**
+ * Require a name to denote a declared `protocol`.
+ *
+ * A protocol is not a type, so it cannot stand in a `data` parent clause or a
+ * field type; it is what `satisfies:` names. Keeping the two namespaces apart is
+ * why this is a separate check rather than a branch of `requireTypeName` — the
+ * remedy differs, because the author of a type position who meant a protocol
+ * wants `satisfies:`, not a declaration.
+ */
+function requireProtocolName(
+    name: string,
+    context: string,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (table.protocols.has(name)) return
+    errors.push({
+        reason: "unknown-protocol",
+        message: table.types.has(name)
+            ? `"${name}" (in ${context}) is a declared type, not a protocol — a conformance claim ` +
+                `names an operation set, and a type is not one`
+            : `"${name}" (in ${context}) is not a declared protocol`,
+    })
+}
+
+/**
+ * A protocol's `<: Parent` must be a declared protocol, transitively acyclic, and
+ * must not name itself.
+ *
+ * Conformance is transitive (`elaboration.md` §3.3), so a cycle would make "every
+ * `A` conformer satisfies `B`" true of nothing. The check mirrors the data
+ * parent-cycle rule, one namespace over.
+ */
+function validateProtocolParent(
+    decl: ProtocolDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    const parent = decl.parent
+    if (parent === undefined) return
+    if (parent === decl.name || ancestorOfProtocol(decl.name, parent, table)) {
+        errors.push({
+            reason: "parent-cycle",
+            message: `"${decl.name}" <: "${parent}" is a cycle — a protocol's conformance is ` +
+                `transitive, so a cycle would make its requirements unsatisfiable`,
+        })
+    }
+}
+
+/** Whether `name` is reachable from `ancestor` by following protocol parents. */
+function ancestorOfProtocol(
+    ancestor: string,
+    name: string,
+    table: DeclarationTable,
+): boolean {
+    const seen = new Set<string>()
+    let current: string | undefined = name
+    while (current !== undefined && !seen.has(current)) {
+        if (current === ancestor) return true
+        seen.add(current)
+        current = table.protocols.get(current)?.parent
+    }
+    return false
+}
+
+/**
+ * Validate one protocol member's references.
+ *
+ * A member's spec is a `fold`/`map`-shaped record, so its `in:`/`out:` are types
+ * and its law keys name operations of the *conforming* type — which no protocol
+ * can see at this point. So the type-valued keys are checked and the
+ * operation-valued ones are not; the latter become a conformance obligation
+ * instead, discharged per conformer at elaboration.
+ */
+function validateMember(
+    member: ProtocolMember,
+    decl: ProtocolDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    // A member is a `fold`/`map` signature, so its record follows the same rules a
+    // `data` body's does — the closed key set, duplicate keys, and the law-claim
+    // shapes (`surface-grammar.md` §2.10). Reusing `validateSpec` rather than
+    // re-listing the keys is what keeps the two from diverging: `properties:` and
+    // an outright typo are both `unknown-spec-key` here, as they are on a fold.
+    //
+    // The carrier a member's type references is the *conforming* type, which this
+    // pass cannot see, so the owner name passed in is the protocol's own and
+    // serves only to label a diagnostic.
+    validateSpec(
+        member.spec,
+        `${member.operation} member "${member.name}"`,
+        member.operation,
+        decl.name,
+        member.name,
+        table,
+        errors,
+    )
+    // A member's type references are resolved by `validateSpec`, with one exception:
+    // `Self` is legal here (the conforming type) and `Family` is not.
+    for (const entry of member.spec.entries) {
+        if (entry.kind === "type") {
+            rejectFamilyInMemberType(
+                entry.type,
+                `the ${member.operation} member "${member.name}" of "${decl.name}"`,
+                errors,
+            )
+        }
+    }
+    // A default body composes operations over `self`, which a protocol cannot
+    // resolve: the operations it may send to are the conformer's. Its scope is
+    // therefore checked at elaboration against the conforming type.
+}
+
+/**
+ * Reject `Family` in a protocol member's type.
+ *
+ * `Family` is the μ-bound recursive position of a *variant*, and a protocol
+ * declares no variants, so a signature has no μ binder for it to refer to;
+ * `Self` is the spelling that names the conforming type (`elaboration.md` §3.3).
+ * Every other name in a member's record is a type reference `validateSpec` already
+ * checks, which is why this rule is separate: it is the one type rule a member has
+ * that a `data` body's operation does not.
+ */
+function rejectFamilyInMemberType(
+    type: AtomType,
+    context: string,
+    errors: ResolutionError[],
+): void {
+    if (type.name !== "Family") return
+    errors.push({
+        reason: "invalid-field-type",
+        message: `${context} types a field \`Family\`, which no protocol can supply — ` +
+            `\`Family\` is the μ-bound recursive position of a variant, and a protocol ` +
+            `declares no variants; write \`Self\` for the conforming type`,
     })
 }
 

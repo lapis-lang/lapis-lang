@@ -5505,3 +5505,345 @@ Deno.test("resolve: a wildcard arm binds nothing", () => {
         ["arity-mismatch"],
     )
 })
+
+// ── Protocol declarations and conformance ────────────────────────────────────
+
+Deno.test("parse: only fold and map are protocol member kinds", () => {
+    // A member is an obligation on every conforming type, and no `data` body can
+    // declare an `unfold`, `merge` or `scan`, so a member of one of those kinds
+    // would be an obligation nothing could discharge. The production admits the
+    // two a conformer can supply.
+    assert(
+        new SurfaceParse().parseProgram(
+            `protocol Semigroup
+    fold combine <in: Self, out: Self>
+    map fmap <out: Self>
+`,
+        ) !== undefined,
+    )
+    for (const kind of ["unfold", "merge", "scan"]) {
+        assertEquals(
+            new SurfaceParse().parseProgram(
+                `protocol P
+    ${kind} thing <out: Self>
+`,
+            ),
+            undefined,
+            `${kind} is not a member kind`,
+        )
+    }
+})
+
+Deno.test("parse: a protocol member's spec record is required", () => {
+    // The spec is the member's type, and a signature without one says nothing a
+    // conformer could provide. Both admitted kinds are reached through an
+    // instance, so neither needs the spec to tell its name's case.
+    assert(
+        new SurfaceParse().parseProgram(
+            `protocol Eq
+    fold compare <in: Self, out: Self>
+`,
+        ) !== undefined,
+    )
+    for (const kind of ["fold", "map"]) {
+        assertEquals(
+            new SurfaceParse().parseProgram(
+                `protocol Eq
+    ${kind} thing
+`,
+            ),
+            undefined,
+            `a ${kind} member without a spec record does not parse`,
+        )
+    }
+})
+
+Deno.test("resolve: a protocol member's name is declared once", () => {
+    assertEquals(
+        reasonsOf(`protocol Eq
+    fold compare <in: Self, out: Self>
+    fold compare <in: Self, out: Self>
+`),
+        ["duplicate-member"],
+    )
+})
+
+Deno.test("resolve: a satisfies claim names a protocol, not a type", () => {
+    // The two namespaces are separate: a protocol is what `satisfies:` names,
+    // and a type is not one. Naming a type here would otherwise resolve clean
+    // and then have no constraint to check against.
+    assertEquals(
+        reasonsOf(`data A
+    X
+    satisfies: A
+`),
+        ["unknown-protocol"],
+    )
+})
+
+Deno.test("resolve: a protocol parent must be a declared protocol", () => {
+    assertEquals(
+        reasonsOf(`data A
+    X
+protocol Eq <: A
+    fold compare <in: Self, out: Self>
+`),
+        ["unknown-protocol"],
+    )
+})
+
+Deno.test("resolve: a protocol parent chain is acyclic", () => {
+    // Each member of the cycle is reported, because each declaration is the
+    // cycle's starting point: fixing one alone would leave the other broken, and
+    // a conformance fact that is true of nothing satisfies no requirement.
+    assertEquals(
+        reasonsOf(`protocol A <: B
+    fold f <in: Self, out: Self>
+protocol B <: A
+    fold g <in: Self, out: Self>
+`),
+        ["parent-cycle", "parent-cycle"],
+    )
+})
+
+Deno.test("elaborate: a conforming type that provides every member passes", () => {
+    // The positive control: a protocol whose single requirement the type
+    // declares. `lookupBy` walks the carrier chain, so the operation being the
+    // type's own is the simplest case that satisfies it.
+    const { errors, protocols } = pipeline(`protocol Eq
+    fold compare <in: Self, out: Nat>
+
+data Nat
+    Zero
+    Succ pred: Family
+    satisfies: Eq
+    fold compare <in: Self, out: Nat>
+        Zero -> @in
+        Succ :pred -> Zero
+`)
+    assertEquals(protocols.map((p) => p.name), ["Eq"])
+    assertEquals(errors, [])
+})
+
+Deno.test("elaborate: a missing required operation is reported", () => {
+    // Not silently counted: a conformance claim nothing discharges would let a
+    // later body send to an operation that does not exist.
+    const { errors } = pipeline(`protocol Eq
+    fold compare <in: Self, out: Nat>
+
+data Nat
+    Zero
+    Succ pred: Family
+    satisfies: Eq
+`)
+    assertEquals(errors.map((e) => e.reason), ["missing-operation"])
+    assertEquals(errors[0]?.operation, "compare")
+})
+
+Deno.test("elaborate: an inherited operation satisfies a requirement", () => {
+    // Comb inheritance makes the parent's operation the child's, so a child that
+    // declares nothing of its own still conforms. This is the precedence that
+    // makes a default a fallback rather than an override.
+    const { errors } = pipeline(`protocol Eq
+    fold compare <in: Self, out: Any>
+
+data Base
+    A
+    fold compare <in: Self, out: Any>
+        A -> A
+
+data Derived <: Base
+    B
+    satisfies: Eq
+`)
+    assertEquals(errors, [])
+})
+
+Deno.test("elaborate: a default is not installed, so it is reported as missing", () => {
+    // A default body would elaborate to a fold over the conforming type with its
+    // clauses wrapped around it, and contract elaboration is a later stage. So the
+    // requirement is reported rather than counted as met — the message names the
+    // default and the remedy.
+    const { errors } = pipeline(`protocol Eq
+    fold compare <in: Self, out: Nat>
+        @self
+
+data Nat
+    Zero
+    satisfies: Eq
+`)
+    assertEquals(errors.map((e) => e.reason), ["missing-operation"])
+    assert(errors[0]!.message.includes("declares a default"))
+})
+
+Deno.test("elaborate: a default's contract clause is reported, not silently dropped", () => {
+    // A `demands:` reads as a check, and accepting one nothing evaluates makes
+    // the precondition syntax a comment. The clause is parsed — so the member's
+    // form is real — and reported exactly as a fold's is.
+    const { errors } = pipeline(`protocol Eq
+    fold compare <in: Self, out: Nat>
+        demands @self -> @self
+
+        @self
+
+data Nat
+    Zero
+    satisfies: Eq
+    fold compare <in: Self, out: Nat>
+        Zero -> Zero
+`)
+    assertEquals(errors.map((e) => e.reason), ["unevaluated-contract"])
+    assert(errors[0]!.message.includes("carries a contract clause"))
+})
+
+Deno.test("elaborate: a same-named operation of the wrong kind does not conform", () => {
+    // A signature fixes the kind as well as the shape. A `map` rebuilds the
+    // carrier and a `fold` collapses it, so a type satisfying "provide a map"
+    // with a fold has not provided the obligation the protocol states — even
+    // though the name matches and the signature may type.
+    const { errors } = pipeline(`protocol Rebuild
+    map fmap <out: Self>
+
+data Nat
+    Zero
+    Succ pred: Family
+    satisfies: Rebuild
+    fold fmap <out: Any>
+        Zero -> Zero
+        Succ :pred -> Zero
+`)
+    assertEquals(errors.map((e) => e.reason), ["kind-mismatch"])
+    assert(errors[0]!.message.includes('declares "fmap" as a fold'))
+})
+
+Deno.test("resolve: a protocol member cannot type a field `Family`", () => {
+    // `Family` is the μ-bound recursive position of a variant, and a protocol
+    // declares no variants, so a member's signature has no μ binder to refer to.
+    // `Self` is the spelling that names the conforming type.
+    assertEquals(
+        reasonsOf(`protocol P
+    fold f <in: Family, out: Self>
+`),
+        ["invalid-field-type"],
+    )
+    assertEquals(
+        reasonsOf(`protocol P
+    fold f <in: Self, out: Self>
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a repeated `satisfies:` claim is one obligation, not two", () => {
+    // The claim is a set membership, so writing it twice adds nothing. Reporting it
+    // matters because the conformance check would otherwise run twice over the same
+    // requirements and report every missing member twice — one mistake, two
+    // diagnostics, which is the precedence rule every other binding site follows.
+    assertEquals(
+        reasonsOf(`protocol P
+    fold f <in: Self, out: Any>
+
+data N
+    N
+    satisfies: P
+    satisfies: P
+    fold f <in: Self, out: Any>
+        N -> N
+`),
+        ["duplicate-satisfies"],
+    )
+    // The control: two DIFFERENT claims are legal, and both are checked.
+    assertEquals(
+        reasonsOf(`protocol P
+    fold f <in: Self, out: Any>
+protocol Q
+    fold g <in: Self, out: Any>
+
+data N
+    N
+    satisfies: P
+    satisfies: Q
+    fold f <in: Self, out: Any>
+        N -> N
+    fold g <in: Self, out: Any>
+        N -> N
+`),
+        [],
+    )
+})
+
+Deno.test("resolve: a protocol member's spec record is closed, like a fold's", () => {
+    // A member is a `fold`/`map` signature, so the key set a `data` body's record
+    // obeys applies to it too. Without this a member accepted any name at all —
+    // the retired `properties:` and a plain typo were both silently dropped, one
+    // mistake with no diagnostic between them.
+    assertEquals(
+        reasonsOf(`protocol P
+    fold compare <in: Self, out: Any, properties: commutative>
+`),
+        ["unknown-spec-key"],
+    )
+    assertEquals(
+        reasonsOf(`protocol P
+    fold compare <in: Self, out: Any, bogusKey: 1>
+`),
+        ["unknown-spec-key"],
+    )
+    // The control: the keys a member does read are accepted.
+    assertEquals(
+        reasonsOf(`protocol P
+    fold compare <in: Self, out: Any, associative>
+`),
+        [],
+    )
+})
+
+Deno.test("elaborate: a member's signature fixes the arity the conformer must meet", () => {
+    // `elaboration.md` §3.3 says a member requires "a fold `equals : Self → Bool`",
+    // so a getter has not provided the binary operation the protocol names.
+    const { errors } = pipeline(`protocol Eq
+    fold equals <in: Self, out: Any>
+
+data N
+    N
+    satisfies: Eq
+    fold equals <out: Any>
+        N -> N
+`)
+    assertEquals(errors.map((e) => e.reason), ["arity-mismatch"])
+})
+
+Deno.test("elaborate: a member's declared types bound the conformer's", () => {
+    // The declared types are the rest of the signature: a member saying `out: A`
+    // requires a conformer whose `out:` is a subtype of `A`. Answering with an
+    // unrelated type has not provided the operation the protocol names.
+    const { errors } = pipeline(`data A
+    A
+data B
+    B
+
+protocol P
+    fold f <in: Self, out: A>
+
+data N
+    N
+    satisfies: P
+    fold f <in: Self, out: B>
+        N -> B
+`)
+    assertEquals(errors.map((e) => e.reason), ["signature-mismatch"])
+    // The control: a conformer whose `out:` IS the required type conforms.
+    const ok = pipeline(`data A
+    A
+
+protocol P
+    fold f <in: Self, out: A>
+
+data N
+    N
+    satisfies: P
+    fold f <in: Self, out: A>
+        N -> A
+`)
+    assertEquals(ok.errors, [])
+})

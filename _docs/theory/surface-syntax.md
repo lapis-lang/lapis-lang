@@ -566,6 +566,17 @@ flowchart TD
 
 **AST:** `DataDecl(name, parent, body: DataBodyItem[])`
 
+**`satisfies: ProtocolName` asserts conformance**, which is a typing fact rather than a value: the
+declaration emits no operation and no constructor for it. The claim is checked at elaboration, after
+the type's own operations are installed, in the order declared → inherited → default → error
+(`elaboration.md` §3.7). A claim naming something that is not a declared protocol is
+`unknown-protocol`; a requirement the type provides nothing for is `missing-operation`; and a
+same-named operation of the wrong kind is `kind-mismatch`.
+
+**The prototype spells this as a phase-one structural key** (`[satisfies]: [Monoid, Ordered]`),
+beside `[extend]`. Lapis keeps it a body item: the same claim, in the same place as the members it
+is checked against.
+
 **Extension semantics** (when `parent` is present — comb inheritance, single parent):
 
 - **Variant inheritance.** The child's variant set is the parent's variant set plus its own.
@@ -672,25 +683,58 @@ keyword in an observer's spec declares a continuation (lazy self-reference).
 protocol ProtocolName [<: Parent]
     fold opName <spec>
     fold opName <spec>
+        demands @self -> …
         default expression
-    unfold ConstructorName <spec>
     map opName <spec>
 ```
 
-Protocol members are operation **signatures**: the kind keyword (`fold`, `unfold`, `map`, `merge`,
-`scan`) is required, and so is the member's type — a spec record for `fold`/`unfold`/`map`, the
-`#name` form for `merge`/`scan`. A member with an indented body below it supplies a default
+Protocol members are operation **signatures**: the kind keyword is required, and so is the member's
+type — a spec record. **Only `fold` and `map` are admitted** in this version. `unfold`, `merge` and
+`scan` are absent because a member is an obligation on _every_ conforming type, and no `data` body
+can declare any of the three (they have no body-item production); a member of one of those kinds
+would be an obligation nothing could ever discharge. They return when their declarations do
+(`surface-grammar.md` §4.6). A member with an indented body below it supplies a default
 implementation; one without is abstract (required).
+
+**A member's name is an `operationName`** — camelCase or a symbolic run — because both admitted
+kinds are reached through an instance. The kind therefore does not change the name's spelling, and a
+member may be a symbolic operator exactly as a `data` body's `fold` may be.
+
+**The member's record is its signature, and conformance compares it.** A conforming type must
+declare an operation of the same name whose **kind**, **arity** and **declared types** agree with
+the member's: a `map` does not satisfy a `fold` member, a getter does not satisfy a member declaring
+`<in: …>`, and `out: A` is not satisfied by `out: B` for unrelated types. Each disagreement is
+reported separately (`kind-mismatch`, `arity-mismatch`, `signature-mismatch`) — `elaboration.md`
+§3.3.
+
+**The record is closed**, exactly as a `data` body's is (`surface-grammar.md` §2.10): a key a member
+does not read is `unknown-spec-key`, so the retired `properties:` and a plain typo share one
+diagnostic.
 
 A default body is an expression rather than an arm list — a protocol cannot see its conformers'
 variants, so a default composes operations over `self`. It may read `self` and, when `in:` is
-declared, `in`, and may be preceded by contract clauses. Only `fold` and `map` members may be
-defaulted; `unfold` members declare a constructor the protocol cannot supply, and `merge`/`scan` are
-fusion directives.
+declared, `in`, and **may be preceded by a contract clause block**, separated from the body by a
+blank or comment-only line exactly as a `fold`'s is:
+
+```lapis
+protocol Ordered <: Eq
+    fold compare <in: Self, out: Bool>
+        demands @self -> @self equals: in
+        @self equals: in
+```
+
+Those clauses are parsed and reported as `unevaluated-contract`, like a fold's: no clause elaborates
+yet (`elaboration.md` §5).
 
 **AST:** `ProtocolDecl(name, parent, members: ProtocolMember[])`
 
 ### 4.4 `relation` — Span-Structured Data
+
+> **Declined for this version.** A `relation` elaborates to a `data` type plus four auto-generated
+> operations (`origin`, `destination`, `closure`, `reachableFrom`, `reachingTo`) that Lapis has not
+> decided are `Ω` entries or an accepted runtime library — a decision about what an operation _is_,
+> not about this declaration's shape. The form below is the intended state, not one the compiler
+> accepts; writing it is a parse failure.
 
 ```lapis
 relation RelationName
@@ -709,6 +753,10 @@ project each variant to its endpoints. The join invariant for recursive variants
 
 ### 4.5 `query` — Cospan-Structured Behavior
 
+> **Declined for this version**, for the same reason as `relation`: `explore()` is auto-generated,
+> and whether it is an `Ω` operation or a runtime library is undecided. Writing one is a parse
+> failure.
+
 ```lapis
 query QueryName
     observer1: Type
@@ -724,6 +772,12 @@ observer fields serving each coalgebraic role. The `explore()` operation is auto
 **AST:** `QueryDecl(name, observers: Field[], unfolds: UnfoldDecl[])`
 
 ### 4.6 `io` — Mealy Machine
+
+> **Declined for this version.** An `io` transition function returns a record with the next state
+> and an output, and the calculus has no record or product type (`elaboration.md` §9's record below
+> is a proposal with no prototype antecedent either: the JS DSL spells a Mealy machine as a function
+> returning `{init, request, respond}`, not as a declaration (`overview.md` §12.121). Writing this
+> form is a parse failure.
 
 ```lapis
 io MachineName

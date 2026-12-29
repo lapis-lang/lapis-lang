@@ -18,6 +18,15 @@ This repository is a programming language, not an application. The rules below f
   `semantics.md` cost and evaluation, `prelude.md` the built-in types. A change that contradicts one
   of them is wrong even when it is self-consistent. If the spec is silent, say so rather than
   inventing a rule.
+- **The JS prototype (`lapis-js`) is evidence, not authority.** Most of `_docs/theory/` was derived
+  from it, so consult it — but in two directions. Where the prototype expresses something the spec
+  is silent on, that silence is a **gap in the spec** and the prototype is the witness for what
+  belongs there. Where the prototype is silent or limited, that is **not evidence of absence**: its
+  DSL cannot express whole classes of what this language requires (comparing two operation
+  signatures, for one), so its silence carries no weight. Decide against the spec, and treat a
+  prototype/spec disagreement as a candidate for a spec correction, never a veto. Its own surface
+  spelling is never relevant — it is a different language with a JS host. See
+  `_docs/design-decisions.md` §"The prototype is normative about semantics and nothing else".
 - **A decision is not real until it is written down.** Decisions belong in `_docs/overview.md` §12
   (numbered) or `_docs/design-decisions.md`. A decision recorded only in a pull-request body or a
   commit message is not recorded — later code cannot cite it.

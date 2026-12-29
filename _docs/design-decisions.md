@@ -1589,3 +1589,71 @@ against another citation.
    lexeme; `variantName`/`typeName` (PascalCase) never consult it — the gate must extend to those
    two lexemes (or a dedicated check in `atomType`'s registry route). Enforcement scoped in
    [#85](https://github.com/lapis-lang/lapis-lang/issues/85).
+
+## The prototype is normative about semantics and nothing else
+
+The JS DSL in `lapis-lang/lapis-js` is where this language's semantics were worked out, and much of
+`_docs/theory/` was derived from it. That derivation is the point: the prototype is the **evidence**
+the specification was built on, so where it and the written spec disagree, the spec wins, and where
+the spec is silent entirely, the prototype is the best available statement of what was intended.
+
+The relationship is not "the prototype says X, so X". It is two claims in opposite directions:
+
+- **Where the prototype expresses something and the written spec is silent, that is a gap in the
+  spec**, and the prototype is the witness for what the gap should be filled with. Silently ignoring
+  it loses a decision that was actually made.
+- **Where the prototype is silent or limited, that is not evidence of absence.** The DSL's limits
+  are not the language's limits: several things this spec requires cannot be expressed in a JS
+  object API at all, so the prototype cannot be consulted about them and its silence carries no
+  weight. A conformance check that compares a conformer's whole signature, for instance, has no
+  prototype analogue — `validateProtocolConformance` there compares the operation's _kind_ and its
+  _presence_, because comparing types is not something the DSL can do. Reading that silence as
+  "Lapis does not owe this" would be reading a runtime's inability as a design decision.
+
+So the operative rule is: **consult the prototype as evidence, then decide against the
+specification.** When the two directions collide — the prototype does one thing, a `theory/` section
+says another — the spec is normative and the prototype becomes a candidate for a spec correction,
+not a veto. When the prototype has nothing to say, that is silence, not a decision.
+
+**What the prototype is never authoritative about: its own surface spelling.** The DSL is a
+different language with a different host: `[satisfies]: [Monoid]` and
+`system(deps, () => ({init,
+request, respond}))` are JS idioms, not Lapis syntax, and
+`surface-syntax.md` §4.1/§4.6 settle those shapes. Nor is it authoritative about what a program may
+_reach_ — no `io` declaration form exists there at all, which is why `surface-syntax.md` §4.6 is a
+proposal rather than a port (`overview.md` §12.121).
+
+Two consequential cases where the prototype and this spec disagree and the spec deliberately holds:
+conformance is a **typing fact**, not an `instanceof` query, and `satisfies` is a **body item**, not
+a phase-one structural key.
+
+## A declaration form exists only where a specification and a semantic both do
+
+The surface's six declaration forms (`data`, `behavior`, `protocol`, `relation`, `query`, `io`) are
+not a sequence to be filled in one at a time. A form is admitted when **two** things exist: a
+production stating its shape, and an elaboration stating what it denotes in the core. Where either
+is missing the form is declined outright and the source says so, rather than parsing into something
+the pipeline then drops — `overview.md` §12.1's "accept-and-drop" class.
+
+Admission is decided per form, not per family, so the record is:
+
+- **`data`** — admitted. It has both.
+- **`behavior`** and **`protocol`** — admitted. Both have a production target and an elaboration
+  whose core prerequisite already exists: `CodataType` for the former, `IntersectionType` with the
+  S-And rules for the latter (`lc.md` §4.3, §4.4).
+- **`relation`**, **`query`**, **`io`** — declined for this version. Each is short a _semantic_, not
+  a shape: a `relation`'s and a `query`'s value is partly carried by auto-generated operations
+  (`closure()`, `reachableFrom()`, `reachingTo()`, `explore()`) that Lapis has not decided are `Ω`
+  operations or an accepted runtime library, and an `io` declaration's transition function returns a
+  record, which the calculus has no type for (`elaboration.md` §9's record question). Declining them
+  records the missing decision instead of implying the form is nearly done.
+
+**A declined form is not a form with an empty production.** Writing one is a parse failure today,
+which is #99's diagnostic problem, not this rule's; the rule only fixes that the answer is
+"declined" rather than "not yet implemented", because the latter reads as schedule.
+
+**The prototype's silence is not evidence for admission.** It has no `io` declaration form at all —
+a Mealy machine there is a function returning a record — so `surface-syntax.md` §4.6's `io` syntax
+has no antecedent to port, and that absence alone would not settle whether the form belongs. The
+general rule is §"The prototype is normative about semantics and nothing else"; admission is decided
+by the two-existence test above. `overview.md` §12.121 records the prototype divergences.

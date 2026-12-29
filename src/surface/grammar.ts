@@ -1,20 +1,40 @@
 /**
  * The Lapis surface grammar — an executable grammar producing the surface AST.
  *
- * Implemented: one `data` declaration with named variants and an in-body
- * `fold`. Not implemented (no production): `behavior`, `protocol`, `relation`,
- * `query`, `io`, `unfold`/`merge`/`scan`/`satisfies:` body items, pattern
- * members, variant inheritance.
+ * **Admitted:** `data` (named variants, an in-body `fold`/`map`, and a
+ * `satisfies:` conformance claim) and `protocol` (operation signatures with
+ * optional `fold`/`map` defaults). Variant inheritance parses and resolves.
+ *
+ * **Declined, with no production:** `behavior`, `relation`, `query`, `io`. These
+ * are not pending — each is short a *semantic* in the core, not a shape, so
+ * admitting the production would only move the failure later
+ * (`design-decisions.md` §"A declaration form exists only where a specification
+ * and a semantic both do"). `relation`/`query` are carried partly by
+ * auto-generated operations that are not decided to be `Ω` entries; `io`'s
+ * transition function returns a record, which the calculus has no type for.
+ *
+ * **Also unimplemented:** the `unfold`/`merge`/`scan` body items, pattern members.
  *
  * ## Concrete syntax
  *
  * ```
  * program        ::= declaration*
- * declaration    ::= dataDecl
+ * declaration    ::= dataDecl | protocolDecl
  *
  * dataDecl       ::= "data" pascalIdent ( "<:" ␣ pascalIdent )? ⏎ dataBody
  * dataBody       ::= ␣(4) dataBodyItem+
- * dataBodyItem   ::= variantDecl | foldDecl | mapDecl
+ * dataBodyItem   ::= variantDecl | foldDecl | mapDecl | satisfiesClause
+ *
+ * satisfiesClause ::= "satisfies" ":" ␣ pascalIdent
+ *
+ * protocolDecl   ::= "protocol" pascalIdent ( "<:" ␣ pascalIdent )? ⏎ protocolBody
+ * protocolBody   ::= ␣(4) protocolMember+
+ * protocolMember ::= protocolKind ␣ operationName specRecord defaultBody?
+ * protocolKind   ::= "fold" | "map"
+ * defaultBody    ::= defaultClauses? ⏎ ␣(8) expr
+ *
+ *   (* `unfold`/`merge`/`scan` members are absent: no `data` body can declare
+ *      one, so a member of that kind would be an obligation nothing discharges. *)
  *
  * variantDecl    ::= pascalIdent ( ␣ ident ":" ␣ typeExpr )*   (* fields, in declaration order *)
  * fieldDecl      ::= ident ":" ␣ typeExpr
@@ -143,6 +163,9 @@ import type {
     KeyArg,
     MapDecl,
     Primary,
+    ProtocolDecl,
+    ProtocolMember,
+    SatisfiesClause,
     SpecEntry,
     SpecRecord,
     SurfaceProgram,
@@ -229,6 +252,25 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         transforms: FieldTransform[],
     ): MapDecl
 
+    /** Assemble a `protocol` declaration (`surface-grammar.md` §4.6). */
+    protected abstract protocolDecl(
+        name: string,
+        parent: string | undefined,
+        members: ProtocolMember[],
+    ): ProtocolDecl
+
+    /** Assemble one protocol member: a kind keyword, its spec, and its default. */
+    protected abstract protocolMember(
+        operation: ProtocolMember["operation"],
+        name: string,
+        spec: SpecRecord,
+        contractClauses: ContractClause[],
+        body: Expr | undefined,
+    ): ProtocolMember
+
+    /** Assemble a `satisfies:` body item (`surface-grammar.md` §4.1). */
+    protected abstract satisfiesClause(protocol: string): SatisfiesClause
+
     /** Assemble a message chain from a receiver and its messages (§3.3). */
     protected abstract call(
         receiver: Primary,
@@ -293,10 +335,13 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         )
     }
 
-    /** `declaration ::= dataDecl` — the other five forms have no production yet. */
+    /** `declaration ::= dataDecl | protocolDecl` (`surface-grammar.md` §4). */
     @rule
     protected declarationProd(): Parser<S["declaration"]> {
-        return this.dataDeclProd()
+        return or<S["declaration"]>(
+            this.protocolDeclProd(),
+            this.dataDeclProd(),
+        )
     }
 
     /**
@@ -332,6 +377,110 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             .map(([, , , parent]) => parent as string)
             .opt()
             .map((p) => p ?? undefined)
+    }
+
+    /**
+     * `protocolDecl ::= "protocol" pascalIdent ( "<:" ␣ pascalIdent )? ⏎ protocolBody`,
+     * body at 4 (`surface-grammar.md` §4.6).
+     *
+     * A protocol is the one declaration whose members are signatures rather than
+     * definitions: it declares no variants, so nothing here can recurse and no
+     * member body is an arm list.
+     */
+    @rule
+    protected protocolDeclProd(): Parser<S["declaration"]> {
+        return seq(
+            keyword("protocol"),
+            hws1,
+            this.declarationName(),
+            this.parentClause(),
+            lineEnd,
+            this.body(DECL_BODY_COLUMN, (c) => this.protocolMemberProd(c)),
+        ).map(([, , name, parent, , members]) =>
+            this.protocolDecl(
+                name as string,
+                parent as string | undefined,
+                members as ProtocolMember[],
+            )
+        )
+    }
+
+    /**
+     * ```
+     * protocolMember ::= protocolKind ␣ operationName specRecord defaultBody?
+     * protocolKind   ::= "fold" | "map"
+     * defaultBody    ::= defaultClauses? ⏎ ␣(8) expr
+     * defaultClauses ::= ␣(8) contractClause ( trivia contractClause )* gap
+     * ```
+     *
+     * The spec record is **required**: it is the member's type, and a signature
+     * without one says nothing a conformer could provide.
+     *
+     * `unfold`, `merge` and `scan` are absent because a member is an obligation on
+     * every conforming type and no `data` body can declare any of the three; a kind
+     * that nothing could discharge is not a form this version offers
+     * (`surface-grammar.md` §4.6). A `fold`/`map` member is reached through an
+     * instance, so its name is an `operationName` — the same rule a `data`
+     * body's `fold`/`map` follows.
+     *
+     * A default is a single indented expression **preceded by an optional contract
+     * block**, because a protocol cannot see its conformers' variants: it has no
+     * arm head to dispatch on, so it composes operations over `self` instead
+     * (`elaboration.md` §3.3). The clause block and the body are separated by
+     * `gap`, the same two-block shape a `fold` uses.
+     */
+    @rule
+    protected protocolMemberProd(column: number): Parser<ProtocolMember> {
+        const shaped = (operation: ProtocolMember["operation"]) =>
+            seq(
+                spaces(column),
+                keyword(operation),
+                hws1,
+                this.operationNameProd(),
+                hws,
+                this.specRecordProd(),
+                this.memberDefault(ARM_COLUMN).opt(),
+            )
+                .map(([, , , name, , spec, body]) =>
+                    this.protocolMember(
+                        operation,
+                        name as string,
+                        spec as SpecRecord,
+                        (body as { clauses: ContractClause[] } | undefined)?.clauses ?? [],
+                        (body as { item: Expr } | undefined)?.item,
+                    )
+                )
+
+        return or<ProtocolMember>(shaped("fold"), shaped("map"))
+    }
+
+    /**
+     * A member's default: an optional contract block, a separating gap, then one
+     * expression.
+     *
+     * Both alternatives begin with the member line's `lineEnd`, because a default
+     * always starts on a line below the member. A member with no default consumes
+     * nothing beyond its own line.
+     *
+     * The two are disjoint on what begins the next line: a clause kind is a
+     * lowercase keyword and a body is an expression. The clause form is tried
+     * first because it is the longer one — an expression never begins at the
+     * clause column with a clause keyword followed by `@`.
+     */
+    private memberDefault(
+        column: number,
+    ): Parser<{ clauses: ContractClause[]; item: Expr }> {
+        return or(
+            seq(
+                lineEnd,
+                this.body(column, (c) => this.contractClauseProd(c)),
+                gap,
+                seq(spaces(column), this.exprProd(), lineEnd).map(([, e]) => e as Expr),
+            ).map(([, clauses, , item]) => ({ clauses: clauses as ContractClause[], item })),
+            seq(lineEnd, spaces(column), this.exprProd(), lineEnd).map(
+                ([, , e]) => ({ clauses: [] as ContractClause[], item: e as Expr }),
+            ),
+        )
     }
 
     /**
@@ -403,14 +552,35 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         )
     }
 
-    /** `dataBodyItem ::= variantDecl | foldDecl | mapDecl` (`surface-grammar.md` §4). */
+    /** `dataBodyItem ::= variantDecl | foldDecl | mapDecl | satisfiesClause` (`surface-grammar.md` §4.1). */
     @rule
     protected dataBodyItem(column: number): Parser<DataBodyItem> {
         return or<DataBodyItem>(
             this.mapDeclProd(column),
             this.foldDeclProd(column),
+            this.satisfiesClauseProd(column),
             this.variantDeclProd(column),
         )
+    }
+
+    /**
+     * `satisfiesClause ::= "satisfies" ":" ␣ pascalIdent` (`surface-grammar.md` §4.1).
+     *
+     * A conformance claim is a typing fact, not a value, so it emits no operation
+     * and no constructor (`elaboration.md` §3.7). The colon is tight against the
+     * keyword the way a spec key's is, and the name is a `pascalIdent` because a
+     * protocol is a type-shaped declaration.
+     */
+    @rule
+    protected satisfiesClauseProd(column: number): Parser<SatisfiesClause> {
+        return seq(
+            spaces(column),
+            keyword("satisfies"),
+            char(":"),
+            hws,
+            pascalIdent,
+            lineEnd,
+        ).map(([, , , , protocol]) => this.satisfiesClause(protocol as string))
     }
 
     /**
@@ -1308,6 +1478,32 @@ export class SurfaceParse extends AbstractSurface<SurfaceShape> {
         return spec === undefined
             ? { kind: "mapDecl", name, contractClauses, transforms }
             : { kind: "mapDecl", name, spec, contractClauses, transforms }
+    }
+
+    protected protocolDecl(
+        name: string,
+        parent: string | undefined,
+        members: ProtocolMember[],
+    ): ProtocolDecl {
+        return parent === undefined
+            ? { kind: "protocol", name, members }
+            : { kind: "protocol", name, parent, members }
+    }
+
+    protected protocolMember(
+        operation: ProtocolMember["operation"],
+        name: string,
+        spec: SpecRecord,
+        contractClauses: ContractClause[],
+        body: Expr | undefined,
+    ): ProtocolMember {
+        return body === undefined
+            ? { kind: "protocolMember", operation, name, spec, contractClauses }
+            : { kind: "protocolMember", operation, name, spec, body, contractClauses }
+    }
+
+    protected satisfiesClause(protocol: string): SatisfiesClause {
+        return { kind: "satisfies", protocol }
     }
 
     protected call(receiver: Primary, parts: KeyArg[], messages: string[]): Expr {

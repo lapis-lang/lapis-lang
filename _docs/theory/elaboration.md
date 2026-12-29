@@ -356,9 +356,8 @@ translation, not one the compiler performs.
 | `(k1: v1, k2: v2)` | `{k1 = ℰ(v1), k2 = ℰ(v2)}` | Record = product type (built-in or sugar) |
 
 A record would elaborate to a built-in product type and would also need a core counterpart, which
-the calculus does not have — see §9's record question. `properties:`'s value shape is the case that
-will force a decision first (`overview.md` §12.35,
-[#122](https://github.com/lapis-lang/lapis-lang/issues/122)).
+the calculus does not have — see §9's record question (item 5). `properties:`'s value shape is the
+case that forced a decision first, and it resolved without a record (`overview.md` §12.35).
 
 There is no array or list literal: a container value is built with a declared constructor, so
 `List`'s empty value is `Nil` and a non-empty one is `Cons` (§2.7).
@@ -536,19 +535,29 @@ its carrier the way a fold inside a `data` body does: `<in: Self>` means the typ
 constraint, resolved per conformer. This is the one scope where `Self` is not known at the
 declaration — and it is why a protocol member is a signature rather than a definition. `Family` is
 **not** available here: it is the μ-bound recursive field of a variant, and a protocol has no
-variants, so a signature has no μ binder for it to refer to (`prelude.md` §3). Stated rather than
-enforced: `protocol` has no production in `src/surface/grammar.ts`, so no member's `in:` is checked
-today (`surface-grammar.md` §9's status row, `overview.md` §12.15).
+variants, so a signature has no μ binder for it to refer to (`prelude.md` §3). Resolution rejects a
+member typed `Family`, and the signature comparison below is what checks a member's `in:` against
+the conformer's.
 
-**A member is a signature; the body is optional.** The kind keyword is required (`fold`, `unfold`,
-`map`, `merge`, `scan`) because the kind fixes what may be defaulted — see the table in
-[`src/surface/grammar.ts`, `protocolDecl`). A member with no body must be provided by every
-conforming type; a member with a body is satisfied by that body when the conforming type does not
-declare the operation itself.
+**A member is a signature, and the signature is the whole obligation.** The kind keyword and the
+spec record are both required; only `fold` and `map` are member kinds, and both take an optional
+default body. A member with no body must be provided by every conforming type; a member with a body
+is satisfied by that body when the conforming type does not declare the operation itself.
 
-**An `unfold` member is a constructor the conformer supplies**, so it takes no default and no seed:
-`unfold Identity` requires each conforming type to declare a constant constructor for its identity
-element (§3.1). A `merge`/`scan` member is a fusion directive and elaborates to nothing of its own.
+**Conformance compares the conformer's signature against the member's**, not just the name. Three
+things must agree, and each is reported separately:
+
+- **The kind** — a `map` does not satisfy a member that names a `fold`, because the two are
+  different obligations (`kind-mismatch`).
+- **The arity** — the member's record says whether the operation takes an `in:` value, so a getter
+  (`<out: …>`) does not satisfy a member declaring `<in: …>` (`arity-mismatch`). This is the
+  `Self → Bool` in this section's own example: it is a _binary_ fold.
+- **The declared types** — a member's `in:`/`out:` bound the conformer's, which must be subtypes
+  (`signature-mismatch`), so `out: A` is not satisfied by `out: B` for unrelated `A`/`B`.
+
+A member's record is also **closed**, exactly as a `data` body's is (§2.10): a key the record does
+not read is `unknown-spec-key`, so the retired `properties:` and a plain typo are the same defect
+with the same diagnostic.
 
 **A default body's scope is `self` and, when the member declares `in:`, a fixed `in`.** A default
 body is not an arm — the protocol cannot see its conformers' variants — so it has no arm head and no
@@ -712,17 +721,27 @@ data Num
 
 Elaborates to:
 
-1. The type `Num` is declared with an intersection: `Num <: Ordered` (i.e., `Num` is a subtype of
-   the `Ordered` protocol type).
+1. **A checked obligation, not a subtype.** `satisfies:` asserts that the conforming type provides
+   every operation the protocol requires; it does **not** add `Num <: Ordered` to the type relation.
+   A protocol has no image in `lc.md`'s type grammar (§2.1) — its formers are μ, ν, `@Token`, `Any`,
+   `Nothing` and `∧`, and none of those is a set of operation signatures whose receiver is the
+   conforming type. Nor could the intersection be built: `∧` relates _types_, and a member's `Self`
+   is the conforming type, so `Num ∧ Ordered` would intersect a type with a protocol shape rather
+   than two types. `lc.md` §4.4's S-And rules are therefore not the rule this clause uses.
+   Conformance is discharged entirely at elaboration, below.
 2. At conformance checking (elaboration time), the required operations are verified: each of
-   `Ordered`'s members is either declared by `Num` or carries a default body. A member with neither
-   is a conformance error naming the missing operation.
+   `Ordered`'s members is either declared by `Num` or satisfies a default. A member with neither is
+   a conformance error naming the missing operation. A same-named operation of the wrong kind is
+   `kind-mismatch`, because a signature fixes the kind as well as the shape.
 3. Where a member has a default and `Num` does not declare it, the default's fold is installed on
    `Num` at elaboration time — never at runtime, and never over a declared or inherited
-   implementation.
+   implementation. **No default installs yet** (it needs contract elaboration, §5), so a requirement
+   met only by a default is reported as `missing-operation` rather than counted as satisfied.
 
-Conformance is a typing fact (`Num <: Ordered`), not a value-level query: the surface has no
-`instanceof`-style operation. A program that needs one declares a fold for it.
+Conformance is a typing fact in the narrow sense that it is checked statically and has no runtime
+representation: the surface has no `instanceof`-style operation, and a program that needs one
+declares a fold for it. It is **not** a subtyping fact, and nothing should read `satisfies:` as
+though it introduced a subtype.
 
 ## 4. Recursion Scheme Elaboration
 
@@ -1470,9 +1489,10 @@ data ExtendedColor <: Color
    `Red`/`Green`/`Blue` + child's handlers for `Yellow`/`Orange`/`Purple`. Resolution happens at
    **elaboration**, not at run time: the emitted handler list is total over the combined variant
    set, with each inherited handler re-rendered against the child so `Family` and `Self` mean the
-   child (§9.1, decided). The child's arm for a variant it re-declares replaces the parent's
-   outright — one variant, one handler. An inherited fold must agree with the parent's `in:`
-   presence and declared `out:`, because an inherited arm is typed against the parent's signature.
+   child (`design-decisions.md` §"Fold inheritance is resolved at elaboration, not in the core").
+   The child's arm for a variant it re-declares replaces the parent's outright — one variant, one
+   handler. An inherited fold must agree with the parent's `in:` presence and declared `out:`,
+   because an inherited arm is typed against the parent's signature.
 4. `instanceof`: `ExtendedColor.Yellow instanceof Color` is true (the delegation chain connects
    them).
 
