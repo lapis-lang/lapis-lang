@@ -3199,10 +3199,7 @@ data Stack
     )
 })
 
-Deno.test("elaborate: `<aux: #d>` is reported once `@aux` is read", () => {
-    // The companion must exist for resolution to accept the key, so the fold is
-    // declared beside it — and elaborating `@aux d` is what has no encoding.
-    const source = `data Nat
+const ZYG_STACK = `data Nat
     Zero
     Succ pred: Family
 
@@ -3214,16 +3211,116 @@ data Stack
         Empty -> Zero
         Push :value :rest -> Succ pred: rest
 
-    fold count <aux: #depth, out: Nat>
+    fold tailDepth <aux: #depth, out: Nat>
         Empty -> Zero
         Push :value :rest @aux -> @aux depth
 `
-    assertEquals(resolveProgram(new SurfaceParse().parseProgram(source)!).ok, true)
-    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+
+Deno.test("elaborate: a zygomorphism's `@aux d` folds the raw subterm", () => {
+    // `@aux depth` denotes `depth` applied to the arm's recursive subterm, which
+    // is the pair's `raw` component — so the emission applies the companion to
+    // the same projection `@old` reads (`elaboration.md` §4.3). Asserting the
+    // companion's application is what distinguishes "encoded" from "the read
+    // was emitted verbatim", which the core cannot parse.
+    const result = pipeline(ZYG_STACK)
+    assertEquals(result.ok, true, JSON.stringify(result.errors.map((e) => e.message)))
+    const definition = result.operations.find((op) => op.name === "tailDepth")?.definition ?? ""
     assert(
-        result.errors.some((e) => e.message.includes("<aux: #depth>")),
+        definition.includes("#depth(("),
+        `expected the companion applied to the raw projection, got: ${definition}`,
+    )
+    assertEquals(result.opRegistry.unique("tailDepth")?.resultType.toString(), "Nat")
+})
+
+Deno.test("elaborate: a zygomorphism computes, and reads the AUXILIARY result", () => {
+    // The discriminating case. `tailDepth([a, b, c])` is `depth([b, c])` = 2. A
+    // swapped projection (reading `res` instead of `raw`, or the primary fold's
+    // result instead of the companion's) cannot produce 2: `res` at the top is
+    // the fold's own result and the recursion would not terminate on the tail.
+    const { registry, opRegistry } = pipeline(ZYG_STACK)
+    const magnitude = (value: unknown): number => {
+        if (!(value instanceof VariantVal)) throw new Error("not a variant")
+        return value.variantName === "Zero" ? 0 : 1 + magnitude([...value.fields.values()][0])
+    }
+    const tailDepth = (term: string) => {
+        const [value] = [
+            ...new LCEval().setRegistry(registry).setOpRegistry(opRegistry)
+                .parseWith(term, new ValueEnv()),
+        ]
+        return value === undefined ? undefined : magnitude(value)
+    }
+    assertEquals(tailDepth("#tailDepth(Empty())"), 0)
+    assertEquals(tailDepth("#tailDepth(Push(Zero(), Empty()))"), 0)
+    assertEquals(tailDepth("#tailDepth(Push(Zero(), Push(Zero(), Empty())))"), 1)
+    assertEquals(
+        tailDepth("#tailDepth(Push(Zero(), Push(Zero(), Push(Zero(), Empty()))))"),
+        2,
+    )
+})
+
+Deno.test("elaborate: a zygomorphism's wrong arm is named, not hidden by its pair", () => {
+    // The per-arm check renders the arm through the same context the emission
+    // uses, so `@aux d` is the companion application there too. Without that,
+    // the read would render as a bare name, the body would fail to type, and
+    // the check would decline rather than name the arm that disagreed.
+    const source = ZYG_STACK.replace(
+        "Push :value :rest @aux -> @aux depth",
+        "Push :value :rest @aux -> Empty",
+    )
+    const result = elaborateProgram(new SurfaceParse().parseProgram(source)!)
+    const named = result.errors.find((e) => e.message.includes('arm for "Push"'))
+    assert(named !== undefined, JSON.stringify(result.errors.map((e) => e.message)))
+    assert(named.message.includes("Stack"), named.message)
+})
+
+Deno.test("elaborate: a zygomorphism adds no operation to `Ω`", () => {
+    // The projections are lambdas, exactly as a paramorphism's are — so a
+    // zygomorphism occupies one `Ω` entry (itself) and no more.
+    const { operations } = pipeline(ZYG_STACK)
+    assertEquals(operations.map((op) => op.name).sort(), ["depth", "tailDepth"])
+})
+
+Deno.test("elaborate: `@aux` on an arm with two recursive fields is rejected", () => {
+    // The operand names the companion, so nothing in the read can say which of
+    // two recursive fields the companion is taken of (`elaboration.md` §4.3).
+    // Picking one would give an answer no diagnostic could see, so the arm is a
+    // declaration error instead.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Tree
+    Leaf
+    Node left: Family right: Family
+
+    fold depth <out: Nat>
+        Leaf -> Zero
+        Node :left :right -> Succ pred: left
+
+    fold bad <aux: #depth, out: Nat>
+        Leaf -> Zero
+        Node :left :right @aux -> @aux depth
+`
+    const program = new SurfaceParse().parseProgram(source)!
+    assertEquals(resolveProgram(program).ok, true)
+    const result = elaborateProgram(program)
+    assertEquals(result.ok, false)
+    assert(
+        result.errors.some((e) => e.message.includes("more than one recursive field")),
         JSON.stringify(result.errors.map((e) => e.message)),
     )
+})
+
+Deno.test("elaborate: `<aux: …>` with no `@aux` read is an ordinary fold", () => {
+    // The key buys an option; an unused option must not change σ.
+    const source = ZYG_STACK.replace(
+        "Push :value :rest @aux -> @aux depth",
+        "Push :value :rest -> Succ pred: rest",
+    )
+    const result = pipeline(source)
+    assertEquals(result.ok, true, JSON.stringify(result.errors.map((e) => e.message)))
+    const definition = result.operations.find((op) => op.name === "tailDepth")?.definition ?? ""
+    assertEquals(definition.includes("MkPara"), false, definition)
 })
 
 Deno.test("elaborate: `@old` on a non-recursive field is that field's value", () => {
