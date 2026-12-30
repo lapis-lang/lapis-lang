@@ -1345,23 +1345,23 @@ vehicle — for spans, diagnostics, and unparsing (#34).
 The questions this grammar does _not_ settle, with their owning finding in
 [`overview.md`](../overview.md) §12:
 
-| #                                                         | Question                                                                                                                                               | Finding |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| 1                                                         | The generator-arm payload's collision with the greedy keyword-send collection — the arm body needs its own restricted production                       | §12.2   |
-| 2                                                         | `\|` as the generator separator — reserve it, or pick `=>`?                                                                                            | §12.2   |
-| 3                                                         | Variant qualification at construction — **decided** (`src/surface/grammar.ts`); the remaining open half is the bare default for an _inherited_ variant | §12.7   |
-| 4                                                         | `scan`'s surface spelling                                                                                                                              | §12.20  |
-| 5                                                         | The module system's surface grammar                                                                                                                    | §12.20  |
-| 6                                                         | The symbolic operator character set (whether `:` is an operator character)                                                                             | §2.1    |
-| 7                                                         | `Family`'s reservation in type position (decided, but unenforced in the core)                                                                          | §12.16  |
-| 8                                                         | The string-escape vocabulary (`\n`, `\t`)                                                                                                              | §1.4    |
-| 9                                                         | Pattern captures: capture-vs-type-reference disambiguation, delimited regions, `\|` in patterns, and slice gating                                      | §12.8   |
-| 10                                                        | The user-declared pattern member's surface syntax (the mixed-carrier form)                                                                             | §12.4   |
-| 11                                                        | The `aux` reference's read spelling (`aux d` vs. `aux #d`)                                                                                             | §12.26  |
-| 12                                                        | Partial application (sections): supplying some of an operation's arguments — spelling, elaboration, and effect on the cost algebra                     | §12.27  |
-| 13                                                        | The law argument's spelling: `identity:` wants a value, `#name` is a reference, and a protocol's identity is an operation                              | §12.32  |
-| 14                                                        | Operation aliasing (`.as(...)`): no surface spelling, and a protocol is where two naming conventions must coexist                                      | §12.33  |
-| **Closed (recorded here so the numbering stays stable):** |                                                                                                                                                        |         |
+| #                                                         | Question                                                                                                                                                | Finding |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| 1                                                         | The generator-arm payload's collision with the greedy keyword-send collection — the arm body needs its own restricted production                        | §12.2   |
+| 2                                                         | `\|` as the generator separator — reserve it, or pick `=>`?                                                                                             | §12.2   |
+| 3                                                         | Variant qualification at construction — **decided** (`src/surface/grammar.ts`); the remaining open half is the bare default for an _inherited_ variant  | §12.7   |
+| 4                                                         | `scan`'s surface spelling                                                                                                                               | §12.20  |
+| 5                                                         | The module system's surface grammar                                                                                                                     | §12.20  |
+| 6                                                         | The symbolic operator character set (whether `:` is an operator character)                                                                              | §2.1    |
+| 7                                                         | `Family`'s reservation in type position (decided, but unenforced in the core)                                                                           | §12.16  |
+| 8                                                         | The string-escape vocabulary (`\n`, `\t`)                                                                                                               | §1.4    |
+| 9                                                         | Pattern captures: capture-vs-type-reference disambiguation, delimited regions, `\|` in patterns, and slice gating                                       | §12.8   |
+| 10                                                        | The user-declared pattern member's surface syntax (the mixed-carrier form)                                                                              | §12.4   |
+| 11                                                        | ~~The `aux` reference's read spelling~~ — decided: `@aux d` at the read, `aux: #d` at the declaration, and the read now encodes (`elaboration.md` §4.3) | §12.26  |
+| 12                                                        | Partial application (sections): supplying some of an operation's arguments — spelling, elaboration, and effect on the cost algebra                      | §12.27  |
+| 13                                                        | The law argument's spelling: `identity:` wants a value, `#name` is a reference, and a protocol's identity is an operation                               | §12.32  |
+| 14                                                        | Operation aliasing (`.as(...)`): no surface spelling, and a protocol is where two naming conventions must coexist                                       | §12.33  |
+| **Closed (recorded here so the numbering stays stable):** |                                                                                                                                                         |         |
 
 - **The conditional's branch arity** — there is no conditional. `ifTrue:ifFalse:` is retired: no
   declaration, no sugar. `Bool` appears in result position only, and branching is structural

@@ -900,41 +900,60 @@ Where:
 
 ### 4.3 Zygomorphism (`<aux: name>`)
 
-> **Not implemented (overview §12.87).** A fold that declares `<aux: …>` **and reads `@aux`** is
-> rejected at elaboration rather than silently treated as a plain fold. Its σ is a pair like a
-> paramorphism's, but the second component differs in a way this section does not settle: `@aux d`
-> names a companion _operation_ where every other read names a **field**, so "the companion's result
-> at `f`" has no meaning once an arm has more than one recursive field. A `<aux: …>` fold that never
-> writes `@aux` is an ordinary fold (§4.1).
+> **Implemented, reusing the paramorphism's pair.** A fold that declares `<aux: …>` **and reads
+> `@aux`** elaborates through the same declared single-variant pair a `<para>` fold mints, because
+> the core has no product type (`lc.md` §2.1). `@aux d` denotes `d` applied to the arm's **raw
+> subterm** — which is exactly the pair's `raw` component — so the read needs no slot of its own and
+> the companion's own traversal happens when that application is evaluated, the same position
+> `elaboration.md` §4.5's un-fused `merge` rules are in. A `<aux: …>` fold that never writes `@aux`
+> is an ordinary fold (§4.1).
+>
+> **An `@aux` arm has exactly one recursive field.** The read's operand names the companion, not a
+> field, so nothing in the read can say which subterm the companion is taken of. An arm with two
+> recursive fields is therefore `not-well-formed` naming the arm, rather than a silent choice of
+> slot.
 
 A zygomorphism fuses a primary fold with an auxiliary fold.
 
-**Surface:**
+**Surface:** the declaration names the companion as a spec-record reference (`aux: #length`), and an
+arm that reads it binds the machinery name (`surface-grammar.md` §2.9):
 
 ```lapis
 fold average <aux: #length, out: Int>
     Nil -> 0
-    Cons :head :tail -> head + tail / aux length
+    Cons :head :tail @aux -> head + @aux length
 ```
 
-**Elaboration:** The fold's result type becomes a pair `(PrimaryResult, AuxResult)`:
+**Elaboration:** The fold's result type stays the declared `out:`, and σ becomes a pair
+`(PrimaryResult, RawSubterm)`; `@aux length` applies the companion to the pair's raw component.
 
 ```
-average = fold_List e {
-    Nil() → (0, 0),                                    — (sum=0, length=0)
-    Cons(head, tail) → (head + sum_tail, 1 + length_tail)
-}
+average = fst (fold_List e {
+    Nil()      → MkPara(0,              Nil()),           — (result, raw)
+    Cons(head, tail) → MkPara(head + snd(tail), Cons(head, snd(tail)))
+})
 ```
 
 Where:
 
-- `tail` is the pair `(sum_tail, length_tail)` — both results from the recursive fold.
-- `aux length` is `snd(tail)` — the auxiliary (length) component.
-- The final result is `fst(average(e))` — the primary (sum) component, divided by the auxiliary
-  (length) component.
+- `tail` is the pair `(sum_tail, raw_tail)` — the primary result and the subterm.
+- `snd(tail)` is the raw subterm, rebuilt from `tail`'s own raw component.
+- `@aux length` is `length` applied to that raw subterm (`length(snd(tail))`).
+- The final result is `fst(…)` — the primary (sum) component, divided by the auxiliary (length)
+  component.
 
-The auxiliary fold (`length`) must be declared on the same type. The zygomorphism computes both in a
-single traversal.
+The auxiliary fold (`length`) must be declared on the same type. The primary fold traverses the
+carrier once; the companion's result comes from applying it to the pair's `raw` component, so the
+companion performs its own traversal — the same position `merge`'s un-fused rules are in (§4.5).
+
+The emitted definition is the pair fold projected to `res`, and each arm builds
+`MkPara(<the author's body>, <the raw node rebuilt from its children's raw components>)` — the
+paramorphism's emission with the body allowed to read `@aux d`.
+
+The companion must be declared on the same carrier and cannot be the fold reading it: a foreign
+carrier's operation, and the fold's own name, are both `unknown-operation` at the reference
+(`surface-grammar.md` §2.9). A fold that declares `<aux: …>` but never reads `@aux` is an ordinary
+fold.
 
 ### 4.4 Map
 

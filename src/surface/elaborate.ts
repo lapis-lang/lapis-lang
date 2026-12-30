@@ -80,6 +80,15 @@ interface Paramorphism {
     readonly res: string
     /** The projection of the pair's `raw` component — what `@old f` denotes. */
     readonly raw: string
+    /**
+     * The companion operation a zygomorphism reads (`elaboration.md` §4.3).
+     *
+     * `undefined` for a plain paramorphism. When present, `@aux d` renders as
+     * this operation applied to the raw component, which is why a zygomorphism
+     * needs no third component: the companion's result IS `d` applied to the
+     * subterm, computed by the companion's own fold when the term runs.
+     */
+    readonly companion?: string
 }
 
 /**
@@ -90,11 +99,16 @@ interface Paramorphism {
  * writes `@old`, a `<histo>` fold that never writes `@prev`, and an `<aux: #d>`
  * fold that never writes `@aux d` are all ordinary folds: the key buys an option,
  * and acting on an unused option would change σ for nothing. Where the read *is*
- * used there must be an encoding, and `<histo>` and `<aux:>` have none —
- * `elaboration.md` §4.2 does not state a history stream's base case, and `@aux d`
- * names a companion operation where every other read names a field, so "the
- * companion's result at `f`" has no meaning when an arm has several recursive
- * fields.
+ * used there must be an encoding, and `<histo>` has none — `elaboration.md` §4.2
+ * does not state a history stream's base case.
+ *
+ * **A zygomorphism reuses the paramorphism's pair.** `@aux d` denotes `d` applied
+ * to the raw subterm (`elaboration.md` §4.3), and the raw subterm is exactly
+ * what the pair's `raw` component already holds — so the companion needs no
+ * third slot and the fold needs no second encoding. The primary fold walks the
+ * carrier once; the companion's result comes from applying it to the raw
+ * component, so the companion traverses on its own — the position
+ * `elaboration.md` §4.5's un-fused `merge` rules are in, not a fused single pass.
  *
  * **A `<para>` fold must declare `out:`.** The pair's `res` slot is typed at the
  * fold's result, and an omitted `out:` is *inferred from the emitted term* — so
@@ -122,21 +136,21 @@ function paramorphismShape(
             `state the stream's base case — declare \`<para>\` or drop the read`
     }
     const companion = declaredCompanion(fold.spec)
-    if (companion !== undefined && used("aux")) {
-        return `\`fold ${fold.name}\` declares \`<aux: #${companion}>\` and reads \`@aux ` +
-            `${companion}\`, which is deferred: a zygomorphism's σ pairs this fold's result ` +
-            `with the companion's, and \`@aux ${companion}\` names the companion rather than ` +
-            `a field of the arm — declare \`<para>\` alone for now`
+    if (companion === undefined && used("aux")) {
+        return `\`fold ${fold.name}\` reads \`@aux\`, which names a companion operation — ` +
+            `declare it as \`<aux: #name>\` so the read has something to denote`
     }
-    if (!used("old")) {
+    if (!used("old") && !used("aux")) {
         // The read this key buys is never written, so there is nothing to encode
         // and the fold is an ordinary one. Resolution already accepts the key.
         return undefined
     }
     if (declared === undefined) {
-        return `\`fold ${fold.name}\` declares \`<para>\` and reads \`@old\`, so its result ` +
-            `component is the pair's \`res\` slot — and that slot cannot be typed until the ` +
-            `result is known. Declare \`out:\``
+        const read = used("aux") ? "@aux" : "@old"
+        const key = used("aux") ? "<aux: …>" : "<para>"
+        return `\`fold ${fold.name}\` declares \`${key}\` and reads \`${read}\`, so its ` +
+            `result component is the pair's \`res\` slot — and that slot cannot be typed until ` +
+            `the result is known. Declare \`out:\``
     }
     // One pair per fold, named after the fold so two paramorphisms in one
     // program cannot share it: a pair's `res` slot is typed at THIS fold's
@@ -145,7 +159,7 @@ function paramorphismShape(
     // the type is built.
     const pair = `Para_${fold.name}_${carrier.name}`
     if (taken.has(pair)) {
-        return `\`fold ${fold.name}\` needs the type \`${pair}\` to encode its \`<para>\`, ` +
+        return `\`fold ${fold.name}\` needs the type \`${pair}\` to encode its scheme, ` +
             `and the program already declares that name — rename the declaration or the fold`
     }
     const type = DataType.define(pair).addVariant(
@@ -155,7 +169,23 @@ function paramorphismShape(
         ]),
     ).build()
     const project = (field: string) => `(\\q:${pair}. fold [${pair}] q { MkPara(r s) -> ${field} })`
-    return { type, res: project("r"), raw: project("s") }
+    // `@aux d` folds "the arm's recursive subterm", and an arm with two has no
+    // single one to offer: the operand names the companion, so nothing in the
+    // read can say which field it is taken of (`elaboration.md` §4.3). Rejecting
+    // it here is what lets the read stay operand-less; picking a slot instead
+    // would give a wrong answer that no diagnostic could see.
+    const ambiguous = fold.arms.find((arm) => {
+        if (!containsRead(arm.body, "aux")) return false
+        const recursive = carrier.findVariant(arm.head.variant ?? "")
+            ?.fields.filter((field) => field.type instanceof FamilyType) ?? []
+        return recursive.length > 1
+    })
+    if (ambiguous !== undefined) {
+        return `\`fold ${fold.name}\` reads \`@aux\` in its \`${ambiguous.head.variant}\` arm, ` +
+            `which has more than one recursive field — \`@aux d\` names the companion, not a ` +
+            `field, so there is no one subterm for it to fold`
+    }
+    return { type, res: project("r"), raw: project("s"), companion }
 }
 
 /**
@@ -181,7 +211,7 @@ function pairReading(
             held.set(binders[i]!, variant.fields[i]?.type instanceof FamilyType)
         }
     }
-    return { raw: pair.raw, held }
+    return { raw: pair.raw, held, companion: pair.companion }
 }
 
 /** The pair fold an arm set becomes, with `@old f` read as the raw component. */
@@ -195,7 +225,16 @@ function pairFold(
     const handlers = arms.map((arm) => {
         const variant = declaringVariant(arm, ctx)
         const binders = armBinderNames(arm, variant)
-        const body = renderExpr(arm.body, read)
+        // A zygomorphism's `@aux d` folds the arm's recursive subterm, and the
+        // arm is the only thing that knows which binder that is. The read's
+        // operand names the companion, so this list is the whole answer.
+        const recursiveBinders = variant.fields
+            .map((field, i) => field.type instanceof FamilyType ? binders[i]! : undefined)
+            .filter((name) => name !== undefined)
+        const body = renderExpr(arm.body, {
+            ...read,
+            paramorphism: { ...read.paramorphism!, recursiveBinders },
+        })
         // Each arm returns the pair: the author's body is the `res` component,
         // and the `raw` component is the subterm this arm's variant rebuilt from
         // its children's raw components (`elaboration.md` §4.1's pair, kept in
@@ -2080,7 +2119,25 @@ function armBodyType(arm: CaseArm, context: FoldContext): Type | undefined {
     )
     // The body renders to the arm's `res` component either way: the pair is
     // wrapped around it at emission, and the declared `out:` is that component.
-    const body = renderExpr(arm.body, context.render)
+    //
+    // A zygomorphism's `@aux d` needs the arm's recursive binders to know which
+    // subterm the companion folds, and this check renders the arm under the same
+    // context the emission does — otherwise the read would render as a bare name,
+    // the body would fail to type, and the check would decline instead of naming
+    // the arm that disagreed.
+    const paramorphism = context.render.paramorphism
+    const body = renderExpr(arm.body, {
+        ...context.render,
+        paramorphism: paramorphism === undefined ? undefined : {
+            ...paramorphism,
+            recursiveBinders: variant.fields
+                .map((field, i) => {
+                    const name = armBinderNames(arm, variant)[i]
+                    return field.type instanceof FamilyType ? name : undefined
+                })
+                .filter((name) => name !== undefined),
+        },
+    })
     const peeled = new LCTypeCheck().setRegistry(context.registry)
         .peelDeclaredParameters(
             new OpSig(
@@ -2329,6 +2386,28 @@ interface RenderCtx {
         readonly raw: string
         /** Per arm binder name, whether that binder holds the pair. */
         readonly held: ReadonlyMap<string, boolean>
+        /**
+         * The companion operation a zygomorphism reads, when it declares
+         * `<aux: #d>` and a body reads `@aux d` (`elaboration.md` §4.3).
+         *
+         * `@aux d` denotes `d` applied to the **raw** subterm, so the read
+         * renders as an application of this name to the same projection `@old`
+         * uses. A fold that declares `<aux: …>` but never reads it renders none
+         * of this, and one that reads it without declaring a companion is
+         * rejected before emission.
+         */
+        readonly companion?: string
+        /**
+         * The binder names this arm's recursive fields are bound to, when the
+         * body being rendered is one arm of a zygomorphism.
+         *
+         * `@aux d`'s operand names the **companion operation**, not a binder, so
+         * the subterm it folds can only come from the arm itself — and an arm
+         * with two recursive fields has no single one to offer. The arm is
+         * therefore resolved before the read renders, and the ambiguity is
+         * rejected there rather than silently picking a slot.
+         */
+        readonly recursiveBinders?: readonly string[]
     }
 }
 
@@ -2508,6 +2587,18 @@ function renderReference(name: Name, ctx: RenderCtx): string {
             return ctx.paramorphism.held.get(binder) === true
                 ? `(${ctx.paramorphism.raw} ${binder})`
                 : binder
+        }
+        const aux = name.text.match(/^aux (.+)$/)
+        const companion = ctx.paramorphism.companion
+        if (aux !== null && companion !== undefined) {
+            // The operand names the companion, so the operand is NOT a binder
+            // and only the arm can say which subterm is folded. An arm with no
+            // recursive field has nothing to apply it to, and one with two was
+            // rejected before emission.
+            const recursive = ctx.paramorphism.recursiveBinders ?? []
+            const binder = recursive[0]
+            if (binder === undefined) return coreSpelling(name, ctx)
+            return `${OP_NAME_SIGIL}${companion}((${ctx.paramorphism.raw} ${binder}))`
         }
     }
     return coreSpelling(name, ctx)
