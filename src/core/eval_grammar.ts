@@ -33,8 +33,8 @@
  * so body is parsed under ρ[x := def] directly.
  *
  * E-Op opens a definition window: the op's defining term (from Ω) is
- * evaluated under a temporarily swapped `_input` (the definition source, not
- * the parse input), then applied to the argument values leftmost via
+ * evaluated under a temporarily swapped `sourceText` (the definition source,
+ * not the parse input), then applied to the argument values leftmost via
  * `_forward`. Closures captured inside the window carry the definition
  * source as their `input`, so they stay applicable after the window closes.
  * The window's parses must be unambiguous (exactly one result) — the window
@@ -159,17 +159,55 @@ function carrierChain(receiver: Value | undefined): string[] {
     return []
 }
 /**
+ * Where an evaluation failure happened, in the source the failing term came
+ * from — `source` is that text and `span` indexes into it.
+ *
+ * Carried because an `EvalErrorValue` is a *value*, not a parse rejection: the
+ * term was accepted, so a derivation tree over it exists
+ * (`design-decisions.md` §"A derivation tree records spans, and the forest
+ * records the verdict"). The pair denotes the failing region directly —
+ * `source.slice(span.start, span.end)` is the offending text — for a caller
+ * that reports a diagnostic rather than re-parsing to find one.
+ */
+export interface EvalErrorSite {
+    /** The source text `span` indexes into. */
+    readonly source: string
+    readonly span: Span
+}
+
+/**
  * Error sentinel returned when evaluation fails (unknown variant, unbound
  * variable, type mismatch, etc.). This is a proper Value subclass so it can
  * be distinguished from real values via `instanceof EvalErrorValue`.
+ *
+ * `site` is present wherever the evaluator had a source and a span in hand —
+ * the replayed body of a fold handler, unfold generator, closure, or operation
+ * definition. It is absent where the failure is about a name or an arity and
+ * no source region denotes it.
  */
 export class EvalErrorValue extends Value {
     readonly kind = "__eval_error__"
-    constructor(readonly message: string) {
+    constructor(readonly message: string, readonly site?: EvalErrorSite) {
         super()
     }
 }
-const EVAL_ERROR = (msg: string) => new EvalErrorValue(msg)
+const EVAL_ERROR = (msg: string, site?: EvalErrorSite) => new EvalErrorValue(msg, site)
+
+/**
+ * Attribute a failure to the region being replayed, without overriding a more
+ * specific site.
+ *
+ * A failure raised deep inside a replayed body has no source region of its own
+ * (an unknown constructor names a variant, not a span), but the ENCLOSING
+ * replay does: it knows the body it asked to evaluate and where it sits. The
+ * innermost attribution wins, so an already-attributed failure keeps the
+ * tighter span and the caller sees the smallest region that failed.
+ */
+function attributeTo(site: EvalErrorSite, value: Value): Value {
+    return value instanceof EvalErrorValue && value.site === undefined
+        ? new EvalErrorValue(value.message, site)
+        : value
+}
 
 // ── Span-carrying handler/generator info ──────────────────────────────────────
 
@@ -241,26 +279,11 @@ export class SpanCodataVal extends Value {
  */
 @invariant((self: LCEval) => self.start() !== undefined)
 export class LCEval extends AbstractLC<EvalShape> {
-    /** The source text, stored so semantic actions can re-parse substrings. */
-    private _input: string = ""
-
-    /**
-     * Base offset of the current parse relative to `_input`. The outer parse
-     * starts at 0; a nested `_forward` re-parse of a substring starting at
-     * offset `S` sets this to `S`, so spans captured inside the re-parse are
-     * absolute (relative to the original `_input`), not relative to the
-     * substring. This lets closures captured during a re-parse be applied
-     * later against the original input.
-     */
-    private _inputOffset: number = 0
-
     /**
      * Parse and evaluate input under `rho`.
      * Returns the set of possible values (usually one; empty = eval error).
      */
     parseWith(input: string, rho: ValueEnv): Set<Value> {
-        this._input = input
-        this._inputOffset = 0
         return this._parseWith(input, this.exprProd(rho))
     }
 
@@ -369,11 +392,10 @@ export class LCEval extends AbstractLC<EvalShape> {
                         param,
                         ty,
                         {
-                            start: span.start + this._inputOffset,
-                            end: span.end + this._inputOffset,
+                            ...this.absoluteSpan(span),
                         },
                         (ctx as ValueEnv).asAmbient(),
-                        this._input,
+                        this.sourceText,
                     )
                 )
         })
@@ -408,24 +430,30 @@ export class LCEval extends AbstractLC<EvalShape> {
                                 return epsilon<Value>(PLACEHOLDER)
                             }
                             const bodyEnv = fnVal.env.extend(fnVal.param, argVal)
-                            const savedInput = this._input
-                            const savedOffset = this._inputOffset
-                            this._input = fnVal.input
-                            this._inputOffset = fnVal.bodySpan.start
-                            try {
-                                const results = [...this._forward(
-                                    fnVal.input,
-                                    fnVal.bodySpan,
-                                    this.exprProd(bodyEnv),
-                                )]
-                                if (results.length === 0) {
-                                    return empty<Value>()
-                                }
-                                return epsilon<Value>(results[0]!)
-                            } finally {
-                                this._input = savedInput
-                                this._inputOffset = savedOffset
-                            }
+                            return this.withSource(
+                                fnVal.input,
+                                fnVal.bodySpan.start,
+                                () => {
+                                    const results = [...this._forward(
+                                        fnVal.input,
+                                        fnVal.bodySpan,
+                                        this.exprProd(bodyEnv),
+                                    )]
+                                    if (results.length === 0) {
+                                        return empty<Value>()
+                                    }
+                                    // The applied closure is the narrowest window
+                                    // here, so a failure inside it names the
+                                    // closure body rather than an enclosing fold's
+                                    // handler.
+                                    return epsilon<Value>(
+                                        attributeTo(
+                                            { source: fnVal.input, span: fnVal.bodySpan },
+                                            results[0]!,
+                                        ),
+                                    )
+                                },
+                            )
                         })
                 ),
             this.typeAppProd(ctx),
@@ -573,8 +601,7 @@ export class LCEval extends AbstractLC<EvalShape> {
                         variantName: vName,
                         bindings: bindingList,
                         bodySpan: {
-                            start: span.start + this._inputOffset,
-                            end: span.end + this._inputOffset,
+                            ...this.absoluteSpan(span),
                         } as Span,
                     }))
             }),
@@ -606,8 +633,7 @@ export class LCEval extends AbstractLC<EvalShape> {
                         kind: "pattern" as const,
                         patternSource: resolved.source,
                         bodySpan: {
-                            start: span.start + this._inputOffset,
-                            end: span.end + this._inputOffset,
+                            ...this.absoluteSpan(span),
                         } as Span,
                     }))
             }),
@@ -682,21 +708,20 @@ export class LCEval extends AbstractLC<EvalShape> {
             }
         }
 
-        const savedOffset = this._inputOffset
-        this._inputOffset = handler.bodySpan.start
-        try {
+        return this.withSource(this.sourceText, handler.bodySpan.start, () => {
             const results = [...this._forward(
-                this._input,
+                this.sourceText,
                 handler.bodySpan,
                 this.exprProd(handlerEnv),
             )]
             if (results.length === 0) {
-                return EVAL_ERROR("fold handler body evaluation produced no results")
+                return EVAL_ERROR("fold handler body evaluation produced no results", {
+                    source: this.sourceText,
+                    span: handler.bodySpan,
+                })
             }
-            return results[0]!
-        } finally {
-            this._inputOffset = savedOffset
-        }
+            return attributeTo({ source: this.sourceText, span: handler.bodySpan }, results[0]!)
+        })
     }
 
     /**
@@ -764,23 +789,20 @@ export class LCEval extends AbstractLC<EvalShape> {
         // handler's free variables resolve lexically.
         const handlerEnv = ambientEnv.extend("match", scrutinee)
 
-        const savedOffset = this._inputOffset
-        this._inputOffset = handler.bodySpan.start
-        try {
+        return this.withSource(this.sourceText, handler.bodySpan.start, () => {
             const results = [...this._forward(
-                this._input,
+                this.sourceText,
                 handler.bodySpan,
                 this.exprProd(handlerEnv),
             )]
             if (results.length === 0) {
                 return EVAL_ERROR(
                     "pattern fold handler body evaluation produced no results",
+                    { source: this.sourceText, span: handler.bodySpan },
                 )
             }
-            return results[0]!
-        } finally {
-            this._inputOffset = savedOffset
-        }
+            return attributeTo({ source: this.sourceText, span: handler.bodySpan }, results[0]!)
+        })
     }
 
     // ── E-Unfold: override unfoldProd for span capture ───────────────────────
@@ -825,7 +847,7 @@ export class LCEval extends AbstractLC<EvalShape> {
                                                 seed,
                                                 generators,
                                                 (ctx as ValueEnv).asAmbient(),
-                                                this._input,
+                                                this.sourceText,
                                             )
                                         )
                                 )
@@ -868,8 +890,7 @@ export class LCEval extends AbstractLC<EvalShape> {
                 .map((_body, span) => ({
                     observerName: obsName,
                     bodySpan: {
-                        start: span.start + this._inputOffset,
-                        end: span.end + this._inputOffset,
+                        ...this.absoluteSpan(span),
                     } as Span,
                 }))
         })
@@ -963,8 +984,7 @@ export class LCEval extends AbstractLC<EvalShape> {
                     observerName: obsName,
                     bindings: bindingList,
                     bodySpan: {
-                        start: span.start + this._inputOffset,
-                        end: span.end + this._inputOffset,
+                        ...this.absoluteSpan(span),
                     } as Span,
                 }))
         })
@@ -1015,45 +1035,52 @@ export class LCEval extends AbstractLC<EvalShape> {
 
             // Run the generator: re-evaluate body with self = seed. The
             // generator's span indexes into the codata value's own input
-            // (which may differ from the current `_input` when the cofold
+            // (which may differ from the current `sourceText` when the cofold
             // scrutinee crossed an E-Op definition window).
             const genEnv = scrutinee.env.extend("self", scrutinee.seed)
-            const savedInput = this._input
-            const savedOffset = this._inputOffset
-            this._input = scrutinee.input
-            this._inputOffset = generator.bodySpan.start
-            try {
-                const results = [...this._forward(
-                    scrutinee.input,
-                    generator.bodySpan,
-                    this.exprProd(genEnv),
-                )]
-                if (results.length === 0) {
-                    return EVAL_ERROR(`generator ${observer.name} produced no results`)
-                }
-                handlerEnv = handlerEnv.extend(binding, results[0]!)
-            } finally {
-                this._input = savedInput
-                this._inputOffset = savedOffset
-            }
+            const replay = this.withSource(
+                scrutinee.input,
+                generator.bodySpan.start,
+                () => {
+                    const results = [...this._forward(
+                        scrutinee.input,
+                        generator.bodySpan,
+                        this.exprProd(genEnv),
+                    )]
+                    if (results.length === 0) {
+                        return EVAL_ERROR(`generator ${observer.name} produced no results`, {
+                            source: scrutinee.input,
+                            span: generator.bodySpan,
+                        })
+                    }
+                    return attributeTo(
+                        { source: scrutinee.input, span: generator.bodySpan },
+                        results[0]!,
+                    )
+                },
+            )
+            if (replay instanceof EvalErrorValue) return replay
+            handlerEnv = handlerEnv.extend(binding, replay)
         }
 
         // Re-evaluate the handler body with observation values bound
-        const savedOffset = this._inputOffset
-        this._inputOffset = handler.bodySpan.start
-        try {
+        return this.withSource(this.sourceText, handler.bodySpan.start, () => {
             const results = [...this._forward(
-                this._input,
+                this.sourceText,
                 handler.bodySpan,
                 this.exprProd(handlerEnv),
             )]
             if (results.length === 0) {
-                return EVAL_ERROR("cofold handler body produced no results")
+                return EVAL_ERROR("cofold handler body produced no results", {
+                    source: this.sourceText,
+                    span: handler.bodySpan,
+                })
             }
-            return results[0]!
-        } finally {
-            this._inputOffset = savedOffset
-        }
+            return attributeTo(
+                { source: this.sourceText, span: handler.bodySpan },
+                results[0]!,
+            )
+        })
     }
 
     // ── E-Op: override opProd for definition application via _forward ────────
@@ -1065,7 +1092,7 @@ export class LCEval extends AbstractLC<EvalShape> {
      *
      * The arguments are already values (atoms evaluated in `seq` order —
      * E-OpArg's leftmost discipline, realized structurally). The definition
-     * is evaluated under a **definition window**: `_input` is swapped to the
+     * is evaluated under a **definition window**: `sourceText` is swapped to the
      * definition source (it is not part of the parse input), so spans captured
      * inside the window index into the definition text. The window is closed
      * in a `finally` — nested op applications (an op referencing an earlier
@@ -1117,13 +1144,9 @@ export class LCEval extends AbstractLC<EvalShape> {
             )
         }
 
-        // Open the definition window: the definition source becomes `_input`
+        // Open the definition window: the definition source becomes `sourceText`
         // so spans captured while evaluating it index into the definition.
-        const savedInput = this._input
-        const savedOffset = this._inputOffset
-        this._input = opSig.definition
-        this._inputOffset = 0
-        try {
+        return this.withSource(opSig.definition, 0, () => {
             // Evaluate the definition to a closure. Exactly one parse result
             // is required: a definition that parses ambiguously (or not at
             // all) is a registry authoring bug, not an input to choose among.
@@ -1154,7 +1177,7 @@ export class LCEval extends AbstractLC<EvalShape> {
                     return EVAL_ERROR(`op ${opSig.name}: definition is not a function`)
                 }
                 const bodyEnv = fn.env.extend(fn.param, arg)
-                this._input = fn.input
+                this.sourceText = fn.input
                 this._inputOffset = fn.bodySpan.start
                 const appResults = [...this._forward(
                     fn.input,
@@ -1162,23 +1185,23 @@ export class LCEval extends AbstractLC<EvalShape> {
                     this.exprProd(bodyEnv),
                 )]
                 if (appResults.length === 0) {
-                    return EVAL_ERROR(`op ${opSig.name}: application produced no results`)
+                    return EVAL_ERROR(`op ${opSig.name}: application produced no results`, {
+                        source: fn.input,
+                        span: fn.bodySpan,
+                    })
                 }
                 if (appResults.length > 1) {
                     return EVAL_ERROR(
                         `op ${opSig.name}: application is ambiguous ` +
                             `(${appResults.length} parses of the definition body) — ` +
                             "operation definitions must be unambiguous",
+                        { source: fn.input, span: fn.bodySpan },
                     )
                 }
-                fn = appResults[0]!
+                fn = attributeTo({ source: fn.input, span: fn.bodySpan }, appResults[0]!)
             }
             return fn
-        } finally {
-            // Close the definition window.
-            this._input = savedInput
-            this._inputOffset = savedOffset
-        }
+        })
     }
 
     // ── E-Obs: override obsProd for evaluation via bind + _forward ───────────
@@ -1224,26 +1247,32 @@ export class LCEval extends AbstractLC<EvalShape> {
                             const genEnv = scrutVal.env.extend("self", scrutVal.seed)
                             // The generator's span indexes into the codata
                             // value's own input (which may differ from the
-                            // current `_input` when the value crossed an E-Op
-                            // definition window).
-                            const savedInput = this._input
-                            const savedOffset = this._inputOffset
-                            this._input = scrutVal.input
-                            this._inputOffset = generator.bodySpan.start
-                            try {
-                                const results = [...this._forward(
-                                    scrutVal.input,
-                                    generator.bodySpan,
-                                    this.exprProd(genEnv),
-                                )]
-                                if (results.length === 0) {
-                                    return empty<Value>()
-                                }
-                                return epsilon<Value>(results[0]!)
-                            } finally {
-                                this._input = savedInput
-                                this._inputOffset = savedOffset
-                            }
+                            // current `sourceText` when the value crossed an
+                            // E-Op definition window).
+                            return this.withSource(
+                                scrutVal.input,
+                                generator.bodySpan.start,
+                                () => {
+                                    const results = [...this._forward(
+                                        scrutVal.input,
+                                        generator.bodySpan,
+                                        this.exprProd(genEnv),
+                                    )]
+                                    if (results.length === 0) {
+                                        return empty<Value>()
+                                    }
+                                    // A direct observation is its own window: the
+                                    // generator's span indexes into the codata
+                                    // value's input, which may be a different
+                                    // source than an enclosing definition.
+                                    return epsilon<Value>(
+                                        attributeTo(
+                                            { source: scrutVal.input, span: generator.bodySpan },
+                                            results[0]!,
+                                        ),
+                                    )
+                                },
+                            )
                         })
                 ),
             this.appProd(ctx),

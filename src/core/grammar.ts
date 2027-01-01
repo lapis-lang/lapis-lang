@@ -62,6 +62,7 @@
 import {
     assert,
     char,
+    type DerivationTree,
     empty,
     epsilon,
     Grammar,
@@ -73,6 +74,7 @@ import {
     rule,
     sepBy,
     seq,
+    type Span,
 } from "@lapis-lang/lang-forma"
 
 import {
@@ -575,6 +577,82 @@ export abstract class AbstractLC<S extends LCShape> extends Grammar<S> {
     setOpRegistry(opRegistry: OpRegistry): this {
         this.opRegistry = opRegistry
         return this
+    }
+
+    /**
+     * The source text the current parse is reading, and the base offset of
+     * that parse within it.
+     *
+     * A production that re-parses a spanned REGION passes the text to
+     * `_forward` and stores captured spans as `span.start + _inputOffset`, so
+     * whichever entry point drives the parse must have set both first. There
+     * are three such entry points — `parse`, `parseToTree`, and a subclass's
+     * `parseWith` — and they do not share a driver, so this class sets both at
+     * the seams it owns and a subclass's `parseWith` reaches the same one.
+     * Missing any leaves a handler-body re-parse slicing the wrong text, which
+     * rejects a term the other entry points accept.
+     */
+    protected sourceText: string = ""
+
+    /** Base offset of the current parse within {@link sourceText}. */
+    protected _inputOffset: number = 0
+
+    /**
+     * A span captured during the current parse, made ABSOLUTE.
+     *
+     * A re-parse reports offsets relative to the substring it read, so every
+     * captured span is rebased by the offset the re-parse was running under.
+     * One definition keeps the seven capture sites from drifting apart.
+     */
+    protected absoluteSpan(span: Span): Span {
+        return {
+            start: span.start + this._inputOffset,
+            end: span.end + this._inputOffset,
+        }
+    }
+
+    /**
+     * Re-parse a spanned region of `source` with the parse state switched to it,
+     * restoring the enclosing state afterwards.
+     *
+     * The three states — the text, the offset, and the re-parse itself — travel
+     * together: a caller that changed one without the others would slice the
+     * wrong text or store a span at the wrong base. A `finally` restores them,
+     * so a throw inside the region cannot leak its window outward.
+     */
+    protected withSource<T>(source: string, offset: number, body: () => T): T {
+        const savedSource = this.sourceText
+        const savedOffset = this._inputOffset
+        this.sourceText = source
+        this._inputOffset = offset
+        try {
+            return body()
+        } finally {
+            this.sourceText = savedSource
+            this._inputOffset = savedOffset
+        }
+    }
+
+    /**
+     * Record the text and reset the offset before it reaches the engine —
+     * `parse` and `parseWith`.
+     *
+     * This is the OUTER-entry seam. A re-parse during a parse does not come
+     * through here: a production re-parses a region with `_forward`, which takes
+     * the text and the absolute offset as arguments and reads the fields the
+     * re-parse is already running under. Resetting on entry is therefore safe —
+     * nothing mid-parse depends on state this clears. A future caller that
+     * started a nested parse would have to preserve both fields around it.
+     */
+    protected override _parseWith<T>(input: string, start: Parser<T>): Set<T> {
+        return this.withSource(input, 0, () => super._parseWith(input, start))
+    }
+
+    /** Record the text and reset the offset before it reaches the engine — `parseToTree`. */
+    override parseToTree(
+        input: string,
+    ): { readonly forest: Set<S[keyof S]>; readonly trees: readonly DerivationTree[] } {
+        return this.withSource(input, 0, () => super.parseToTree(input))
     }
 
     // ── Abstract semantic actions ─────────────────────────────────────────────

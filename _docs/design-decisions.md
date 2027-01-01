@@ -1519,6 +1519,63 @@ off the operation the conforming type declares, and never reads a member's recor
 rule above would be an operation over two empty sets (`overview.md` §12.122). That half must land
 first; it is the same defect's cause, not a separate feature.
 
+## A derivation tree records spans, and the forest records the verdict
+
+`parseToTree` returns two things and they answer different questions. The **forest** holds the
+pass's results — the types `LCTypeCheck` concluded, the values `LCEval` produced — and it is **empty
+when the pass rejected the term**. The **trees** record _where each `@rule` production matched_:
+their usefulness is spans, diagnostics, and unparsing, and they carry no pass result.
+
+The consequence is easy to get backwards, so it is stated as a rule: **a tree spans the term iff the
+term was well formed, where "well formed" means the pass accepted it.** Each pass that concludes a
+verdict defines `start()` as `programProd`/`exprProd`, and that production is a `@rule`, so an
+accepted term always yields exactly one root covering the whole input — a lambda, a `let`, a fold, a
+qualified construction `#T C(…)`, at any type. There is no "no term production" gap to close: the
+top-level production has always been there. A rejected term yields an empty forest _and_ fragment
+roots only (`opIdent`, `ws`, `armHeadProd`), so no tree spans it.
+
+- **Why this is not a contradiction.** "Rejected" and "no parse" are already one observation
+  (`overview.md` §12.55); the spanning root inherits that. A term that did not type has no tree over
+  it exactly as a term that did not parse has none.
+- **What "round-trip" therefore means.** `Grammar.unparse` reconstructs from spans, so it is
+  faithful only over a tree that covers the text. Asserting a round-trip is asserting the pass
+  accepted the term — which is why the round-trip tests assert `forest.size` before comparing bytes.
+- **`DerivationReader` is not the missing half.** Its `Term` is a _symbolic_ AST built for law
+  derivation, not a parse tree: `lam` drops the type annotation (so `renderTerm` writes the
+  parameter's type as `_`) and `let_` throws `DefinitionShapeError`. Reading a term back to a `Term`
+  is a different question from reading it back to its source, and only the latter is a round-trip.
+- **The diagnostic gap is separate and owned.** _Where_ a rejected term went wrong is `overview.md`
+  §12.129's second half and #99's subject, not something a spanning tree can supply.
+- **The parse's source text and offset belong to the base grammar, at a seam, not to a driver.** A
+  production re-parses a spanned REGION of the text it is reading (`_forward`), so whichever entry
+  point starts the parse must have recorded that text and reset the offset first. The engine has
+  three entry points and they do not share a driver, so a per-method assignment leaves a gap: with
+  only `parseToTree` assigning, `Grammar.parse()` still sliced an empty source. `AbstractLC`
+  therefore records both through one helper, `withSource`, at `_parseWith` — the seam every
+  `parse`/`parseWith` funnels through — and at `parseToTree` (`overview.md` §12.129). The same
+  helper brackets every handler/generator/definition re-parse, so the text, the offset and the
+  restore travel together instead of being re-derived at each site; `absoluteSpan` does the matching
+  job for span rebasing. The rule to carry: when a field must be set for every parse, set it where
+  every parse enters, not in each entry point by name.
+- **The offset machinery is a library primitive we have not adopted.** `_inputOffset` and
+  `absoluteSpan` exist so that a re-parse reports spans in its enclosing text's coordinates.
+  `Grammar.parseSegment` states that contract as its reason to exist — "instead of re-tokenising a
+  substring from offset 0 … it tokenises the segment with absolute offsets, so callers need no
+  offset compensation" — and `ZipperDriver.withInitialOffset(off)` is what implements it. That
+  primitive composes with derivation capture too, because `parseWithDerivation` seeds its position
+  map from `initialOffset`; measured, the same segment parsed at offset 0 and at offset 5 yields
+  record spans `[0,23)` and `[5,28)`. So adopting it needs **no library change**, only the migration
+  of the call sites. It is not a mixin or a missing base class: `Grammar` is already the root,
+  `AbstractLC` extends it, and both passes extend `AbstractLC` — the primitive is inherited and
+  unused.
+- **What the migration does not remove.** A span is only meaningful against the text it indexes
+  into, and that text is not always the one being parsed: the op-definition window and the
+  codata-generator replay both read spans in a DIFFERENT source than the enclosing parse. So
+  `sourceText` and the `(source, span)` pair on a closure or codata value survive the migration;
+  what goes is the rebasing arithmetic, not the carrier of the text. That distinction is the whole
+  content of the change, which is why it is deferred to its own issue rather than folded into the
+  round-trip work (`overview.md` §12.130).
+
 ## Citing the specification
 
 A section number is not a citation unless it names its document. `_docs/theory/` has **six** `§2.4`
