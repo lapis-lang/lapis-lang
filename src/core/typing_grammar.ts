@@ -202,30 +202,11 @@ type SpanFoldRecord =
  *   T-Let:  Γ ⊢ t : σ  ∧  σ <: τ  ∧  Γ, x:τ ⊢ u : τ'  ⟹  Γ ⊢ let x:τ=t in u : τ'
  */
 export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
-    /** The source text, stored for `parseToFixpoint` re-parsing of fold handler bodies. */
-    private _input: string = ""
-
-    /**
-     * Base offset of the current parse relative to `_input`.
-     *
-     * The outer parse starts at 0. A `_forward` re-parse of a handler body
-     * starting at offset `S` parses a **substring**, so the spans its semantic
-     * actions report are relative to that substring — while `_forward` slices
-     * `_input`, which is still the whole source. A span captured during a
-     * re-parse is therefore stored absolute (`span.start + _inputOffset`) and
-     * the offset is set to `S` for the re-parse's duration, so a fold nested
-     * inside another fold's handler locates its own body instead of a slice of
-     * the outer one.
-     */
-    private _inputOffset: number = 0
-
     /**
      * Parse and type-check input under `gamma`.
      * Returns the set of possible types (usually one; empty = ill-typed).
      */
     parseWith(input: string, gamma: TypeEnv): Set<Type> {
-        this._input = input
-        this._inputOffset = 0
         return this._parseWith(input, this.exprProd(new TypeCheckCtx(gamma)))
     }
 
@@ -914,8 +895,7 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
                         variantName: vName,
                         bindings: bindingList,
                         bodySpan: {
-                            start: span.start + this._inputOffset,
-                            end: span.end + this._inputOffset,
+                            ...this.absoluteSpan(span),
                         },
                         ctx: handlerCtx,
                     }))
@@ -949,8 +929,7 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
                         kind: "pattern" as const,
                         patternSource: resolved.source,
                         bodySpan: {
-                            start: span.start + this._inputOffset,
-                            end: span.end + this._inputOffset,
+                            ...this.absoluteSpan(span),
                         },
                         bodyType,
                     }))
@@ -1103,22 +1082,20 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
                     }
                     // Re-parse the handler body under the refined context.
                     // The body span is ABSOLUTE, so the re-parse's own spans
-                    // are rebased by setting `_inputOffset` while it runs: a
-                    // fold nested in this body would otherwise slice the outer
-                    // source at its own relative offsets and re-parse the wrong
-                    // text.
-                    const savedOffset = this._inputOffset
-                    this._inputOffset = handler.bodySpan.start
-                    let results: Type[]
-                    try {
-                        results = [...this._forward(
-                            this._input,
-                            handler.bodySpan,
-                            this.exprProd(handlerCtx),
-                        )]
-                    } finally {
-                        this._inputOffset = savedOffset
-                    }
+                    // are rebased by the offset it runs under: a fold nested in
+                    // this body would otherwise slice the outer source at its
+                    // own relative offsets and re-parse the wrong text.
+                    const results: Type[] = this.withSource(
+                        this.sourceText,
+                        handler.bodySpan.start,
+                        () => [
+                            ...this._forward(
+                                this.sourceText,
+                                handler.bodySpan,
+                                this.exprProd(handlerCtx),
+                            ),
+                        ],
+                    )
                     if (results.length === 0) {
                         reparseFailed = true
                         // Keep the join well-defined for the remaining

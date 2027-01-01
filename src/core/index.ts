@@ -167,7 +167,7 @@ export {
 } from "./cost.ts"
 
 // Derivation trees + semantic passes
-export { DerivationNode, DerivationTree, SemanticPass } from "@lapis-lang/lang-forma"
+export { DerivationNode, DerivationTree, SemanticPass, type Span } from "@lapis-lang/lang-forma"
 
 // First-class inference rules + metatheory verification
 // (lc.md §3+§5 — collected from @requires/@ensures metadata; Progress + Preservation via lang-forma)
@@ -245,4 +245,4 @@ export {
 
 // Evaluation grammar subclass (lc.md §3 — parse, don't evaluate separately)
 // One-pass evaluator: parses LC text and produces values via _forward.
-export { EvalErrorValue, LCEval, SpanCodataVal } from "./eval_grammar.ts"
+export { type EvalErrorSite, EvalErrorValue, LCEval, SpanCodataVal } from "./eval_grammar.ts"
