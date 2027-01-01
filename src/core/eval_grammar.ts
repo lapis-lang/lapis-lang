@@ -442,7 +442,16 @@ export class LCEval extends AbstractLC<EvalShape> {
                                     if (results.length === 0) {
                                         return empty<Value>()
                                     }
-                                    return epsilon<Value>(results[0]!)
+                                    // The applied closure is the narrowest window
+                                    // here, so a failure inside it names the
+                                    // closure body rather than an enclosing fold's
+                                    // handler.
+                                    return epsilon<Value>(
+                                        attributeTo(
+                                            { source: fnVal.input, span: fnVal.bodySpan },
+                                            results[0]!,
+                                        ),
+                                    )
                                 },
                             )
                         })
@@ -1062,9 +1071,15 @@ export class LCEval extends AbstractLC<EvalShape> {
                 this.exprProd(handlerEnv),
             )]
             if (results.length === 0) {
-                return EVAL_ERROR("cofold handler body produced no results")
+                return EVAL_ERROR("cofold handler body produced no results", {
+                    source: this.sourceText,
+                    span: handler.bodySpan,
+                })
             }
-            return results[0]!
+            return attributeTo(
+                { source: this.sourceText, span: handler.bodySpan },
+                results[0]!,
+            )
         })
     }
 
@@ -1246,7 +1261,16 @@ export class LCEval extends AbstractLC<EvalShape> {
                                     if (results.length === 0) {
                                         return empty<Value>()
                                     }
-                                    return epsilon<Value>(results[0]!)
+                                    // A direct observation is its own window: the
+                                    // generator's span indexes into the codata
+                                    // value's input, which may be a different
+                                    // source than an enclosing definition.
+                                    return epsilon<Value>(
+                                        attributeTo(
+                                            { source: scrutVal.input, span: generator.bodySpan },
+                                            results[0]!,
+                                        ),
+                                    )
                                 },
                             )
                         })

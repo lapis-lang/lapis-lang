@@ -299,3 +299,49 @@ Deno.test("unparse: a nested handler body's failure names the inner region", () 
         "Nope()",
     )
 })
+
+// ── Every replay window attaches its own source and span ────────────────────
+//
+// A failure raised inside a replayed body names a variant, not a span, so the
+// window that replayed it is the only thing that can supply one. Each of the
+// three below is a DIFFERENT window from the fold handlers above — a closure
+// application, a cofold handler, and a direct observation — and each reports
+// the region it actually replayed rather than an enclosing one.
+
+/** Evaluate `source` and assert the single value is a failure with this site slice. */
+function attributionOf(source: string): string {
+    const { registry } = createTestFixtures()
+    const values = [...new LCEval().setRegistry(registry).parseWith(source, new ValueEnv())]
+    assertEquals(values.length, 1, "a failure is a value, not an empty forest")
+    const value = values[0]
+    assert(
+        value instanceof EvalErrorValue,
+        `expected an evaluation failure, got ${value?.constructor.name}`,
+    )
+    assertEquals(value.message, "unknown variant: Nope")
+    assert(value.site, "the failure must carry the region it happened in")
+    return value.site.source.slice(value.site.span.start, value.site.span.end)
+}
+
+Deno.test("unparse: an applied closure's failure names the closure body", () => {
+    // The closure was captured with its own input and body span, so applying it
+    // opens a window narrower than any enclosing fold's handler.
+    assertEquals(attributionOf(`(\\x:Nat. Nope()) Zero()`), "Nope()")
+})
+
+Deno.test("unparse: a cofold handler's failure names the handler body", () => {
+    const scrutinee = "(unfold [Stream] Zero() { head -> self, tail -> self })"
+    assertEquals(
+        attributionOf(`cofold [Stream] ${scrutinee} { head(h) -> Nope() }`),
+        "Nope()",
+    )
+})
+
+Deno.test("unparse: a direct observation's failure names the generator body", () => {
+    // The generator's span indexes into the codata value's own input, which can
+    // be a different source than the enclosing parse.
+    assertEquals(
+        attributionOf("(unfold [Stream] Zero() { head -> Nope(), tail -> self }).head"),
+        "Nope()",
+    )
+})
