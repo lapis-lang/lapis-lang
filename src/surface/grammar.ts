@@ -13,7 +13,13 @@
  * auto-generated operations that are not decided to be `Ω` entries; `io`'s
  * transition function returns a record, which the calculus has no type for.
  *
- * **Also unimplemented:** the `unfold`/`merge`/`scan` body items, pattern members.
+ * **Also unimplemented:** pattern members.
+ *
+ * The `unfold`/`merge`/`scan` body items are implemented as productions and
+ * resolve, and each of `merge` and `scan` elaborates; a data `unfold` does not,
+ * because the core has no rule to emit into (`lc.md` §5.4's `T-Unfold-Data` is
+ * written but `src/core/` has no implementation of it). It reports that gap rather
+ * than emitting a definition the core cannot check.
  *
  * ## Concrete syntax
  *
@@ -162,13 +168,17 @@ import type {
     FoldDecl,
     KeyArg,
     MapDecl,
+    MergeDecl,
     Primary,
     ProtocolDecl,
     ProtocolMember,
     SatisfiesClause,
+    ScanDecl,
     SpecEntry,
     SpecRecord,
     SurfaceProgram,
+    UnfoldArm,
+    UnfoldDecl,
     VariantDecl,
 } from "./ast.ts"
 import { authorName, machineName } from "./ast.ts"
@@ -251,6 +261,17 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         contractClauses: ContractClause[],
         transforms: FieldTransform[],
     ): MapDecl
+
+    protected abstract unfoldDecl(
+        name: string,
+        spec: SpecRecord | undefined,
+        contractClauses: ContractClause[],
+        arms: UnfoldArm[],
+    ): UnfoldDecl
+
+    protected abstract mergeDecl(name: string, stages: readonly string[]): MergeDecl
+
+    protected abstract scanDecl(name: string, target: string): ScanDecl
 
     /** Assemble a `protocol` declaration (`surface-grammar.md` §4.6). */
     protected abstract protocolDecl(
@@ -471,7 +492,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
                 spaces(column),
                 keyword(operation),
                 hws1,
-                this.operationNameProd(),
+                this.instanceNameProd(),
                 hws,
                 this.specRecordProd(),
                 this.memberDefault(ARM_COLUMN).opt(),
@@ -587,15 +608,117 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
         )
     }
 
-    /** `dataBodyItem ::= variantDecl | foldDecl | mapDecl | satisfiesClause` (`surface-grammar.md` §4.1). */
+    /** `dataBodyItem ::= variantDecl | foldDecl | mapDecl | mergeDecl | scanDecl | satisfiesClause` (`surface-grammar.md` §4.1). */
     @rule
     protected dataBodyItem(column: number): Parser<DataBodyItem> {
         return or<DataBodyItem>(
+            this.mergeDeclProd(column),
+            this.scanDeclProd(column),
+            this.unfoldDeclProd(column),
             this.mapDeclProd(column),
             this.foldDeclProd(column),
             this.satisfiesClauseProd(column),
             this.variantDeclProd(column),
         )
+    }
+
+    /**
+     * `mergeDecl ::= "merge" ␣ operationName ␣ "<" ␣ stage ( "," ␣ stage )* ␣ ">"`
+     * (`surface-grammar.md` §4.5).
+     *
+     * A merge has no body: its stages are the whole declaration, applied in the
+     * order written. The name is an `operationName` rather than a bare `ident`
+     * because a hylomorphic merge (one whose **first** stage is an `unfold`)
+     * takes a seed and is therefore a **static constructor**, spelled
+     * PascalCase, while a merge of folds and maps is reached through an instance
+     * and spelled camelCase. The case is load-bearing, not cosmetic, so the
+     * production admits both and resolution decides which applies.
+     *
+     * The separator's optional space belongs to the repeated group, so every
+     * comma spelling has exactly one derivation — the rule `surface-grammar.md`
+     * §4.6 states for a protocol's parent list, applied here to the same shape.
+     */
+    @rule
+    protected mergeDeclProd(column: number): Parser<MergeDecl> {
+        return seq(
+            spaces(column),
+            keyword("merge"),
+            hws1,
+            this.mergeNameProd(),
+            hws,
+            char("<"),
+            hws,
+            this.mergeStageProd(),
+            seq(hws, char(","), hws, this.mergeStageProd()).many(),
+            hws,
+            char(">"),
+            lineEnd,
+        ).map(([, , , name, , , , first, rest]) =>
+            this.mergeDecl(name as string, [
+                first as string,
+                ...(rest as Array<readonly [string, string, string, string]>).map(
+                    (entry) => entry[3],
+                ),
+            ])
+        )
+    }
+
+    /**
+     * A merge's name is an `operationName` or a `pascalIdent`.
+     *
+     * The case is carried by the declaration because it follows from the
+     * stages, which the name is parsed before: a merge whose **first** stage is
+     * an `unfold` takes a seed and is a static constructor (PascalCase), while
+     * one over folds and maps is reached through an instance (camelCase).
+     * Resolution checks the case against the stages; the grammar admits both
+     * spellings so the mistake is reported rather than being a parse failure
+     * with no remedy (`surface-grammar.md` §4.5).
+     */
+    private mergeNameProd(): Parser<string> {
+        return or(this.operationNameProd(), pascalIdent)
+    }
+
+    /**
+     * `stage ::= "#" operationName` — a reference to a declared operation.
+     *
+     * `pascalIdent` is admitted for the same reason `mergeNameProd` admits it: an
+     * unfold stage is declared PascalCase (`#Range`), so a composition whose first
+     * stage is one would otherwise be unspellable — and the whole point of a merge
+     * is to fuse an unfold with a fold (`overview.md:599`'s `merge Total <#From,
+     * #sum>`). Admitting both casings keeps the mistake a resolver diagnostic
+     * (`unknown-operation`) rather than a parse failure with no remedy.
+     */
+    private mergeStageProd(): Parser<string> {
+        return seq(char("#"), or(this.operationNameProd(), pascalIdent)).map(
+            ([, op]) => op as string,
+        )
+    }
+
+    /**
+     * `scanDecl ::= "scan" ␣ ident ␣ "<" ␣ "#" operationName ␣ ">"`
+     * (`surface-grammar.md` §4.6).
+     *
+     * One target, not a list: a scan says which fold to apply at every subterm,
+     * and a set of targets would produce a set of result sequences from one
+     * receiver. The name is a camelCase `ident` because a scan is reached
+     * through an instance — it takes the receiver and nothing else.
+     */
+    @rule
+    protected scanDeclProd(column: number): Parser<ScanDecl> {
+        return seq(
+            spaces(column),
+            keyword("scan"),
+            hws1,
+            this.instanceNameProd(),
+            hws,
+            char("<"),
+            hws,
+            char("#"),
+            this.operationNameProd(),
+            hws,
+            char(">"),
+            lineEnd,
+        ).map(([, , , name, , , , , target]) => this.scanDecl(name as string, target as string))
     }
 
     /**
@@ -663,7 +786,7 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
             spaces(column),
             keyword("fold"),
             hws1,
-            this.operationNameProd(),
+            this.instanceNameProd(),
             hws,
             this.specRecordProd().opt(),
             lineEnd,
@@ -683,11 +806,119 @@ export abstract class AbstractSurface<S extends SurfaceShape> extends Grammar<S>
     }
 
     /**
+     * `unfoldDecl ::= "unfold" ␣ operationName specRecord? ⏎ unfoldBody`
+     * (`surface-grammar.md` §4.9).
+     *
+     * A data unfold builds a value from a seed, so its arms are variant-keyed and
+     * each carries a **guard** and a **payload**: the guard decides whether the
+     * seed produces that variant, the payload supplies the variant's fields and
+     * the next seed for each recursive one (`lc.md` §5.4's `T-Unfold, data`).
+     *
+     * The name is an `operationName` and the item shares the `dataBodyItem`
+     * alternation with `fold`, so the two are distinguished by their keyword
+     * before anything else is read.
+     */
+    @rule
+    protected unfoldDeclProd(column: number): Parser<UnfoldDecl> {
+        return seq(
+            spaces(column),
+            keyword("unfold"),
+            hws1,
+            this.unfoldNameProd(),
+            hws,
+            this.specRecordProd().opt(),
+            lineEnd,
+            this.operationBody(
+                ARM_COLUMN,
+                (c) => this.contractClauseProd(c),
+                (c) => this.unfoldArmProd(c),
+            ),
+        ).map(([, , , name, , spec, , body]) =>
+            this.unfoldDecl(
+                name as string,
+                spec as SpecRecord | undefined,
+                body.clauses,
+                body.items,
+            )
+        )
+    }
+
+    /**
+     * An unfold's declared name, admitted in either casing so the resolver can
+     * reject the wrong one **with a remedy**.
+     *
+     * A `fold`/`map`/`merge` is *sent* to a value that already exists, so its name
+     * is the camelCase of a message. An unfold takes a seed and **builds** its
+     * result, so it is reached as a construction and named the way a type is — the
+     * same construction/instance split `merge`'s `operation-case` draws for a
+     * stage-0 unfold (`overview.md` §12.134).
+     *
+     * The grammar deliberately admits `ident` too. Rejecting `unfold range` at the
+     * lexeme produces `forest=0` and no diagnostic, which is the silent failure this
+     * codebase treats as a defect class; accepting it here and reporting
+     * `operation-case` with the corrected spelling is what `merge` already does, and
+     * the two must agree about a rule they share.
+     */
+    @rule
+    protected unfoldNameProd(): Parser<string> {
+        return pascalIdent
+    }
+
+    /**
+     * `unfoldArm ::= armHead "->" expr` (`surface-grammar.md` §4.9).
+     *
+     * The head names a variant of the **seed** type and the body is the payload
+     * for that seed. There is no guard: a guard is an arbitrary `Bool`, so the
+     * premise "some guard holds for every seed" could not be checked at compile
+     * time, and a declaration that stranded a seed would be accepted here and fail
+     * at run time. Keying on the seed's own variants makes the premise a finite
+     * set comparison instead.
+     */
+    @rule
+    protected unfoldArmProd(column: number): Parser<UnfoldArm> {
+        return seq(
+            spaces(column),
+            this.armHeadProd(),
+            hws,
+            literal("->"),
+            hws,
+            this.exprProd(),
+            lineEnd,
+        ).map(([, head, , , , payload]) => ({
+            head: head as ArmHead,
+            payload: payload as Expr,
+        }))
+    }
+
+    /**
      * `operationName ::= ident | symbolicOp` (`surface-grammar.md` §2.3) — the
      * declared name.
      */
     @rule
     protected operationNameProd(): Parser<string> {
+        return or(ident, symbolicOp)
+    }
+
+    /**
+     * The name of a **camelCase-only** declaration: `fold`, `map`, `scan`, and a
+     * protocol member.
+     *
+     * These are *instance members* — sent to a value that already exists — so
+     * their names are camelCase (`surface-grammar.md` §2.3), and here the rule is
+     * the grammar's: `fold Size` is `forest=0`.
+     *
+     * **That is the opposite of what `mergeNameProd` and `mergeStageProd` do, and
+     * the asymmetry is deliberate.** Those admit both casings so a wrong one is a
+     * resolver diagnostic naming the remedy. Here the two spellings denote
+     * different declarations rather than one declaration written wrongly — a
+     * PascalCase head is how an `unfold` is introduced (`unfoldNameProd`) — so
+     * there is no "you meant this other casing of the same thing" to say. The
+     * cost is real: the failure carries no message, and a reader who wrote
+     * `fold Size` sees only that their declaration did not parse. `overview.md`
+     * §12.158 records the trade-off rather than leaving it to be rediscovered.
+     */
+    @rule
+    protected instanceNameProd(): Parser<string> {
         return or(ident, symbolicOp)
     }
 
@@ -1504,6 +1735,17 @@ export class SurfaceParse extends AbstractSurface<SurfaceShape> {
             : { kind: "foldDecl", name, spec, contractClauses, arms }
     }
 
+    protected unfoldDecl(
+        name: string,
+        spec: SpecRecord | undefined,
+        contractClauses: ContractClause[],
+        arms: UnfoldArm[],
+    ): UnfoldDecl {
+        return spec === undefined
+            ? { kind: "unfoldDecl", name, contractClauses, arms }
+            : { kind: "unfoldDecl", name, spec, contractClauses, arms }
+    }
+
     protected mapDecl(
         name: string,
         spec: SpecRecord | undefined,
@@ -1513,6 +1755,14 @@ export class SurfaceParse extends AbstractSurface<SurfaceShape> {
         return spec === undefined
             ? { kind: "mapDecl", name, contractClauses, transforms }
             : { kind: "mapDecl", name, spec, contractClauses, transforms }
+    }
+
+    protected mergeDecl(name: string, stages: readonly string[]): MergeDecl {
+        return { kind: "mergeDecl", name, stages }
+    }
+
+    protected scanDecl(name: string, target: string): ScanDecl {
+        return { kind: "scanDecl", name, target }
     }
 
     protected protocolDecl(

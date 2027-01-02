@@ -4,7 +4,18 @@
  */
 
 import { LCTypeCheck } from "../src/index.ts"
-import { Any, FunType, Nothing, type Type, TypeEnv } from "../src/core/types.ts"
+import {
+    Any,
+    DataType,
+    Family,
+    Field,
+    FunType,
+    Nothing,
+    type Type,
+    TypeEnv,
+    Variant,
+} from "../src/core/types.ts"
+import { TypeRegistry } from "../src/core/grammar.ts"
 import { createTestFixtures } from "./fixtures.ts"
 import { assert, assertEquals } from "@std/assert"
 
@@ -17,6 +28,52 @@ function typeForestOf(src: string, gamma: TypeEnv = new TypeEnv()): Set<Type> {
     return new LCTypeCheck().setRegistry(registry).parseWith(src, gamma)
 }
 
+Deno.test("TypeCheck: T-Unfold-Data types an unfold over a data seed", () => {
+    // Arms are keyed by the SEED's variants, and the conclusion is the
+    // annotation's carrier. `NatList` is not in the shared fixtures, so this
+    // test builds it: the rule is about a μ carrier built from a μ seed.
+    const list = DataType.define("NatList")
+        .addVariant(
+            new Variant("Nil", []),
+            new Variant("Cons", [new Field("head", nat), new Field("rest", Family)]),
+        )
+        .build()
+    // A fresh registry: `register` REJECTS a duplicate name, and the shared
+    // fixture registry is reused across every test in this file.
+    const own = new TypeRegistry()
+    own.register(nat)
+    own.register(list)
+    const tc = new LCTypeCheck().setRegistry(own)
+    const result = tc.parseWith(
+        // `rest` is recursive, so its argument is the NEXT SEED (`pred`), not a
+        // built `NatList` — that is what the arm's seed mode licenses.
+        "unfold [NatList] Succ(Zero()) { Zero() -> Nil(), Succ(pred) -> Cons(pred, pred) }",
+        new TypeEnv(),
+    )
+    assertEquals(
+        [...result].map((t) => (t instanceof DataType ? t.name : String(t))),
+        ["NatList"],
+    )
+})
+
+Deno.test("TypeCheck: T-Unfold-Data rejects a seed variant with no arm", () => {
+    // Exhaustiveness is the premise the rule exists for: a seed shape with no
+    // arm has no result, and that is a finite, detectable omission.
+    const list = DataType.define("NatList")
+        .addVariant(new Variant("Nil", []))
+        .build()
+    // A fresh registry: `register` REJECTS a duplicate name, and the shared
+    // fixture registry is reused across every test in this file.
+    const own = new TypeRegistry()
+    own.register(nat)
+    own.register(list)
+    const tc = new LCTypeCheck().setRegistry(own)
+    const result = tc.parseWith(
+        "unfold [NatList] Succ(Zero()) { Zero() -> Nil() }",
+        new TypeEnv(),
+    )
+    assertEquals(result.size, 0)
+})
 Deno.test("TypeCheck: \\x:Any. x has type Any → Any", () => {
     const tc = new LCTypeCheck()
     const result = tc.parseWith("\\x:Any. x", new TypeEnv())

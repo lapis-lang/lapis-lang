@@ -462,20 +462,19 @@ size = λe:Stack. fold_Stack e {
 Where `rest` in the `Push` handler is the already-folded result (of type `Int`), because `Family`
 positions are recursively folded.
 
-**A seedless unfold is a constant constructor.** When an unfold's spec record omits `in:`, it takes
-no seed, so its arms carry no bindings and the guard alone decides which arm produces:
+**There is no seedless unfold, and the earlier claim that there was is withdrawn.** An unfold takes
+a seed: `lc.md` §2.2's term grammar is `unfold [T] s {oⱼ → gⱼ}`, and both `T-Unfold` and
+`T-Unfold-Data` premise `Γ ⊢ s : Σ`. A term with no seed therefore has no typing rule and no
+evaluation step, so a surface declaration that omitted `in:` could only elaborate to something the
+core cannot read — the accept-and-drop class `design-decisions.md` §"A declaration form exists only
+where a specification and a semantic both do" exists to forbid.
 
-```lapis
-unfold Identity
-    Zero -> True
-```
-
-Elaborates to an unfold whose generator takes no argument — `Identity = unfold_T { Zero → true }` —
-and whose evaluation yields the nullary variant when its guard holds. Because there is no seed,
-there is no recursion input either: a seedless unfold produces one value, and a recursive field in
-its payload has no next seed to carry. That is why the shape is confined to constant constructors (a
-monoid's identity, a lattice's top) and why a protocol requires one from each conformer rather than
-defaulting it — the protocol cannot see the variants the arm would name.
+A previous revision of this section described the shape as a **constant constructor** — "one arm, no
+recursion input, total by having nothing to decide" — and offered a monoid's identity as the use
+case. The description was of a construct this calculus does not have. The monoid's identity is
+expressible without one: a zero-field `fold` returning the identity, or a `map`, both have rules.
+Resolution reports `invalid-composition` for an unfold with no `in:`, and the surface cannot emit
+the term.
 
 ### 3.2 `behavior` → ν-type + unfold/fold declarations
 
@@ -1581,7 +1580,7 @@ data IntList <: List
 | `io M`               | Mealy machine record `{init, request, respond}`                   | §3.6    |
 | `satisfies: P`       | Intersection type `τ <: P`                                        | §3.7    |
 | `fold op <spec>`     | `fold_T e {Cᵢ → hᵢ}`                                              | §3.1    |
-| `unfold Ctor <spec>` | `unfold_T s {oⱼ → gⱼ}`                                            | §3.2    |
+| `unfold Name <spec>` | `unfold_T s {cⱼ → gⱼ}` — arms keyed by the seed's variants        | §3.1    |
 | `map op <spec>`      | fold (data) or unfold (codata) with transform                     | §4.4    |
 | `merge op <#a, #b>`  | Composed fold/unfold (fusion rules)                               | §4.5    |
 | `scan foldName`      | fold with array-accumulating result type                          | §4.6    |
@@ -1660,13 +1659,29 @@ Branching is **structural dispatch**, in exactly two forms:
 
 - **Fold arms** dispatch on a variant. The arm keying _is_ the decision — `Red -> True` needs no
   guard, because `Red` is the condition.
-- **Unfold arms** decide on a seed: `guard | payload`, first match wins (`src/surface/grammar.ts`,
-  `unfoldArm`).
+- **Unfold arms** dispatch on a **seed variant**, for the same reason. The seed's shape selects the
+  arm, so there is one arm per seed variant and nothing is evaluated to decide
+  (`src/surface/grammar.ts`, `unfoldArm`).
+
+Neither form admits a guard that **chooses which arm runs**. The distinction is not "no `Bool`
+appears" — it is whether the value decides the _dispatch_. A `demands:` clause is a `Bool` and it is
+wrapped around a fold's body (§5.5), but it does not select the handler: the arm is already chosen
+by the variant, and the clause can only **abort the whole operation** with a named `DemandsError`.
+So a guarded fold still has exactly one handler for each value, and a failed `demands` is a
+_declared partiality_, not an undecidable dispatch.
+
+A guard that selects among arms is what the language forbids, because then the applicable arm is a
+fact about an expression's value that no checker can settle: a fold would have a value whose handler
+is unknown until run time, and an unfold would have a seed with no result whenever the guard is
+false. Dispatching on a variant instead makes the decision a fact about _shape_, which is decidable,
+so exhaustiveness is a check over a finite declared set rather than a proof obligation nothing can
+discharge. The same escape is available to an unfold — `demands:` bounds an operation rather than
+steering it — and it is the mechanism this section's rule leaves intact.
 
 A decision that is neither — a predicate computed over a value with no discriminating variants —
-belongs in an unfold over a declared seed type, not in a fold arm's body. `take` is the worked case
-(`syntax-design.md` §"Behavior"): its recursion is primitive recursion on a numeric seed whose step
-observes a `Stream`, so it is an anamorphism, not a catamorphism with a conditional inside.
+must be moved onto a type that has them. `take` is the case in point (`syntax-design.md`
+§"Behavior"): the budget cannot be an `Int`, because `Int` has no variants, so the seed carries a
+`Nat` whose `Zero` and `Succ` say when the descent stops.
 
 Two structural reasons the conditional has no home here:
 

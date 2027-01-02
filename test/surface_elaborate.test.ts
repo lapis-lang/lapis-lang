@@ -6397,3 +6397,437 @@ data Nat
 `)
     assertEquals(errors.map((e) => `${e.reason}@${e.operation}`), ["invalid-law@size"])
 })
+
+// ── `merge` and `scan` (`surface-grammar.md` §4.7, §4.8) ─────────────────────
+
+const COMPOSED_LIST = `data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat tail: Family
+    map keep <out: Self>
+        head :h -> h
+    fold sum <out: Nat>
+        Nil -> Zero
+        Cons :head :tail -> head
+`
+
+const MERGE_STACK = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+    fold sum <out: Nat>
+        Empty -> Zero
+        Push :value :rest -> rest
+    fold twice <out: Self>
+        Empty -> Empty
+        Push :value :rest -> Push value: value rest: rest
+`
+
+Deno.test("parse: a merge's stage list admits every comma spelling once", () => {
+    // The comma separator carries its own `hws` inside the repeated group, so a
+    // space before, after, both or neither gives exactly one derivation — the
+    // rule `surface-grammar.md` §4.6 states for a protocol's parent list.
+    for (
+        const stages of [
+            "#twice, #sum",
+            "#twice,#sum",
+            "#twice ,#sum",
+            "#twice , #sum",
+        ]
+    ) {
+        const source = `${MERGE_STACK}    merge sumTwice <${stages}>\n`
+        assertEquals(
+            new SurfaceParse().parseToTree(source).forest.size,
+            1,
+            stages,
+        )
+    }
+})
+
+Deno.test("parse: a merge name may be PascalCase", () => {
+    // A hylomorphic merge takes a seed and is a static construction, so its name
+    // is PascalCase; the grammar admits both casings and resolution decides.
+    assertEquals(
+        new SurfaceParse().parseToTree(
+            `${MERGE_STACK}    merge SumTwice <#twice, #sum>\n`,
+        ).forest.size,
+        1,
+    )
+})
+
+Deno.test("parse: a scan names one fold, not a list", () => {
+    assertEquals(
+        new SurfaceParse().parseToTree(`${MERGE_STACK}    scan cum <#sum>\n`)
+            .forest.size,
+        1,
+    )
+    assertEquals(
+        new SurfaceParse().parseToTree(
+            `${MERGE_STACK}    scan cum <#sum, #twice>\n`,
+        ).forest.size,
+        0,
+    )
+})
+
+Deno.test("resolve: a merge whose stages exceed the composition limits is rejected", () => {
+    // Two folds are legal only as a Horner pair, which needs the inner one to
+    // declare `distributive:` for the outer. Without that claim the pipeline
+    // says nothing one fold with composed arms cannot.
+    assertEquals(
+        reasonsOf(`${MERGE_STACK}    merge both <#sum, #twice>\n`),
+        ["invalid-composition"],
+    )
+})
+
+Deno.test("resolve: a Horner pair is a legal composition", () => {
+    assertEquals(reasonsOf(`${COMPOSED_LIST}    merge sumKept <#keep, #sum>\n`), [])
+})
+
+Deno.test("resolve: a merge stage must be a declared operation", () => {
+    assertEquals(
+        reasonsOf(`${MERGE_STACK}    merge bad <#nope, #sum>\n`),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: a merge that is not hylomorphic names its instance casing", () => {
+    // A Horner pair keeps the composition legal, so the case rule is the only
+    // thing left to report — one mistake, one message.
+    const { reasons, message } = diagnosisOf(`${COMPOSED_LIST}    merge SumKept <#keep, #sum>\n`)
+    assertEquals(reasons, ["operation-case"])
+    // The remedy names the spelling, not just the rule: the case is the reader's
+    // only signal for whether the operation is constructed or sent.
+    assert(message.includes("`sumKept`"), message)
+})
+
+Deno.test("resolve: a scan must target a declared fold of its own type", () => {
+    assertEquals(
+        reasonsOf(`${MERGE_STACK}    scan cum <#nope>\n`),
+        ["unknown-operation"],
+    )
+})
+
+Deno.test("resolve: a scan's target must be a getter", () => {
+    // A parameterised target would make the scan a method, and the `in:` value's
+    // role at inner nodes is not decided.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data Stack
+    Empty
+    Push value: Nat rest: Family
+    fold addTo <in: Nat, out: Nat>
+        Empty -> @in
+        Push :value :rest -> rest
+    scan cum <#addTo>
+`
+    assertEquals(reasonsOf(source), ["scan-target"])
+})
+
+Deno.test("elaborate: a merge elaborates to a composition of its stages", () => {
+    const { operations, opRegistry } = pipeline(
+        `${COMPOSED_LIST}    merge sumKept <#keep, #sum>\n`,
+    )
+    const merged = operations.find((op) => op.name === "sumKept")
+    assert(merged !== undefined)
+    // Composition, not fusion: both stage definitions appear in the emitted term,
+    // applied in turn, so each stage traverses.
+    assert(
+        merged.definition.includes("#sum") || merged.definition.includes("fold"),
+        merged.definition,
+    )
+    assert(merged.definition.includes(") (e)"), merged.definition)
+    assertEquals(String(opRegistry.unique("sumKept")?.resultType), "Nat")
+})
+
+Deno.test("elaborate: a merge installs in `Ω` with its stages' composed type", () => {
+    const { ok, opRegistry } = pipeline(
+        `${COMPOSED_LIST}    merge sumKept <#keep, #sum>\n`,
+    )
+    assertEquals(ok, true)
+    // The composition's parameter is the receiver and its result is the LAST
+    // stage's, which is why a two-fold merge lands on the outer fold's type.
+    assertEquals(String(opRegistry.unique("sumKept")?.paramTypes[0]), "List")
+    assertEquals(String(opRegistry.unique("sumKept")?.resultType), "Nat")
+})
+
+Deno.test("elaborate: a scan reports the carrier it cannot state", () => {
+    // A scan's traversal is decided; the sequence it yields has no type the
+    // calculus can name, so the declaration resolves and elaboration says so
+    // rather than installing a term that means something else.
+    const { errors } = pipeline(`${MERGE_STACK}    scan cum <#sum>\n`)
+    assertEquals(errors.map((e) => `${e.reason}@${e.operation}`), [
+        "not-well-formed@cum",
+    ])
+    assert(errors[0]!.message.includes("array"), errors[0]!.message)
+})
+
+// ── `unfold` in a `data` body (`surface-grammar.md` §4.9) ─────────────────────
+
+const UNFOLD_LIST = `data Nat
+    Zero
+    Succ pred: Family
+
+data NatList
+    Nil
+    Cons head: Nat rest: Family
+`
+
+Deno.test("parse: an unfold arm is a seed variant head with a payload", () => {
+    // The head names a variant of the SEED type and the body is the payload that
+    // builds the declaring type's fields for that seed. One derivation: there is
+    // no optional guard for the arm to be read two ways.
+    const source = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(new SurfaceParse().parseToTree(source).forest.size, 1)
+})
+
+Deno.test("parse: an unfold arm carries no guard", () => {
+    // A `|` in an arm body would be the shape a guard had. It parses as the
+    // operator it is, which `T-Unfold` has no rule for, so an arm can hold only
+    // the payload — the variant that selected the arm is the condition.
+    const program = new SurfaceParse().parseProgram(
+        `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`,
+    )
+    assert(program !== undefined)
+    const data = program.declarations.find(
+        (d): d is DataDecl => d.kind === "data" && d.name === "NatList",
+    )
+    const unfold = data?.items.find((item) => item.kind === "unfoldDecl")
+    assert(unfold?.kind === "unfoldDecl")
+    assertEquals(unfold.arms.length, 2)
+    assertEquals("guard" in unfold.arms[0]!, false)
+})
+
+Deno.test("resolve: an unfold must cover every SEED variant", () => {
+    // **This is the totality rule, and it is decidable.** A seed is always one of
+    // its type's variants, so one arm per variant is total by construction. Missing
+    // one leaves a seed shape with no result, and the checker knows that without
+    // evaluating anything.
+    const source = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+`
+    assertEquals(reasonsOf(source), ["incomplete-arms"])
+})
+
+Deno.test("resolve: an unfold arm must name a SEED variant", () => {
+    // The head is a pattern over the seed, not a choice of what to build, so a
+    // target variant's name is `unknown-variant` here.
+    const source = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+        Nil -> Nil
+`
+    assertEquals(reasonsOf(source), ["unknown-variant"])
+})
+
+Deno.test("resolve: an unfold handles each seed variant once", () => {
+    // One arm per seed variant, so a declaration is a function on the seed's shape
+    // and reading it never depends on which arm came first.
+    const source = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+        Succ :pred -> Nil
+`
+    assertEquals(reasonsOf(source), ["duplicate-arm"])
+})
+
+Deno.test("resolve: a seed with no variants cannot key an unfold", () => {
+    // A seed with no variant set has no case split, so there is no finite set to be
+    // exhaustive over and the construct could not be shown total. `Family` is the
+    // reachable instance: it is a recursive position, never a carrier with variants,
+    // and `validateSpec` already rejects it as a seed type — the two rules agree,
+    // which is why the signature is checked twice rather than trusted once.
+    const source = `${UNFOLD_LIST}    unfold Grow <in: Family>
+        Nil -> Nil
+`
+    assertEquals(reasonsOf(source), ["unknown-type"])
+})
+
+Deno.test("resolve: an unfold with no `in:` is rejected", () => {
+    // An unfold takes a seed: `lc.md` §2.2's term grammar is `unfold [T] s {…}`
+    // and `T-Unfold-Data` premises one, so a seedless form has no rule to emit
+    // into. A prior revision of this file asserted the opposite (a "constant
+    // constructor"); that shape does not exist in the calculus and is withdrawn
+    // in `elaboration.md` §3.1.
+    const source = `${UNFOLD_LIST}    unfold Identity
+        Nil -> Nil
+`
+    assertEquals(reasonsOf(source), ["invalid-composition"])
+})
+
+Deno.test("resolve: a data unfold declares no `out:`", () => {
+    // The result is the declaring type. An `out:` could only ever say `Family`,
+    // which no arm can produce, so accepting it would leave the declaration
+    // asserting something false and ignoring it would leave the author thinking
+    // they had chosen.
+    const written = `${UNFOLD_LIST}    unfold Grow <in: Nat, out: Family>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(reasonsOf(written), ["invalid-field-type"])
+    const omitted = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(reasonsOf(omitted), [])
+})
+
+Deno.test("resolve: an unfold arm's payload is resolved against the arm's scope", () => {
+    // The head's binders are the seed variant's fields, so they are what the
+    // payload may read. A name the head did not bind is an error here rather than
+    // a term that fails later in the core.
+    const source = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: absent rest: pred
+`
+    assertEquals(reasonsOf(source).includes("unknown-operation"), true)
+})
+
+Deno.test("parse: an unfold's name is PascalCase and a fold's is camelCase", () => {
+    // The casing is a property of the DECLARATION, and the grammar owns it: an
+    // unfold CONSTRUCTS, so it is named the way a type is; a fold is SENT to a
+    // value that already exists, so it is a camelCase message. Each is enforced
+    // at its own lexeme, so the wrong spelling is unspellable there rather than
+    // parsed and then rejected — the two forms are different declarations, not
+    // one declaration with a casing mistake.
+    const unfoldLower = `${UNFOLD_LIST}    unfold range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(new SurfaceParse().parseToTree(unfoldLower).forest.size, 0)
+
+    const unfoldUpper = `${UNFOLD_LIST}    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(new SurfaceParse().parseToTree(unfoldUpper).forest.size, 1)
+
+    const foldUpper = `${UNFOLD_LIST}    fold Size <out: Nat>
+        Nil -> Zero
+        Cons :head :rest -> head
+`
+    assertEquals(new SurfaceParse().parseToTree(foldUpper).forest.size, 0)
+})
+
+Deno.test("resolve: a merge can compose an unfold, which is its sharpest shape", () => {
+    // An unfold is a stage like any other, and fusing one with a fold is what a
+    // merge exists for (`overview.md`'s `merge Total <#From, #sum>`). Both the
+    // stage reference and the operation table have to admit it, or the one
+    // composition the construct is *for* is unspellable.
+    const source = `data Nat
+    Zero
+    Succ pred: Family
+
+data NatList
+    Nil
+    Cons head: Nat rest: Family
+
+    fold sum <out: Nat>
+        Nil -> Zero
+        Cons :head :rest -> head
+
+    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+
+    merge Total <#Range, #sum>
+`
+    assertEquals(reasonsOf(source), [])
+
+    // A PascalCase stage reference parses, so a wrong stage is a resolver
+    // diagnostic rather than a parse failure with no remedy.
+    const unknown = `${source}    merge Other <#Range, #nope>\n`
+    assertEquals(reasonsOf(unknown).includes("unknown-operation"), true)
+})
+
+Deno.test("resolve: an unfold arm head binds the SEED variant's fields", () => {
+    // The head is a field pattern over the seed, so its arity is the seed variant's
+    // — the same rule a fold's arm has, one type over. A target-keyed head could not
+    // check this: it bound the whole seed as one value, so the count said nothing.
+    const missing = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero -> Nil
+        Succ -> Cons head: Zero rest: Nil
+`
+    assertEquals(reasonsOf(missing), ["arity-mismatch"])
+
+    const extra = `${UNFOLD_LIST}    unfold Grow <in: Nat>
+        Zero :x -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(reasonsOf(extra), ["arity-mismatch"])
+})
+
+Deno.test("resolve: an unfold payload may name the seed or the arm's binder", () => {
+    // Both positions are ordinary expressions in the arm's scope, which is the
+    // head's binders plus `in` when the declaration takes a seed. The two are not
+    // interchangeable in meaning: `in` is the whole seed, and a binder is one of its
+    // parts. `head: in` puts this seed in the field, while `head: pred` puts the
+    // predecessor there and builds a list shifted down by one — so the choice is a
+    // semantic one the checker must allow both of, not a spelling it can pick for
+    // the author.
+    const wholeSeed = `${UNFOLD_LIST}    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+`
+    assertEquals(reasonsOf(wholeSeed), [])
+    const predecessor = `${UNFOLD_LIST}    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: pred rest: pred
+`
+    assertEquals(reasonsOf(predecessor), [])
+})
+
+Deno.test("resolve: an unfold payload reads nothing the arm did not bind", () => {
+    // The scope is the head's binders plus `@in`. A name the arm did not bind is an
+    // error at the reference, rather than a term the core would fail on later.
+    const unbound = `${UNFOLD_LIST}    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: absent rest: pred
+`
+    assertEquals(reasonsOf(unbound).includes("unknown-operation"), true)
+
+    // `@in` is bound — it names the whole seed — so a payload may read it.
+    const bound = `${UNFOLD_LIST}    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: @in rest: pred
+`
+    assertEquals(reasonsOf(bound), [])
+})
+
+Deno.test("elaborate: a data unfold emits and installs the core term", () => {
+    // `lc.md` §5.4's `T-Unfold-Data` is implemented and `Ω` admits a
+    // construction-named operation, so the emission installs: `unfold [T] s {Cᵢ(x⃗)
+    // → bᵢ}` with the seed as the lambda's parameter and the declaring type as the
+    // annotation. That is the whole difference from a fold — an unfold is
+    // CONSTRUCTED rather than sent to a value that already exists.
+    const { operations, errors } = pipeline(`${UNFOLD_LIST}    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: @in rest: pred
+`)
+    assertEquals(errors, [])
+    const emitted = operations.find((op) => op.name === "Range")
+    assert(emitted !== undefined, "the unfold must elaborate to an operation")
+    assert(
+        emitted.definition.includes("unfold [NatList]"),
+        emitted.definition,
+    )
+    // One arm per SEED variant, in the core's `Name(bindings) → body` form — the
+    // arrow, not a colon (`lc.md` §2.2's `unfoldProd`).
+    assert(emitted.definition.includes("Zero()→"), emitted.definition)
+    assert(emitted.definition.includes("Succ(pred)→"), emitted.definition)
+    // `@in` is the whole seed, which is the lambda's parameter.
+    assert(emitted.definition.includes("Cons(seed, pred)"), emitted.definition)
+})

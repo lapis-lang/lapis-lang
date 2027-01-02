@@ -30,6 +30,12 @@ const expectedTyping = [
     ["T-TAbs", ["typeAbs"], [], ["result : ∀α<:σ.τ"]],
     ["T-TApp", ["typeApp"], ["body : ∀α<:σ.τ  ∧  T₂ <: σ"], ["result : τ[α:=T₂]"]],
     ["T-Unfold", ["unfold"], [], ["result : T"]],
+    [
+        "T-Unfold-Data",
+        ["unfoldData"],
+        ["seed : Σ (a data type)  ∧  every variant of Σ has an arm"],
+        ["result : T"],
+    ],
     ["T-Var", ["varRef"], ["x : σ ∈ Γ"], ["result : σ"]],
     ["T-Variant", ["construct"], [], ["result : T"]],
 ] as const

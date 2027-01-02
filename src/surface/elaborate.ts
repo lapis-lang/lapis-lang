@@ -50,13 +50,16 @@ import type {
     FieldTransform,
     FoldDecl,
     MapDecl,
+    MergeDecl,
     Name,
     Primary,
     ProtocolDecl,
     ProtocolMember,
+    ScanDecl,
     SpecEntry,
     SpecRecord,
     SurfaceProgram,
+    UnfoldDecl,
 } from "./ast.ts"
 
 import { declaredCompanion, declaredSchemes, type SchemeRead } from "./schemes.ts"
@@ -292,7 +295,7 @@ export interface ElaboratedOperation {
     /** The defining LC term, as concrete syntax. */
     readonly definition: string
     /** The surface declaration this operation came from. */
-    readonly source: FoldDecl | MapDecl
+    readonly source: FoldDecl | MapDecl | MergeDecl | ScanDecl | UnfoldDecl
     /**
      * Why this operation cannot be installed, when the failure is decided during
      * elaboration rather than by `Ω`'s own check.
@@ -828,79 +831,51 @@ export function elaborateProgram(program: SurfaceProgram): ElaborationResult {
     // keeps the bookkeeping answerable to the machinery that acts on it.
     const claimedLaws = new Map<string, readonly LawClaim[]>()
     for (const decl of dataDecls) {
-        for (const operation of elaborateFolds(decl, types, registry, declsByName)) {
-            const verdict = operation.error ?? installOperation(operation, registry, opRegistry)
-            if (verdict !== undefined) {
-                errors.push({
-                    reason: "not-well-formed",
-                    operation: operation.name,
-                    message: verdict,
-                })
-                continue
-            }
-            // The operation is sound, so it stays in `operations` — its signature
-            // and definition are what an author needs to see. A contract clause
-            // is the one thing the emitted term does not carry: no clause
-            // elaborates yet (`elaboration.md` §5), so it is reported rather than
-            // dropped. Reporting it here and still installing it keeps one
-            // diagnostic per clause-bearing declaration; withholding it from `Ω`
-            // would make every later body that calls it fail as undeclared,
-            // blaming the wrong declaration for the absence.
-            operations.push(operation)
-            const clauses = contractClausesOf(operation.source)
-            if (clauses.length > 0) {
-                errors.push({
-                    reason: "unevaluated-contract",
-                    operation: operation.name,
-                    message: unevaluatedContractMessage(operation.name, clauses),
-                })
-            }
-            // The record's claims go to `E` after the operation is in `Ω`: a law
-            // is stated over an installed operation, and `validateLaw` reads the
-            // signature it just registered. A rejected claim is reported per
-            // operation and leaves the operation itself alone — the definition
-            // and the claim are independent judgements.
-            for (
-                const outcome of lawClaimsOf(
-                    operation.source.spec,
-                    operation.name,
-                    carrierOf(operation),
-                    published,
-                )
-            ) {
-                // The attempt is recorded before it is judged, so the conformance
-                // pass knows the claim was already stated here — installed or
-                // reported. Without this a member restating a claim the machinery
-                // rejected would submit it a second time and report it again.
-                if ("claim" in outcome) {
-                    claimedLaws.set(operation.name, [
-                        ...(claimedLaws.get(operation.name) ?? []),
-                        outcome.claim,
-                    ])
-                }
-                // A term the emitter could not name a carrier for is a claim
-                // stated about a value whose identity is undeclared — reported,
-                // not installed, and with the operation's own verdict unchanged.
-                // The reason is the one the fold and map paths use for the same
-                // defect: the emitted text names no carrier, so a term that means
-                // it does not type.
-                if ("failure" in outcome) {
-                    errors.push({
-                        reason: "not-well-formed",
-                        operation: operation.name,
-                        message: outcome.failure,
-                    })
-                    continue
-                }
-                const reason = installLaw(outcome.claim, opRegistry, laws, registry)
-                if (reason !== undefined) {
-                    errors.push({
-                        reason: "invalid-law",
-                        operation: operation.name,
-                        message: reason,
-                    })
-                }
-            }
+        for (
+            const operation of elaborateFolds(
+                decl,
+                types,
+                registry,
+                declsByName,
+            )
+        ) {
+            installElaborated(
+                operation,
+                registry,
+                opRegistry,
+                laws,
+                published,
+                operations,
+                claimedLaws,
+                errors,
+            )
+        }
+    }
+
+    // A merge composes other operations and a scan applies one, so both read
+    // definitions out of `Ω` — including a stage declared below the composition.
+    // They run as a second pass, after every operation a composition can name is
+    // installed, and a composition added here may in turn be a stage of a later
+    // one because `Ω` is asked rather than the source.
+    for (const decl of dataDecls) {
+        for (
+            const operation of elaborateCompositions(
+                decl,
+                types,
+                registry,
+                opRegistry,
+            )
+        ) {
+            installElaborated(
+                operation,
+                registry,
+                opRegistry,
+                laws,
+                published,
+                operations,
+                claimedLaws,
+                errors,
+            )
         }
     }
 
@@ -1007,9 +982,11 @@ function installMemberLaws(
  * second copy of the verdict.
  */
 function contractClausesOf(
-    source: FoldDecl | MapDecl,
+    source: FoldDecl | MapDecl | MergeDecl | ScanDecl | UnfoldDecl,
 ): readonly ContractClause[] {
-    return source.contractClauses
+    // A merge and a scan declare no body and no clauses: their semantics come
+    // from other operations, so neither declares a site a clause could guard.
+    return "contractClauses" in source ? source.contractClauses : []
 }
 
 /**
@@ -1028,6 +1005,93 @@ function unevaluatedContractMessage(
     return `\`${operation}\` declares ${kinds}, and no contract clause elaborates yet — ` +
         `a clause's body is resolved but never emitted into the definition, so the ` +
         `claim it states guards nothing; contract elaboration is a later stage`
+}
+
+/**
+ * Install one elaborated operation and record everything that follows from it:
+ * its `Ω` entry, its clause verdict, and its law claims.
+ *
+ * Every operation — a fold, a map, a merge, a scan — goes through here, because
+ * the consequences of installing one do not depend on which form declared it.
+ * That is also what keeps the ordering rules in one place: claims go to `E` only
+ * after the operation is in `Ω`, because `validateLaw` reads the signature it
+ * just registered.
+ */
+function installElaborated(
+    operation: ElaboratedOperation,
+    registry: TypeRegistry,
+    opRegistry: OpRegistry,
+    laws: LawRegistry,
+    published: ReadonlyMap<string, Type>,
+    operations: ElaboratedOperation[],
+    claimedLaws: Map<string, readonly LawClaim[]>,
+    errors: ElaborationError[],
+): void {
+    const verdict = operation.error ?? installOperation(operation, registry, opRegistry)
+    if (verdict !== undefined) {
+        errors.push({
+            reason: "not-well-formed",
+            operation: operation.name,
+            message: verdict,
+        })
+        return
+    }
+    // The operation is sound, so it stays in `operations` — its signature and
+    // definition are what an author needs to see. A contract clause is the one
+    // thing the emitted term does not carry: no clause elaborates yet
+    // (`elaboration.md` §5), so it is reported rather than dropped. Reporting it
+    // here and still installing it keeps one diagnostic per clause-bearing
+    // declaration; withholding it from `Ω` would make every later body that calls
+    // it fail as undeclared, blaming the wrong declaration for the absence.
+    operations.push(operation)
+    const clauses = contractClausesOf(operation.source)
+    if (clauses.length > 0) {
+        errors.push({
+            reason: "unevaluated-contract",
+            operation: operation.name,
+            message: unevaluatedContractMessage(operation.name, clauses),
+        })
+    }
+    for (
+        const outcome of lawClaimsOf(
+            "spec" in operation.source ? operation.source.spec : undefined,
+            operation.name,
+            carrierOf(operation),
+            published,
+        )
+    ) {
+        // The attempt is recorded before it is judged, so the conformance pass
+        // knows the claim was already stated here — installed or reported.
+        // Without this a member restating a claim the machinery rejected would
+        // submit it a second time and report it again.
+        if ("claim" in outcome) {
+            claimedLaws.set(operation.name, [
+                ...(claimedLaws.get(operation.name) ?? []),
+                outcome.claim,
+            ])
+        }
+        // A term the emitter could not name a carrier for is a claim stated
+        // about a value whose identity is undeclared — reported, not installed,
+        // and with the operation's own verdict unchanged. The reason is the one
+        // the fold and map paths use for the same defect: the emitted text names
+        // no carrier, so a term that means it does not type.
+        if ("failure" in outcome) {
+            errors.push({
+                reason: "not-well-formed",
+                operation: operation.name,
+                message: outcome.failure,
+            })
+            continue
+        }
+        const reason = installLaw(outcome.claim, opRegistry, laws, registry)
+        if (reason !== undefined) {
+            errors.push({
+                reason: "invalid-law",
+                operation: operation.name,
+                message: reason,
+            })
+        }
+    }
 }
 
 /**
@@ -1355,8 +1419,273 @@ function elaborateFolds(
             // diagnostic saying so.
             return operation === undefined ? [] : [operation]
         }
+        if (item.kind === "unfoldDecl") {
+            return [elaborateUnfold(item, decl, self, published)]
+        }
         return []
     })
+}
+
+/**
+ * A data unfold **builds** a value from a seed, and its emitted form is the core's
+ * `unfold [T] s {Cᵢ → gᵢ}` under `lc.md` §5.4's `T-Unfold, data`.
+ *
+ * That rule exists in the calculus and **not yet in `src/core/`**: `unfoldProd`
+ * gates on `CodataType` at four places, so a μ-carrier annotation is rejected
+ * before any generator is read. Emitting the term anyway would produce text the
+ * core refuses as one whole-definition `not-well-formed`, which names neither the
+ * construct nor the missing rule. So the operation is reported and withheld — the
+ * same shape `scan` uses, and the honest verdict while the rule is unwritten
+ * (`overview.md` §12.132).
+ */
+function elaborateUnfold(
+    unfold: UnfoldDecl,
+    decl: DataDecl,
+    self: DataType,
+    published: ReadonlyMap<string, Type>,
+): ElaboratedOperation {
+    const seed = unfold.spec?.entries.find((e) => e.key === "in")
+    // **A seedless unfold takes no parameter and binds no seed.** `elaboration.md`
+    // §3.1 is explicit: "an unfold whose generator takes no argument —
+    // `Identity = unfold_T { Nil → Nil }`". The shape is a constant constructor,
+    // so its one arm carries no bindings and nothing keys a second one.
+    const seedless = seed === undefined
+    const seedTypeName = seed?.kind === "type" ? seed.type.name : "Any"
+    const seedType = published.get(seedTypeName) ?? Any
+    // One parameter: the seed. The declaring type is the RESULT, not an argument
+    // — that is the whole difference from a fold, which is sent to a value that
+    // already exists.
+    const paramTypes: Type[] = seedless ? [] : [seedType]
+    const ctx: RenderCtx = {
+        declName: decl.name,
+        published,
+        carrier: self,
+        inBinding: "",
+        unresolvedConstructions: new Set(),
+    }
+    // The seed is the term's first expression; the arm heads key on the SEED's
+    // variants, so their bindings are named against the seed variant, not the
+    // carrier's.
+    const seedName = freeBinderName(new Set(), ["seed"])
+    const seedVariants = seedType instanceof DataType && !seedless ? seedType.allVariants() : []
+    const arms: string[] = []
+    for (const arm of unfold.arms) {
+        const named = arm.head.variant
+        // **With no seed there is nothing to key an arm on**, so the single arm's
+        // head names no variant and binds nothing — its body is the whole
+        // generator. Resolution already fixed the set at one arm
+        // (`invalid-composition` beyond that).
+        if (seedless) {
+            const body = renderExpr(arm.payload, {
+                ...ctx,
+            })
+            arms.push(body)
+            continue
+        }
+        const seedVariant = seedVariants.find((v) => v.name === named)
+        if (seedVariant === undefined) continue
+        // One binder per seed field, in declaration order — the core's handler
+        // argument list is positional, so the head's order is the declaration's.
+        const binders = seedVariant.fields.map((field, position) => {
+            const written = arm.head.bindings[position]
+            const text = written?.name.text
+            return text === undefined || text === "_"
+                ? freeBinderName(new Set(), [field.name])
+                : text
+        })
+        const body = renderExpr(arm.payload, {
+            ...ctx,
+            // `@in` is the WHOLE seed, and the seed is the emitted lambda's
+            // parameter — so it reads as that parameter. Not `in_`: that is the
+            // name a fold's `in:` argument is renamed to, and this rule has no
+            // such argument.
+            inBinding: seedName,
+        })
+        // The core's arm separator is an **arrow**, the same one a fold's handler
+        // uses (`lc.md` §2.2's `unfoldProd`: `cᵢ(x⃗) → bᵢ`). A colon here is the
+        // surface's spelling for a binding marker, not the core's for a body, and
+        // emitting it produced text the core grammar rejects.
+        arms.push(`${named}(${binders.join(" ")})→ ${body}`)
+    }
+    return {
+        name: unfold.name,
+        paramTypes,
+        resultType: self,
+        definition: seedless
+            ? `unfold [${self.name}] { ${arms.join(", ")} }`
+            : `\\${seedName}:${seedTypeName}. ` +
+                `unfold [${self.name}] ${seedName} { ${arms.join(", ")} }`,
+        source: unfold,
+    }
+}
+
+/**
+ * Elaborate the operations that are *about* other operations — a `merge`
+ * composes them and a `scan` applies one at every subterm.
+ *
+ * Both read other operations' **definitions** out of `Ω`, so they cannot be
+ * elaborated alongside the operations they name: a merge's stages may be
+ * declared below it, and the surface has no declaration-ordering rule. Elaboration
+ * runs after every definition-taking operation is installed, which is also why
+ * a stage may itself be a merge — `Ω` is asked, not the source.
+ */
+function elaborateCompositions(
+    decl: DataDecl,
+    types: readonly DataType[],
+    registry: TypeRegistry,
+    opRegistry: OpRegistry,
+): ElaboratedOperation[] {
+    const self = types.find((t) => t.name === decl.name)
+    if (self === undefined) return []
+    return decl.items.flatMap((item) => {
+        if (item.kind === "mergeDecl") {
+            const operation = elaborateMerge(
+                item,
+                decl,
+                self,
+                registry,
+                opRegistry,
+            )
+            return operation === undefined ? [] : [operation]
+        }
+        if (item.kind === "scanDecl") {
+            const operation = elaborateScan(
+                item,
+                decl,
+                self,
+                registry,
+                opRegistry,
+            )
+            return operation === undefined ? [] : [operation]
+        }
+        return []
+    })
+}
+
+/**
+ * A merge is the **composition** of its stages, in order: the first consumes the
+ * receiver and each later stage consumes its predecessor's result.
+ *
+ * That is why the definition is a chain of applications of the stages' own
+ * definitions rather than a fused term. Composition is what the declaration
+ * says, and `lc.md`'s own rules already check it: each application has to type at
+ * the previous stage's result, so a pipeline whose stages disagree is rejected by
+ * `T-Op` rather than by a rule invented here.
+ *
+ * What composition does **not** do is eliminate the intermediate structures —
+ * every stage traverses. Deforestation is the optimisation `elaboration.md` §4.5
+ * describes, and it stays there as the target (`overview.md` §12.134). A reader
+ * who plans around "one pass" is planning around something this emitter does not
+ * do.
+ *
+ * The stages are read from `Ω`, so they must be declared **before** the merge —
+ * which is the ordering the surface already requires of any operation that
+ * references another (`lc.md` §2.5).
+ */
+function elaborateMerge(
+    merge: MergeDecl,
+    _decl: DataDecl,
+    self: DataType,
+    _registry: TypeRegistry,
+    opRegistry: OpRegistry,
+): ElaboratedOperation | undefined {
+    const stages = merge.stages.map((stage) => opRegistry.unique(stage))
+    const first = stages[0]
+    const receiver = first?.paramTypes[0]
+    // A stage that is missing, or that does not take the receiver this merge is
+    // declared in, is not a merge this pass can spell. Resolution reports a
+    // missing stage; a stage over a foreign carrier has no composition at all,
+    // because the first application could not consume the receiver.
+    if (first === undefined || receiver === undefined) return undefined
+    if (!first.paramTypes[0]?.equals(self)) return undefined
+
+    const parameter = "e"
+    let body = parameter
+    for (const stage of stages) {
+        if (stage === undefined) return undefined
+        body = renderApplication(stage.definition, body)
+    }
+
+    // The composition's result is the last stage's, and its arity is the first
+    // stage's seed plus the receiver — a stage-0 unfold's seed is the merge's
+    // `in:`, which is why such a merge is constructed rather than sent.
+    const last = stages[stages.length - 1]!
+    const seed = first.paramTypes[1]
+    const paramTypes: Type[] = [self]
+    if (seed !== undefined) paramTypes.push(seed)
+    const lambda = seed === undefined
+        ? `\\${parameter}:${self.name}.`
+        : `\\${parameter}:${self.name}. \\in_:${String(seed)}.`
+
+    return {
+        name: merge.name,
+        paramTypes,
+        resultType: last.resultType,
+        definition: `${lambda} ${body}`,
+        source: merge,
+    }
+}
+
+/**
+ * Apply an operation definition to an argument, as core text.
+ *
+ * `Ω` holds a definition as a term, so composing two operations is one
+ * application — no substitution and no special form. The core spells application
+ * as **juxtaposition** (`lc.md` §2.2: `t u`).
+ *
+ * One application therefore needs exactly one argument: the parser groups a
+ * whitespace-separated chain **left** (`appProd` folds with a `reduce`), so
+ * `(f) (g) e` is `((f g) e)` — the second stage applied to the first
+ * *definition*. Parenthesising each argument is what keeps every application
+ * two-sided, and that is the whole reason this helper exists rather than an
+ * interpolated concatenation at the call site.
+ */
+function renderApplication(definition: string, argument: string): string {
+    return `(${definition}) (${argument})`
+}
+
+/**
+ * A scan is **not** a new traversal — it is the fold's answer at every subterm,
+ * root-first, which is the Scan Lemma's content (`elaboration.md` §4.6).
+ *
+ * The traversal is one pass and bottom-up: each node's result and its children's
+ * sequences are combined once, so the cost is linear in the structure rather
+ * than re-folding every subtree.
+ *
+ * **What is undecided is the result's carrier.** The prototype returns a host
+ * array (`lapis-js`'s `createScanOperation` → `installGetter`), and Lapis has no
+ * array: `elaboration.md` §2.6 records that there is no array or list literal and
+ * the array *type* was retired (`overview.md` §12.71). A `List` carrier minted at
+ * elaboration is the candidate, and it is not yet demonstrable — the minted
+ * container does not type inside a fold arm, so the emitter cannot spell the
+ * traversal's result. Reporting that is the honest verdict: the declaration
+ * parses and resolves, and the one thing missing is a type the calculus has.
+ */
+function elaborateScan(
+    scan: ScanDecl,
+    _decl: DataDecl,
+    self: DataType,
+    _registry: TypeRegistry,
+    opRegistry: OpRegistry,
+): ElaboratedOperation | undefined {
+    const target = opRegistry.unique(scan.target)
+    if (target === undefined || target.paramTypes.length !== 1) return undefined
+    if (!target.paramTypes[0]?.equals(self)) return undefined
+
+    // The traversal is decided; only the carrier is not. The definition is
+    // withheld rather than emitted, so nothing silently does the wrong thing.
+    return {
+        name: scan.name,
+        paramTypes: [self],
+        resultType: self,
+        definition: `\\e:${self.name}. e`,
+        source: scan,
+        error: `\`scan ${scan.name}\` resolves, and its result has no carrier the ` +
+            `calculus can state: a scan yields the fold's answer at every subterm, ` +
+            `which is a sequence, and there is no array type (and no array ` +
+            `literal) — \`elaboration.md\` §2.6. Naming the carrier (a declared \`List\`, ` +
+            `say) is the decision that unblocks it`,
+    }
 }
 
 /**

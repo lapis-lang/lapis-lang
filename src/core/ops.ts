@@ -258,8 +258,16 @@ export function isSymbolicOpChar(c: string): boolean {
  * - **symbolic** — a contiguous run of `SYMBOLIC_OP_CHARS`: `+`, `<=`, `<+>`.
  *
  * Neither class admits a character that is core syntax (a bracket, a comma, a
- * dot, a colon), which is what keeps the emitted text parseable. A PascalCase
- * name is rejected because it would collide with the variant namespace.
+ * dot, a colon), which is what keeps the emitted text parseable.
+ *
+ * **PascalCase is a third class, and it is admissible because the `#` sigil
+ * keeps the namespaces apart.** `#Grow(a)` can never be read as the variant
+ * `Grow`, so an operation may carry a construction's name — which is what an
+ * *introduction* operation needs, since it CONSTRUCTS rather than being sent to a
+ * value that already exists. The surface enforces which side of that line a
+ * declaration is on: `unfold` is PascalCase-only and `fold`/`map`/`scan` are
+ * camelCase-only (`grammar.ts`'s `unfoldNameProd` and `instanceNameProd`), so the
+ * casing is a property of the DECLARATION rather than a free choice at each site.
  *
  * **`->` is rejected even though both its characters are legal.** It separates a
  * case arm's head from its body and a contract clause's head from its body
@@ -270,7 +278,12 @@ export function isSymbolicOpChar(c: string): boolean {
 export function isOperationName(name: string): boolean {
     if (name === "") return false
     if (name === SEPARATOR_ARROW) return false
+    // camelCase — an instance member.
     if (/^[a-z_][a-zA-Z0-9_]*$/.test(name)) return true
+    // PascalCase — an introduction, named the way a type is. The `#` sigil makes
+    // `#Grow` unambiguous against the variant `Grow`, so the two namespaces do
+    // not collide in the emitted text.
+    if (/^[A-Z][a-zA-Z0-9_]*$/.test(name)) return true
     return [...name].every(isSymbolicOpChar)
 }
 

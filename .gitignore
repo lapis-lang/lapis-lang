@@ -3,3 +3,8 @@ dist/
 # Scratch probes. They are hand-written, never formatted, and a tracked one
 # fails the CI format gate on a file that is not part of the language.
 .probe/
+
+# The TAPL book PDF, if present. It is copyrighted material kept locally for
+# reference only — the OCaml checkers beside it are what the repo cites, and
+# those are the supplementary materials Pierce publishes for exactly that.
+_docs/tapl/*.pdf

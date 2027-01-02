@@ -658,7 +658,7 @@ observation well-typed. When several do, which one answers is unobservable — t
 by nothing propagation before any observer type is read — so the premise asks only that the name is
 declared somewhere (§3.1).
 
-### 5.4 Unfold (anamorphism — codata introduction)
+### 5.4 Unfold (anamorphism — codata and data introduction)
 
 ```
 T = ν α. Πⱼ oⱼ(Gⱼ(α))
@@ -667,6 +667,113 @@ T = ν α. Πⱼ oⱼ(Gⱼ(α))
 ────────────────────────────────────────────────────────────────  (T-Unfold)
 Γ ⊢ unfold [T] s {oⱼ → gⱼ} : T
 ```
+
+The same constructor has a **data** reading, and it is a **separate rule** — not a note on the one
+above, because its premises differ in kind: an observer set is a product index, a seed's variant set
+is a case analysis, and the two do not have one shape written two ways.
+
+```
+T = μ α. Σᵢ Cᵢ(Fᵢ(α))
+Σ is a data type with variants c₁ … cₙ
+Γ ⊢ s : Σ
+Γ ⊢ gᵢ : Π(fields of cᵢ) → Πⱼ Fⱼ(Σ)[α := Σ]   (for each cᵢ, one recursive next seed per j)
+────────────────────────────────────────────────────────────────  (T-Unfold-Data)
+Γ ⊢ unfold [T] s {cᵢ(x⃗) → gᵢ} : T
+```
+
+**The annotation is what selects which rule applies.** §2.1's `μ` and `ν` are different type
+constructors, so exactly one of the two readings applies to any given term — and because both have
+one premise per key, neither subsumes the other.
+
+- **Codata (`ν`, `T-Unfold`)**: arms are keyed by **observer**, and a generator returns one
+  observation's value. The value is lazy — it steps only when observed (§6.1), so productivity is
+  `E-Obs`'s business.
+- **Data (`μ`, `T-Unfold-Data`)**: arms are keyed by the **seed type's variants**, and a generator's
+  body supplies the declaring type's **fields** for that seed, with the next seed for **each
+  recursive position**. The value is eager: a data value is a constructed variant whose fields are
+  values (§2.2), so the reduction must reach a variant before it is a value at all.
+
+**The data reading is total because the seed's shape selects the arm.** A seed of type `Σ` always
+_is_ one of `Σ`'s variants, so a generator with one arm per variant is defined on every seed — the
+premise is a finite case analysis, and nothing is decided by evaluating a term. That is why the arm
+set carries no **guard**: a guard that _selected among arms_ would make the applicable arm a
+question about an expression's value, which no checker can settle, so a declaration whose guards
+were both false for some seed would type-check and then have no result. Requiring `Σ` to be a type
+with variants is therefore part of the rule, not a convenience.
+
+> A `demands:`/`rescue:` pair is **not** this kind of guard and does not conflict with it. Those
+> clauses _abort_ an operation with a named error (§5.5) rather than choosing between arms, so the
+> arm that applies is still decided by shape. A data unfold may therefore carry a contract; what it
+> may not carry is an expression that decides which arm runs.
+
+**A generator's body is a term, not a record, and not a binder form.** It is a single expression in
+the arm's scope — `Cons head: pred rest: n` is a construction term — and the "next seed per
+recursive position" is expressed by what that term puts in each recursive field, not by a list of
+binders. That is why the calculus still needs no product type for it, and why `T-Unfold-Data`'s
+conclusion is the ordinary `T` rather than some intermediate shape.
+
+**Termination is the seed's descent, which is the rule as stated.** The premise is
+`gᵢ : Π(fields of cᵢ) → Πⱼ Fⱼ(Σ)[α := Σ]`: the generator recurses only by supplying the next seed
+for a recursive position, never by naming itself. A generator that supplies no next seed for a
+recursive position is ill-formed, and one whose seeds do not descend is a non-terminating
+declaration exactly as a non-structural fold is — the caveat §6.1 already states, not a new one.
+
+> **The descent premise is not discharged by the rule, and nothing in this calculus checks it.** A
+> seed whose recursive position is fed the seed unchanged (`rest: in`) satisfies every premise above
+> and diverges. The rule states the obligation; meeting it is the author's, exactly as structural
+> recursion is for `T-Fold`'s premise. What the rule _does_ make checkable is exhaustiveness, which
+> is a finite set comparison — the two are different obligations and this section claims only the
+> second.
+
+**There is no unpacking operation, and a coercion pair would not be iso-recursive anyway.** Two
+claims, and they are separate:
+
+- **What `fold`/`unfold` are here.** §5.2 and this section are the catamorphism and the anamorphism
+  — _computational_ constructs carrying `properties`, contracts and scheme modifiers. TAPL's
+  iso-recursive `fold`/`unfold` (§20) are instead type _coercions_ (`[α↦T]T → T` and back). The
+  words collide; the constructs do not. A coercion pair is not wanted because it carries none of the
+  algebraic structure the language is built to declare.
+- **The coercion pair is unnecessary, because one position already unfolds.** Where it would be
+  needed — reconciling a `Family` position with its carrier — this calculus substitutes instead:
+  `FamilyType.resolveFamily(carrier)` returns the carrier, so a recursive position _is_ the carrier
+  at the point of comparison.
+
+**Neither the relation nor the operations are "equi-recursive" in TAPL's sense, and the word should
+not be used unqualified.** TAPL's `equi-recursive` names a _whole_ discipline: a recursive type and
+its unfolding are the **same type**, interchangeable in every context, with subtyping decided by
+comparing infinite regular trees across declarations. This calculus takes only part of that, and the
+parts do not line up with either TAPL label:
+
+| what                                      | this calculus                                         | TAPL's iso-recursive              | TAPL's equi-recursive            |
+| ----------------------------------------- | ----------------------------------------------------- | --------------------------------- | -------------------------------- |
+| a `Family` position vs its carrier        | **the same type** (`resolveFamily`)                   | distinct; a coercion equates them | the same type                    |
+| two unrelated carriers of identical shape | **unrelated** (§4.2's `T ~ T'`, a **declared** chain) | unrelated                         | often related by tree comparison |
+| the recursion operations                  | the catamorphism and the anamorphism                  | a coercion pair                   | a coercion pair                  |
+
+So the accurate statements are three, and they are separate:
+
+1. **The recursive position unfolds silently.** `Family` _is_ its carrier wherever it is compared —
+   silent one-step unfolding, the equi-recursive _treatment of that position_.
+2. **Type identity is nominal, family-scoped.** §4.2's `~` admits only the same declaration or a
+   declared `<` descendant, so two same-shaped unrelated carriers are unrelated. That is _not_
+   equi-recursive, where a tree comparison would relate them (`overview.md` §12.79 records the
+   decision; the implementation agrees).
+3. **The recursion operations are computational.** The catamorphism and the anamorphism carry
+   `properties`, contracts and scheme modifiers; TAPL's pair are coercions carrying none of that.
+
+**Why the combination is decidable, where TAPL says equi-recursive subtyping is not.** TAPL's
+objection (§21.1) is that a checker cannot work with infinite structures. Here the recursive
+position is a **syntactic marker** — `Family`, never a type variable to infer — so a comparison
+always has a carrier in hand and never has to construct or unroll an infinite type; and because `~`
+is the declared chain, there is no cross-declaration tree comparison to run at all. Both of TAPL's
+difficulties are absent for the same reason: nothing here is inferred and nothing is guessed.
+
+**What it costs.** The carrier and its one-step unfolding are not distinct types, so the type system
+cannot express "one layer of a `Stack`". Nothing else follows: recursion is still computational
+`fold`/`unfold`, so a program's recursion is still structural and still descends. The iso-recursive
+pair's `fix` derivation does not transfer either — it needs `μA. A→T`, whose field type is a
+_function of_ the recursive position, and here `Family` always means the carrier: `#D Mk(g)` accepts
+`g : D` and **rejects `g : D→D`**.
 
 ### 5.5 Cofold (codata elimination — behavior fold)
 

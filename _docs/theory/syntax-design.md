@@ -120,8 +120,8 @@ data Stack
         Push :value :rest -> value = in | rest
 
     unfold FromArray <in: List>
-        Empty :arr -> arr isEmpty | Nil
-        Push :arr -> arr notEmpty | value: arr first rest: arr tail
+        Nil -> Empty
+        Cons :head :rest -> Push value: head rest: rest
 
 Stack Push value: 3 rest: (Stack Push value: 2 rest: Stack Empty)
     /* then: size 2, peek 3, toArray [3, 2], contains: 2 */
@@ -254,6 +254,11 @@ data List
     merge doubleSum <#double, #sum>
 ```
 
+> **Illustrative, and the composition is refused as written.** Both stages are `fold`s, and a merge
+> consumes the structure once, so resolution reports `invalid-composition` (`overview.md` §12.134).
+> The Horner pair is expressible once the inner fold's `distributive:` claim can do its work, which
+> is #128's subject alongside the fusion itself.
+
 ---
 
 ## Behavior (`behavior`) — Final Coalgebras
@@ -286,39 +291,39 @@ There is no top-level binding form, so the stream is constructed where it is use
 `double` is an operation reference — the surface's only function value (a block literal would have
 been an anonymous binder).
 
-### Taking a prefix: a decision on a seed, not on a variant
+### Taking a prefix: what seed-keying cannot express
 
-Bounding a stream to `n` elements is not a decision any `Stream` variant can express — `Stream` is
-codata, so it has no variants at all. It is a decision on a **numeric seed**, and that places it in
-an `unfold`, whose arms decide by `guard | payload` (`src/surface/grammar.ts`, `unfoldArm`). The
-seed carries both of the values the decision needs, so no product type and no conditional is
-involved:
+Bounding a stream to `n` elements is a decision no `Stream` variant can express — `Stream` is
+codata, so it has no variants at all. It must therefore be made on the **seed**, and an unfold's
+arms are keyed by the seed's variants. The seed has to be a type whose variants say when to stop.
 
-```lapis
-data Slice
-    Slice remaining: Int source: Stream
+**Nothing in the language currently satisfies that for a budget, and this section exists to say so
+rather than to demonstrate a form that works.** The reasons compose:
 
-/* `List` is the prelude's list; its variants are `Nil` and `Cons`. */
-data List
-    Nil
-    Cons head: Any rest: Family
-        Cons :slice ->
-            slice remaining > 0
-                | head: slice source head
-                  rest: Slice remaining: slice remaining - 1 source: slice source tail
+1. **`Int` cannot be the seed.** It is a pattern carrier (`prelude.md` §2.4) — one token language,
+   no variants — so it offers no case split. This was the numeric-seed case a `Bool` guard existed
+   for, and it is why guards are gone: `slice remaining > 0` decides something no finite arm set can
+   cover.
+2. **A one-variant seed cannot discriminate.** Writing the budget as `Nat` and carrying it in
+   `Slice` does not help, because an arm head binds a variant's fields **flat** — one binder per
+   field, no nesting. `Slice remaining: (Succ pred: left)` does not parse, so the arm set for a
+   one-variant `Slice` is exactly one arm, and `Zero` versus `Succ` is unreachable from the pattern.
+3. **The discriminating type would have to be the seed itself.** `Take` over a bare `Nat` works —
+   that is `Range` in `overview.md` §3.2 — but it leaves no room for the `Stream` the step needs,
+   since `in:` names one type and the language has no product type (`elaboration.md` §3.1).
 
-List Take: (Slice remaining: 5 source: (Stream From: 0))    /* [0, 1, 2, 3, 4] */
-```
+So `take` is **not expressible** under seed-keying, and the honest statement is that it is the
+construct that pays for compile-time totality. What it would need is one of: a product seed type, a
+nested arm pattern, or a declared-failure mechanism on the unfold (a `demands:` bound, in the shape
+§5.5 already gives every operation). All three are language changes rather than spellings, and none
+is proposed here.
 
-The unfold is declared inside `List` because an unfold produces the type that encloses it — the
-result type is the declaration site, never a parameter. Reading the arms as a decision table: the
-base arm produces `Nil` when the seed's budget is spent, and the step arm produces a `Cons` whose
-rest is the next seed (the budget one smaller, the source one observation further along). That is
-the `IntList Range` shape from `overview.md` §3.2, with a two-field seed.
-
-This is why branching needs no conditional: **fold arms dispatch on a variant, unfold arms decide on
-a seed.** A decision that is neither — one computed over a value with no discriminating variants —
-is a decision on a seed, and belongs here.
+What the rule _does_ buy is the property the language is built for: **every seed is covered by
+exactly one arm, decided by shape, so exhaustiveness is a finite set comparison and no predicate is
+ever evaluated to decide which arm runs.** That is why branching needs no conditional: **fold arms
+dispatch on a variant, and unfold arms dispatch on the seed's variant.** A decision computed over a
+value with no discriminating variants is not expressible, and this section records the cost of that
+rather than claiming a workaround.
 
 ---
 
@@ -384,16 +389,16 @@ protocol Semigroup
     fold combine <in: Self, out: Self, associative>
 
 protocol Monoid <: Semigroup
-    unfold Identity
-    fold combine <in: Self, out: Self, associative, identity: Identity>
+    unfold Identity <in: Nat>
 
 data Nat
     Zero
     Succ pred: Family
 
     satisfies: Monoid
-    unfold Identity
-        Zero -> True
+    unfold Identity <in: Nat>
+        Zero -> @in
+        Succ :pred -> @in
     fold combine <in: Self, out: Self>
         Zero -> @in
         Succ :pred -> Succ pred: pred
@@ -407,10 +412,14 @@ Properties union through inheritance (`elaboration.md` §6.2), so the effective 
 `(associative, identity: Identity)` and the repeated `associative` is only for readability. A child
 can add a property but never remove one.
 
-**`Identity` is a seedless unfold.** It takes no `in:`, so its arms carry no bindings: the arm head
-is the variant the conformer produces and the guard alone decides. That is a constant constructor,
-which is exactly what an identity element is — one value, no recursion input, no default body
-possible, because a protocol cannot name a constructor it cannot see.
+**`Identity` is a seeded unfold, and it has to be.** An earlier revision described it as taking no
+`in:` — a "constant constructor" with one arm and no recursion input. That shape does not exist:
+`lc.md` §2.2's term grammar is `unfold [T] s {…}` and both `T-Unfold` and `T-Unfold-Data` premise a
+seed, so resolution reports `invalid-composition` for an unfold with no `in:` (`elaboration.md`
+§3.1). The conformance above therefore seeds from `Nat` and returns the seed unchanged, which is a
+constant function over the declared seed rather than a construct with no input at all. What the
+identity element needs is a **value**, and an unfold is the wrong declaration for producing one: a
+zero-field `fold` has a rule and a name the law can cite.
 
 ---
 

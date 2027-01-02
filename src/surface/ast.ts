@@ -283,7 +283,14 @@ export interface ProtocolMember {
 }
 
 /** A `data` body item. */
-export type DataBodyItem = VariantDecl | FoldDecl | MapDecl | SatisfiesClause
+export type DataBodyItem =
+    | VariantDecl
+    | FoldDecl
+    | UnfoldDecl
+    | MapDecl
+    | MergeDecl
+    | ScanDecl
+    | SatisfiesClause
 
 /** `satisfies: ProtocolName` — conformance, a typing fact rather than a value. */
 export interface SatisfiesClause {
@@ -318,11 +325,56 @@ export interface FoldDecl {
 }
 
 /**
+ * One unfold arm: `Variant :seed -> guard | field: value …`.
+ *
+ * The arm is **seed-keyed**. Its head names a variant of the seed type, and its
+ * body is the payload that supplies the declaring type's fields for that seed.
+ *
+ * **There is no guard, and that is what makes the construct total.** A guard is an
+ * arbitrary `Bool`, so "some guard holds for every seed" is undecidable at
+ * compile time; a declaration that could not produce a value for some seed would
+ * type-check and strand at run time. Keying the head on the seed instead makes
+ * exhaustiveness a check over a **finite declared variant set**, which is
+ * decidable, and it leaves no expression in the arm whose value could disagree
+ * with the structure that selected it.
+ *
+ * The consequence to accept: a seed type with no variants — a pattern carrier
+ * such as `Int` — has no case split, so it cannot be an unfold's seed. Where the
+ * structural stop is wanted, the seed is written as the data it is (`Nat`, whose
+ * `Zero` stops the descent).
+ */
+export interface UnfoldArm {
+    readonly head: ArmHead
+    readonly payload: Expr
+}
+
+/**
+ * `unfold name <in: Seed>` with an indented body of variant arms.
+ *
+ * **The result type is the declaring declaration, and it is not writable.** A
+ * data unfold builds the type it is declared in, so the only spelling `out:`
+ * could ever take is `Family` — a mandatory field with one possible value, which
+ * is not a signature but a tautology. Worse, `Family` is the one type no arm can
+ * *produce* (`prelude.md` §3), so `out: Family` reads as a claim that every arm
+ * returns something nobody can hold. Omitting it states the same fact without
+ * asserting its negation, so a data unfold has no `out:` at all.
+ *
+ * `in:` names the seed and is optional, because a seedless unfold is a constant
+ * constructor (`elaboration.md` §3.1).
+ */
+export interface UnfoldDecl {
+    readonly kind: "unfoldDecl"
+    readonly name: string
+    readonly spec?: SpecRecord
+    readonly contractClauses: readonly ContractClause[]
+    readonly arms: readonly UnfoldArm[]
+}
+
+/**
  * A map is field-keyed, not variant-keyed: each transform names a field and
  * binds its own parameter, so only the named fields change. Recursion through
  * `Family` descends automatically — that is what makes it a map rather than a
  * fold that happens to rebuild.
- *
  * A map is an operation, so it carries the same contract set a fold does, in
  * the same shape: `contractClauses` holds the block that precedes the
  * transforms, and each clause describes the map as a whole rather than one
@@ -344,6 +396,39 @@ export interface FieldTransform {
     readonly field: string
     readonly param: string
     readonly body: Expr
+}
+
+/**
+ * A composed operation: `merge name <#op, #op, …>`.
+ *
+ * A merge declares no body because it has no semantics of its own — it is the
+ * **composition** of the operations it names, applied in the order written, so
+ * the first stage consumes the receiver and each later stage consumes its
+ * predecessor's result. That is why `elaboration.md` §4.5 describes a merge by
+ * rewriting one instead of by a rule: the stages say everything.
+ *
+ * The stages are **references**, not calls — `#doubleSum` names an operation
+ * rather than invoking one — which is the same `#name` form a spec record's
+ * `aux`/`inverse`/`distributive` take (`surface-grammar.md` §2.3).
+ */
+export interface MergeDecl {
+    readonly kind: "mergeDecl"
+    readonly name: string
+    readonly stages: readonly string[]
+}
+
+/**
+ * Every partial result of an existing fold: `scan name <#fold>`.
+ *
+ * A scan is declared over **another operation**, not over arms of its own, so it
+ * carries one reference and no body. It installs as a getter, which is why its
+ * target must be a getter too: a fold taking `in:` would make the scan a method
+ * and the `in:` value's role at inner nodes a decision nobody has made.
+ */
+export interface ScanDecl {
+    readonly kind: "scanDecl"
+    readonly name: string
+    readonly target: string
 }
 
 /** `demands: self | expr` — a clause kind, its bindable names, its body. */
