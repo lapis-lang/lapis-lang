@@ -94,6 +94,19 @@ class TypeCheckCtx {
     constructor(
         readonly gamma: TypeEnv,
         readonly delta: TypeVarEnv = new TypeVarEnv(),
+        /**
+         * The **seed type** whose recursive positions are being filled, if this
+         * context is an unfold arm's body.
+         *
+         * **A recursive position in a generator holds a SEED, not a carrier.** The
+         * surface writes `rest: pred`, and `pred` is the next seed — the
+         * evaluation rule descends through it (`evalDataUnfold`) rather than
+         * storing a built layer there. So inside this mode a `Family`-typed field
+         * accepts the seed type, which is what `T-Unfold-Data`'s
+         * `gᵢ : Π(fields of cᵢ) → Πⱼ Fⱼ(Σ)` premise says: the position's type is
+         * the seed, not the carrier.
+         */
+        readonly unfoldSeed: DataType | undefined = undefined,
     ) {}
 
     /** True if `ctx` is a `TypeCheckCtx`. */
@@ -218,7 +231,11 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
 
     protected override extendCtx(ctx: unknown, name: string, type: Type): unknown {
         if (TypeCheckCtx.is(ctx)) {
-            return new TypeCheckCtx(ctx.gamma.extend(name, type), ctx.delta)
+            return new TypeCheckCtx(
+                ctx.gamma.extend(name, type),
+                ctx.delta,
+                ctx.unfoldSeed,
+            )
         }
         return ctx
     }
@@ -231,7 +248,7 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
     /** Extend the inherited context with an updated Δ. */
     protected override extendTypeVarCtx(ctx: unknown, delta: TypeVarEnv): unknown {
         if (TypeCheckCtx.is(ctx)) {
-            return new TypeCheckCtx(ctx.gamma, delta)
+            return new TypeCheckCtx(ctx.gamma, delta, ctx.unfoldSeed)
         }
         return ctx
     }
@@ -410,11 +427,20 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * program never reaches the sentinel.
      */
     @ensures(
-        (_self: LCTypeCheck, _args: [string, DataType | undefined, Type[]], _old, result: Type) =>
-            isWellFormedType(result),
+        (
+            _self: LCTypeCheck,
+            _args: [string, DataType | undefined, Type[], DataType?],
+            _old,
+            result: Type,
+        ) => isWellFormedType(result),
         { rule: "T-Variant", role: "conclusion", formula: "result : T" },
     )
-    private construct(name: string, owner: DataType | undefined, args: Type[]): Type {
+    private construct(
+        name: string,
+        owner: DataType | undefined,
+        args: Type[],
+        unfoldSeed?: DataType,
+    ): Type {
         const dataType = owner ?? this.registry.lookupVariant(name)
         if (!dataType) return Any // unknown variant → ill-typed (Any won't match)
         const variant = dataType.findVariant(name)
@@ -433,7 +459,13 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
             const argType = args[i]
             if (argType === undefined) return Any
             if (argType.isUninhabited()) hasNothingArg = true
-            const expected = field.type.resolveFamily(dataType)
+            // In an unfold arm a recursive position holds the NEXT SEED, so the
+            // position's expected type is the seed rather than the carrier
+            // (`TypeCheckCtx.unfoldSeed`). Everywhere else it is the carrier.
+            const expected = field.type instanceof FamilyType &&
+                    unfoldSeed !== undefined
+                ? unfoldSeed
+                : field.type.resolveFamily(dataType)
             if (!isSubtype(argType, expected)) return Any
         }
 
@@ -470,7 +502,13 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
         )
             .bind(([name, , , , args]) => {
                 const argTypes = (args as Type[]) ?? []
-                if (!this.variantPremisesHold(name as string, argTypes)) {
+                if (
+                    !this.variantPremisesHold(
+                        name as string,
+                        argTypes,
+                        this.seedModeOf(ctx),
+                    )
+                ) {
                     return empty<Type>()
                 }
                 return epsilon<Type>(this.variantCon(name as string, argTypes))
@@ -483,10 +521,19 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * argument is a subtype of its declared field type (recursive fields
      * against the DataType itself).
      */
-    private variantPremisesHold(name: string, args: Type[]): boolean {
+    private variantPremisesHold(
+        name: string,
+        args: Type[],
+        unfoldSeed?: DataType,
+    ): boolean {
         const dataType = this.registry.lookupVariant(name)
         if (!dataType) return false // unknown variant
-        return this.variantPremisesHoldOn(dataType, name, args)
+        return this.variantPremisesHoldOn(dataType, name, args, unfoldSeed)
+    }
+
+    /** The seed whose recursive positions this context is filling, if any. */
+    private seedModeOf(ctx: unknown): DataType | undefined {
+        return TypeCheckCtx.is(ctx) ? ctx.unfoldSeed : undefined
     }
 
     /**
@@ -501,7 +548,11 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
     protected override variantQualifiedProd(ctx: unknown): Parser<Type> {
         return this.variantOwnerCall(ctx).bind(([owner, name, args]) => {
             const argTypes = (args as Type[]) ?? []
-            if (!this.variantPremisesHoldOn(owner, name, argTypes)) return empty<Type>()
+            if (
+                !this.variantPremisesHoldOn(owner, name, argTypes, this.seedModeOf(ctx))
+            ) {
+                return empty<Type>()
+            }
             return epsilon<Type>(this.variantConOwner(owner, name, argTypes))
         })
     }
@@ -511,7 +562,12 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      * the arity matches, and every argument is a subtype of its declared field
      * type (a recursive field against the carrier itself).
      */
-    private variantPremisesHoldOn(dataType: DataType, name: string, args: Type[]): boolean {
+    private variantPremisesHoldOn(
+        dataType: DataType,
+        name: string,
+        args: Type[],
+        unfoldSeed?: DataType,
+    ): boolean {
         const variant = dataType.findVariant(name)
         if (!variant) return false
         // Arity must match exactly — extra args are as ill-typed as missing ones.
@@ -520,7 +576,12 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
             const field = variant.fields[i]!
             const argType = args[i]
             if (argType === undefined) return false
-            const expected = field.type.resolveFamily(dataType)
+            // A recursive position holds the NEXT SEED inside an unfold arm, and
+            // the carrier everywhere else — the one place the two rules differ.
+            const expected = field.type instanceof FamilyType &&
+                    unfoldSeed !== undefined
+                ? unfoldSeed
+                : field.type.resolveFamily(dataType)
             if (!isSubtype(argType, expected)) return false
         }
         return true
@@ -1171,10 +1232,15 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
             char("]"),
             this.ws,
         ).bind(([, , , , ty]) => {
-            // Premise: the annotation must be a CodataType. A wrong-kind
-            // annotation (e.g. `unfold [Nat] ...`) rejects the branch
-            // (`empty<Type>()`) like any other failed premise — an `assert`
-            // here would throw out of the parse instead of rejecting it.
+            // Premise: the annotation selects the rule. A `ν` carrier is
+            // T-Unfold (arms keyed by observer); a `μ` carrier is
+            // T-Unfold-Data (arms keyed by the SEED's variants). Anything else
+            // rejects the branch (`empty<Type>()`) like any other failed
+            // premise — an `assert` here would throw out of the parse instead
+            // of rejecting it.
+            if (ty instanceof DataType) {
+                return this.typedDataUnfold(ty, ctx)
+            }
             if (!(ty instanceof CodataType)) {
                 return empty<Type>()
             }
@@ -1200,6 +1266,187 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
                         )
                 )
         })
+    }
+
+    /**
+     * T-Unfold-Data: `unfold [T] s {cᵢ(x⃗) → bᵢ}` where T is a μ-type.
+     *
+     * The arms are keyed by the **seed type's** variants, which is the whole
+     * difference from T-Unfold and the reason this is a separate rule: a seed of
+     * type Σ always *is* one of Σ's variants, so one arm per variant is defined
+     * on every seed and the premise is a finite case analysis rather than a
+     * question about an expression's value (`lc.md` §5.4).
+     *
+     * **The seed's type is only known after the seed is typed**, which is why
+     * this cannot live in the abstract grammar: the arm heads name Σ's
+     * constructs, and Σ is a result of parsing the seed. So the rule parses the
+     * seed, reads its type, and then resolves the heads against it.
+     *
+     * The seed type must be a `DataType`: a carrier with no variants has no
+     * case split to key on, so the construct could not be shown total. That is
+     * the premise the surface also enforces, and it is stated here as the reason
+     * the branch rejects rather than as an incidental guard.
+     */
+    /**
+     * T-Unfold-Data's conclusion: the carrier is the annotation.
+     *
+     * The rule's premises are enforced by the production override (the seed must
+     * be a data type and every variant of it must have an arm), so this action
+     * only states the conclusion — the pattern T-Unfold and T-App already use,
+     * where the override owns the premise and the action owns the metadata.
+     *
+     * @ensures Progress: the unfold reduces one step per layer (`E-Unfold-Data`).
+     * @ensures Preservation: the result type is the carrier T.
+     */
+    @requires(
+        (_self: LCTypeCheck, dataType: DataType) => dataType !== undefined,
+        {
+            rule: "T-Unfold-Data",
+            role: "premise",
+            formula: "seed : Σ (a data type)  ∧  every variant of Σ has an arm",
+        },
+    )
+    @ensures(
+        (_self: LCTypeCheck, _args: [DataType], _old, result: Type) => isWellFormedType(result),
+        { rule: "T-Unfold-Data", role: "conclusion", formula: "result : T" },
+    )
+    protected unfoldData(dataType: DataType): Type {
+        return dataType
+    }
+
+    @rule({ rule: "T-Unfold-Data", production: "unfoldProd" })
+    private typedDataUnfold(dataType: DataType, ctx: unknown): Parser<Type> {
+        return this.exprProd(ctx).bind((seed) => {
+            const seedType = this.typeOfSeed(seed)
+            if (!(seedType instanceof DataType)) {
+                return empty<Type>()
+            }
+            return seq(this.ws, char("{"), this.ws)
+                .bind(() =>
+                    this.seedKeyedHandlers(seedType, ctx).bind((handlers) => {
+                        if (!this.seedArmsAreExhaustive(seedType, handlers)) {
+                            return empty<Type>()
+                        }
+                        return seq(this.ws, char("}")).map(() => {
+                            // An uninhabited seed makes the unfold uninhabited,
+                            // the same propagation T-Unfold applies.
+                            if (seed.isUninhabited()) return Nothing
+                            return this.unfoldData(dataType)
+                        })
+                    })
+                )
+        })
+    }
+
+    /**
+     * The type the seed expression denotes, read back from the parser that
+     * produced it.
+     *
+     * `exprProd` under this pass yields a `Type` rather than a term — the checker
+     * is a parser whose semantic values are types — so the seed's type IS what
+     * parsing it returned. Kept behind a method so the one place that assumption
+     * lives is nameable, and so a later change to the pass's value type has one
+     * site to update.
+     */
+    private typeOfSeed(seed: Type): Type {
+        return seed
+    }
+
+    // c(x⃗) → b  — a seed-variant arm (the head names the SEED's variant)
+    @rule
+    protected seedKeyedHandlers(
+        seedType: DataType,
+        ctx: unknown,
+    ): Parser<{ variantName: string; bindings: string[]; body: Type }[]> {
+        return sepBy(
+            this.seedKeyedArm(seedType, ctx),
+            seq(this.ws, char(","), this.ws),
+        )
+    }
+
+    @rule
+    protected seedKeyedArm(
+        seedType: DataType,
+        ctx: unknown,
+    ): Parser<{ variantName: string; bindings: string[]; body: Type }> {
+        return seq(
+            this.variantName,
+            this.ws,
+            char("("),
+            this.ws,
+            sepBy(this.ident, this.ws1),
+            this.ws,
+            char(")"),
+            this.ws,
+            this.arrow,
+            this.ws,
+        ).bind(([vName, , , , bindings]): Parser<
+            { variantName: string; bindings: string[]; body: Type }
+        > => {
+            const variant = seedType.findVariant(vName)
+            if (!variant) {
+                return empty<{ variantName: string; bindings: string[]; body: Type }>()
+            }
+            // The head binds one name per seed field, in declaration order —
+            // `lc.md` §5.4's premise is a generator over the variant's fields.
+            // A count mismatch is a rejected branch (the surface reports it as
+            // `arity-mismatch`).
+            if ((bindings as string[]).length !== variant.fields.length) {
+                return empty<{ variantName: string; bindings: string[]; body: Type }>()
+            }
+            // The body's scope is those bindings, plus `in` for the whole seed —
+            // the same scope the surface gives an arm.
+            // **The arm body's scope is the variant's fields, and nothing more.**
+            // A body that wants the WHOLE seed names it on the head as `@in`
+            // (`surface-grammar.md` §4.1 — an arm declares there which machine
+            // values its body may read), and the surface elaborates that name
+            // rather than the core inventing a binding: `in` is in
+            // `LC_RESERVED_WORDS`, so no core variable can be spelled that way,
+            // and the seed is already an expression in the term. Binding it here
+            // would give the rule a name the surface does not own.
+            let extended = ctx
+            for (let i = 0; i < variant.fields.length; i++) {
+                // A recursive field's declared type is `Family`, the μ-bound
+                // occurrence, so it must RESOLVE against the seed type before it
+                // is a type anything can be bound at — binding the marker would
+                // make every use read `Family`, which no value inhabits.
+                extended = this.extendCtx(
+                    extended,
+                    (bindings as string[])[i]!,
+                    variant.fields[i]!.type.resolveFamily(seedType),
+                )
+            }
+            // While the body is read, a recursive position holds a SEED
+            // (`TypeCheckCtx.unfoldSeed`), which is what makes `Cons(pred, pred)`
+            // type: `head` is a `Nat` value and `rest` is the next seed, and the
+            // two are the same expression playing two roles.
+            const bodyCtx = TypeCheckCtx.is(extended)
+                ? new TypeCheckCtx(extended.gamma, extended.delta, seedType)
+                : extended
+            return this.exprProd(bodyCtx)
+                .map((body) => ({
+                    variantName: vName as string,
+                    bindings: bindings as string[],
+                    body,
+                }))
+        })
+    }
+
+    /**
+     * T-Unfold-Data's exhaustiveness premise: every variant of the seed type has
+     * an arm.
+     *
+     * This is the property the rule exists for. A missing arm is a seed shape
+     * with no result, which is a finite, detectable omission — unlike a `Bool`
+     * guard, whose totality no checker can settle.
+     */
+    private seedArmsAreExhaustive(
+        seedType: DataType,
+        handlers: { variantName: string }[],
+    ): boolean {
+        return seedType.allVariants().every((variant) =>
+            handlers.some((h) => h.variantName === variant.name)
+        )
     }
 
     /**
@@ -1414,6 +1661,12 @@ export class LCTypeCheck extends AbstractLC<TypeCheckShape> {
      */
     readonly opWellFormedness: OpWellFormedness = {
         checkDefinition: (op: OpSig): string | undefined => {
+            // No seed mode: a definition is checked as the closed term it is, and
+            // an unfold's arm bodies are read with `unfoldSeed` set by
+            // `typedDataUnfold`. The emitted text therefore must not depend on the
+            // unqualified form — see `unfoldArmCtx` in `elaborate.ts`, which
+            // avoids a qualifier so the term parses through `variantProd`
+            // (unqualified) rather than `variantQualifiedProd`.
             // The definition must be a curried function over the declared
             // parameters, returning the declared result type.
             const peeled = this.peelDeclaredParameters(op)

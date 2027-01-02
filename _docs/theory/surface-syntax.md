@@ -524,22 +524,38 @@ the optimizer to reassociate.
 ### 4.1 `data` — Algebraic Data Type (μ-type)
 
 ```lapis
+> The block below is **meta-notation, not Lapis** — `TypeName`, `Type1`, `Seed` and
+> `ProtocolName` are placeholders for a type the author writes, and `...` is an ellipsis. It is
+> deliberately left as a `lapis` fence so it highlights, which is why the drift probe reports
+> those names: they resolve to nothing by design. Every other fence in this document is source
+> the implementation accepts.
+
 data TypeName [<: Parent]
     Variant1 field1: Type1 field2: Type2
     Variant2
     ...
     fold opName <spec>
-        Pattern :bindings -> body
+        Variant :field -> body
         ...
-    unfold ConstructorName <spec>
-        Pattern :bindings -> body
+    unfold ConstructorName <in: Seed>
+        SeedVariant field: seed -> field: value ...
         ...
     map opName <spec>
-        Pattern :bindings -> body
+        field :value -> body
         ...
     merge opName <#op1, #op2>
+    scan derivedName <#opName>
     satisfies: ProtocolName
 ```
+
+> **Each body item is keyed by a different thing, and that is what the shape says.** A `fold` arm is
+> keyed by a **variant** and yields a result. An `unfold` arm is keyed by a **seed variant** — the
+> seed type's own, not the type being built — and its body supplies the declaring type's fields
+> together with the next seed for each recursive one (`overview.md` §3.2, `lc.md` §5.4's
+> `T-Unfold, data`). Keying on the seed is what makes the unfold **total at compile time**: a seed
+> always is one of its type's variants, so one arm per variant covers every seed, and no expression
+> decides anything. A `map` transform is keyed by a **field**, not a variant, which is why one
+> transform reaches every variant declaring that field.
 
 ```mermaid
 flowchart TD

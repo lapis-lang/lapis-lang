@@ -222,6 +222,7 @@ Deno.test("metatheory: LCTypeCheck rules are still collected correctly", () => {
         "T-TAbs",
         "T-TApp",
         "T-Unfold",
+        "T-Unfold-Data",
         "T-Var",
         "T-Variant",
     ])

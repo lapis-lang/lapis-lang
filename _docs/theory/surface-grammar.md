@@ -20,9 +20,10 @@
 > implemented. **Declined, with no production and no semantic:** `behavior`, `relation`, `query`,
 > `io` — each is short a decision in the core, not a shape, so admitting the production would only
 > move the failure later (`design-decisions.md` §"A declaration form exists only where a
-> specification and a semantic both do"). Still unimplemented: the `unfold`/`merge`/`scan` body
-> items and pattern members. See §5 for the per-production status and for why the surface is a
-> two-phase pipeline while the core is a one-pass executable grammar.
+> specification and a semantic both do"). Still unimplemented: a `behavior` declaration (whose
+> `unfold` is a _different_ construct from a `data` body's) and pattern members. See §5 for the
+> per-production status and for why the surface is a two-phase pipeline while the core is a one-pass
+> executable grammar.
 
 ---
 
@@ -1238,9 +1239,9 @@ on the records, because no conforming type exists for a `Self` to resolve agains
 
 **Only `fold` and `map` are member kinds.** A member is an obligation on _every_ conforming type,
 and no `data` body can declare an `unfold`, `merge` or `scan` (§4.1's `dataBodyItem` is
-`variantDecl | foldDecl | mapDecl | satisfiesClause`). A member of a kind no conformer could supply
-is an obligation nothing can discharge, so the production does not admit one. The three kinds return
-when their declarations do.
+`variantDecl | foldDecl | unfoldDecl | mapDecl | mergeDecl | scanDecl | satisfiesClause`). A member
+of a kind no conformer could supply is an obligation nothing can discharge, so the production does
+not admit one. The three kinds return when their declarations do.
 
 **A member's spec record is required.** It is the member's type, and a signature without one says
 nothing a conformer could provide.
@@ -1268,6 +1269,200 @@ consequently no `Num <: Protocol` in the type relation — see `elaboration.md` 
 
 ---
 
+## 4.7 The `merge` production
+
+```
+mergeDecl  ::= "merge" ␣ mergeName ␣ "<" ␣ stage ( "," ␣ stage )* ␣ ">" ⏎
+mergeName  ::= operationName | pascalIdent
+stage      ::= "#" operationName
+```
+
+A merge declares **no body**: its stages are the whole declaration, applied in the order written, so
+the first consumes the receiver and each later stage consumes its predecessor's result. That is why
+it is a composition rather than a new traversal — and why `elaboration.md` §4.5 could describe one
+by rewriting it instead of by a rule.
+
+**The name's case follows from the first stage, and the case is the spelling.** A merge beginning
+with an `unfold` takes a seed, so it is a **static construction** and is PascalCase; one over folds
+and maps is reached through an instance and is camelCase. Resolution checks the case against the
+stages and names the remedy, because the case is a reader's only signal for how the operation is
+reached. A hylomorphic merge's name may also not collide with a variant of its carrier, for the same
+reason a construction may not.
+
+**Two limits, and they are not typing facts.** A composition has at most **one `unfold`** — a second
+would generate two structures — and at most **one `fold`** — a merge consumes the structure once, so
+a second says nothing one fold with composed arms cannot. Maps are unbounded: composing them narrows
+work rather than repeating it. Both are reported as `invalid-composition`.
+
+**The stages are references, not calls**, so each carries `#` exactly as a spec record's
+`aux`/`inverse`/`distributive` operand does (§2.3). A stage must be a declared operation; a name
+nothing declares is `unknown-operation`.
+
+```lapis
+data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat tail: Family
+    map keep <out: Self>
+        head :h -> h
+    fold count <out: Nat>
+        Nil -> Zero
+        Cons :head :tail -> head
+    merge keptCount <#keep, #count>
+```
+
+**What a merge does not do is fuse.** Every stage traverses, so the intermediate structures are
+built. Deforestation is the optimisation `elaboration.md` §4.5 specifies, and it is #128's subject;
+a program that needs one pass does not get one from this construct.
+
+---
+
+## 4.8 The `scan` production
+
+```
+scanDecl ::= "scan" ␣ ident ␣ "<" ␣ "#" operationName ␣ ">" ⏎
+```
+
+A scan applies **an existing fold** at every subterm of a value, root-first, so its target is a
+reference and not a body of its own. One target, not a list: a set of targets would produce a set of
+result sequences from one receiver.
+
+**A scan installs as a getter, so its target must be a getter too.** A fold taking `in:` would make
+the scan a method, and the `in:` value's role at inner nodes is not decided — reported as
+`scan-target` rather than given a guessed rule.
+
+The traversal is one pass and bottom-up: a recursive field arrives already scanned, so appending is
+a fold over the child's own sequence rather than a second traversal.
+
+**A scan has no carrier it can state.** It yields the fold's answer at every subterm — a sequence —
+and the calculus has no array type (`elaboration.md` §2.6, and the array literal was retired). The
+declaration parses and resolves; elaboration reports what is missing rather than installing a term
+that means something else. Naming the carrier is what unblocks it.
+
+```lapis
+data Nat
+    Zero
+    Succ pred: Family
+
+data List
+    Nil
+    Cons head: Nat tail: Family
+    fold count <out: Nat>
+        Nil -> Zero
+        Cons :head :tail -> head
+    scan cumulative <#count>
+```
+
+---
+
+## 4.9 The `unfold` production (a `data` body)
+
+## 4.9 The `unfold` production (a `data` body)
+
+```
+unfoldDecl ::= "unfold" ␣ operationName specRecord? ⏎ unfoldBody
+unfoldBody ::= contractBlock? armBlock
+unfoldArm  ::= armHead "->" ␣ expr
+```
+
+A data unfold **builds** a value from a seed. Its arms are keyed by the **seed's** variants, and
+each arm's body is the payload that supplies the declaring type's fields for that seed — each
+recursive field taking the next seed to unfold. That is the surface image of `lc.md` §5.4's
+`T-Unfold, data`, and it is a **different construct** from a `behavior`'s unfold, whose arms are
+keyed by _observation_ and whose generator returns one observation's value rather than a field
+tuple. Both are core `unfold`s; only the keys and the bodies differ, and that difference is the
+whole of what the arm means.
+
+**Keying on the seed is what makes the construct total at compile time.** A seed always _is_ one of
+its type's variants, so one arm per variant covers every seed by construction. There is no premise
+about which arm applies, because the seed's own shape decides it and the checker has the finite
+variant set in hand. Exhaustiveness is therefore a set comparison over a declared list.
+
+**This is the property a guard cannot have, and that is why there is no guard.** A `Bool` guard is
+an arbitrary expression, so "some guard holds for every seed" is undecidable at compile time: a
+wrong comparison, or two arms whose guards are both false for some seed, would type-check and then
+strand the value at run time. Keying on the seed removes the guard entirely — the variant that
+selected the arm _is_ the condition, so nothing in the arm can disagree with it. The prototype's
+`n ? c.Cons(n, n - 1) : c.Nil` becomes two arms, one per `Nat` variant, with no expression deciding
+anything.
+
+**An arm head names the seed variant and binds its fields, flat.** One binder per field, in
+declaration order, and the shorthand `:name` claims the field is _also_ named `name` — so
+`Succ :pred` binds `Succ`'s single field and `Slice :s` binds `Slice`'s, but a **renamed** binder
+must be written `pred: p`, because the shorthand's name is the label. The head is **not** nestable:
+`Slice remaining:
+(Succ pred: left)` does not parse, so a variant's _inner_ shape cannot be
+destructured and a one-variant seed admits exactly one arm. That is why a seed that has to
+discriminate carries the discriminating type as a field and the checking happens in the payload
+rather than in the pattern.
+
+**Every seed variant needs exactly one arm.** A missing one is `incomplete-arms` — a seed shape with
+no result, which is what totality forbids. Two arms for one variant are `duplicate-arm`, since the
+first already answers every seed of that shape. A wildcard head is `wildcard-arm`, because the head
+is what says which seed shape the payload is typed against.
+
+**A seed with no variants cannot key an unfold**, so it is rejected at the signature rather than
+accepted as a declaration whose partiality nothing could detect. Two cases reach the check: `in:`
+naming something that is not a type, and `in:` omitted.
+
+**There is no seedless unfold.** `lc.md` §2.2's term grammar is `unfold [T] s {…}` — a seed is part
+of the form — and both `T-Unfold` and `T-Unfold-Data` premise `Γ ⊢ s : Σ`, so a declaration with no
+`in:` has no rule to emit into and resolution reports `invalid-composition`. An earlier revision
+described it as a **constant constructor**; that shape does not exist in the calculus
+(`elaboration.md` §3.1 records the withdrawal).
+
+**The declared name is `PascalCase`, checked by resolution and not by the grammar.** `unfoldDecl`
+admits `operationName` (§2.3), so both casings lex; a lowercase name is `operation-case` with the
+corrected spelling named. That split is deliberate — rejecting `unfold range` at the lexeme yields
+`forest=0` and no diagnostic — and `merge` draws the same rule the same way (§12.134), so the two
+agree about a rule they share.
+
+**A seed with no variants** is likewise rejected at the signature rather than accepted as a
+declaration whose partiality nothing could detect. Two cases reach the check: `in:` naming something
+that is not a type, and `in:` omitted with more than one arm. A pattern carrier such as `Int` is the
+third in principle, but it creates no type entry at all today (pattern members are unimplemented),
+so it fails earlier for a different reason.
+
+**There is no `out:`.** The construct builds the type it is declared in, so its result is that type
+and there is nothing to name. The only spelling `out:` could ever take here is `Family`, which is
+the one type no arm can _produce_ (`prelude.md` §3) — so it would assert a result nobody could hold
+while its value stayed fixed. Writing one is `invalid-field-type` rather than silently ignored, so a
+declaration cannot claim a choice it does not have.
+
+```lapis
+data Nat
+    Zero
+    Succ pred: Family
+
+data NatList
+    Nil
+    Cons head: Nat rest: Family
+    unfold Range <in: Nat>
+        Zero -> Nil
+        Succ :pred -> Cons head: in rest: pred
+```
+
+`Range` is total: `Zero` produces `Nil`, every `Succ` produces a `Cons`, and no expression can
+decline. **The two payload positions want different expressions, and the difference is the seed's
+role in each.** `head: in` puts the **whole seed** in a non-recursive field — the field is `Nat` and
+the seed is that `Nat`. `rest: pred` puts the **next seed** in a recursive one, because a recursive
+field means "whatever unfolding this seed produces". Writing `head: pred` type-checks and produces a
+list shifted down by one, because `pred` is the predecessor rather than the seed; `in` is how an arm
+names the seed it did not bind. Because `head` and `rest` are both `Nat`-reachable here, one binder
+_could_ serve both — `Range` is the case where the seed's part and the carrier's field coincide.
+Where they do not, each position needs its own binder, as `FromArray`'s
+`Cons :head :rest -> Push
+value: head rest: rest` shows.
+
+The recursion is the seed shrinking — `pred` is `Succ`'s field, strictly smaller than the seed — and
+because the descent is structural, the checker never has to evaluate a predicate to know that it
+stops.
+
+---
+
 ## 5. Implementation Status
 
 Per-production, against the core in `src/core/` and the surface pipeline in `src/surface/`. The core
@@ -1284,7 +1479,13 @@ _different_ shape, explained below the table.
 | signature and its definition agree (§12.48); a structurally recursive one enters `Ω`, because its recursion is the fold's own induction (`lc.md` §5.2), while a self-call in an arm body is rejected (§12.50). |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Reference position (§2.9)                                                                                                                                                                                      | **Partial** — `self`, `Family`, `Self`, `old f`, `prev f` and `aux d` all parse. `self` is `unknown-operation` in a fold arm and in a map transform, and is readable in a clause whose head binds it; the resolver also accepts it in an unfold generator, which is unreachable today because a data-body `unfold` has no production (`overview.md` §12.45). A scheme read's operand is now checked — `old`/`prev` take a binder in scope, `aux` an operation on the declaring type — and so is the fold's declared scheme. **Only the `@old` read has an encoding.** A `<para>` fold that declares `@old` and reads it installs, type-checks and computes — `@old f` elaborates to a projection of the handler's result/raw pair (`elaboration.md` §4.1). `@prev` and `@aux d` resolve but have no encoding: a `<histo>` fold reading `@prev` and an `<aux: …>` fold reading `@aux` are each reported `not-well-formed`, naming the missing encoding rather than failing as one whole-definition error. All three keys are inert until their read is written, so a fold declaring `<histo>` or `<aux: …>` without reading it is an ordinary fold (`overview.md` §12.87, §12.117).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Spec records (§2.10)                                                                                                                                                                                           | **Implemented** — the key set is closed, and a key the record does not read is `unknown-spec-key` naming the nearest declared key. `in`/`out` take a type, `para`/`histo` are flags, `aux`/`inverse`/`distributive` take a `#name`, and the eight law kinds are claim keys whose argument shape follows from the kind. A law installs in `E` as `asserted`; nothing screens it yet (`elaboration.md` §6.1). There is no `properties:` key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Surface declarations (§4, §5)                                                                                                                                                                                  | **`data` and `protocol`, plus a `satisfies:` claim.** `behavior`, `relation`, `query` and `io` are **declined**: each is short a _semantic_ in the core, not a shape (`design-decisions.md` §"A declaration form exists only where a specification and a semantic both do"). A `protocol` declares operation signatures whose kinds are `fold` and `map` only — no `data` body can declare an `unfold`/`merge`/`scan`, so a member of one would be an obligation nothing discharges. A member's spec record is required and **closed** like a fold's, and it **is** the obligation: conformance compares the conformer's kind, arity and declared types against it, reporting `kind-mismatch`, `arity-mismatch` or `signature-mismatch`, and a requirement met only by a default is `missing-operation` since no default installs yet. A protocol head admits a parent **list** (§4.6), and its ancestry is a graph: the required set is the union of every parent's ancestry, two incomparable parents disagreeing about one member are `diamond-mismatch`, and a parent reachable from another is an order so a chain re-declaration still wins. A member's law keys install on the conforming type and union with the conformer's own, by kind and argument. **Still unimplemented:** the `unfold`/`merge`/`scan` body items and pattern members                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Surface declarations (§4, §5)                                                                                                                                                                                  | **`data` and `protocol`, plus a `satisfies:` claim.** `behavior`, `relation`, `query` and `io` are **declined**: each is short a _semantic_ in the core, not a shape (`design-decisions.md` §"A declaration form exists only where a specification and a semantic both do"). A `protocol` declares operation signatures whose kinds are `fold` and `map` only — no `data` body can declare an `unfold`/`merge`/`scan`, so a member of one would be an obligation nothing discharges. A member's spec record is required and **closed** like a fold's, and it **is** the obligation: conformance compares the conformer's kind, arity and declared types against it, reporting `kind-mismatch`, `arity-mismatch` or `signature-mismatch`, and a requirement met only by a default is `missing-operation` since no default installs yet. A protocol head admits a parent **list** (§4.6), and its ancestry is a graph: the required set is the union of every parent's ancestry, two incomparable parents disagreeing about one member are `diamond-mismatch`, and a parent reachable from another is an order so a chain re-declaration still wins. A member's law keys install on the conforming type and union with the conformer's own, by kind and argument. **Still implemented:** `merge` (§4.7 — a composition of declared operations, applied in order), `scan` (§4.8 — its target must be a getter, and its result has no carrier the calculus can state, so elaboration reports that rather than installing a term), and a `data` body's `unfold` (§4.9 — arms keyed by the SEED's variants, guardless, one arm per variant so exhaustiveness is a finite set comparison; it parses and resolves, and elaboration reports the core rule it waits on, because `lc.md` §5.4's `T-Unfold-Data` has no implementation in `src/core/`). **Still unimplemented:** a `behavior` declaration (#233 — whose unfold is a _different_ construct, keyed by observation) and pattern members (#85).                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| (#85). **The `behavior` declaration itself is admitted in principle and unbuilt** — `CodataType`                                                                                                               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| types and evaluates and `elaboration.md` §3.2 states the ν-type encoding, but `declarationProd()`                                                                                                              |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| admits `protocol` and `data` only, so writing one is still a parse failure (#233). That is a                                                                                                                   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| separate construct from a **`data`-body `unfold`**: the former is keyed by _observation_ and                                                                                                                   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| produces a codata value, the latter by _variant_ and produces a data value (`overview.md` §3.2),                                                                                                               |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| and the latter is #125's.                                                                                                                                                                                      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Modules (§3)                                                                                                                                                                                                   | **Not implemented** — Stage 7                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 **A rule change owns a corpus re-check.** The worked examples in this document and in

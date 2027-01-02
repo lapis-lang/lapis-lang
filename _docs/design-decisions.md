@@ -39,6 +39,36 @@ Pinned in `_docs/theory/language-design.md`, `_docs/theory/lc.md`, and `_docs/th
   idempotent, etc.). `properties` is the price paid for subtyping-over-generics.
 - No general fixpoint. Recursion only via fold (terminating, data finite) and unfold (productive,
   guarded). Sized-types story specialized to bialgebraic setting.
+- **Neither TAPL's `iso-recursive` nor its `equi-recursive` labels this calculus, and using either
+  unqualified is a mistake.** The two labels name _whole_ disciplines; this language takes one part
+  of each, so three separate facts have to be stated instead of one name:
+
+  1. **The recursive position unfolds silently.** `FamilyType.resolveFamily(carrier)` returns the
+     carrier (`types.ts`: "THE μ-bound occurrence: resolved against the analyzing carrier"), so a
+     `Family` position _is_ its carrier at the point of comparison. That is the equi-recursive
+     _treatment of one position_.
+  2. **Type identity is nominal and family-scoped.** §4.2's `T ~ T'` admits only the same
+     declaration or a declared `<` descendant, so two structurally identical unrelated carriers are
+     **unrelated** (verified: `Alpha <: Beta` and `Beta <: Alpha` are both false). TAPL's
+     equi-recursive relation would relate them by regular-tree comparison; ours does not.
+  3. **The recursion operations are computational.** The catamorphism and the anamorphism carry
+     `properties`, contracts and scheme modifiers. TAPL's `fold`/`unfold` are type _coercions_
+     (`[α↦T]T → T` and back) carrying none of that, so neither half of the language is that pair.
+
+- **Why the combination is decidable where TAPL says equi-recursive subtyping is not.** TAPL §21.1's
+  objection is that a checker cannot work with infinite structures. Here the recursive position is a
+  **syntactic marker** — `Family`, never a type variable to infer — so a comparison always has a
+  carrier in hand; and because `~` is the declared chain there is no cross-declaration tree
+  comparison to run. Nothing is inferred and nothing is guessed, which is the whole of why the
+  undecidability does not arise.
+- **No coercion pair is added.** A `[α↦T]T → T` primitive would carry no `properties`, no contracts,
+  no scheme modifier, so it would add a term form the declaration surface cannot use — and item 1
+  above makes it unnecessary, since the one position it would serve already unwraps. Its `fix`
+  derivation (TAPL §20's exercise solution) does not transfer either: it needs `μA. A→T`, whose
+  field type is a _function of_ the recursive position, and `Family` always means the carrier
+  (`#D Mk(g)` accepts `g : D`, rejects `g : D→D`). **The cost that remains:** the type system cannot
+  express "one layer of a `Stack`".
+
 - **Data folds are bottom-up; codata unfolds are top-down.** A variant arm runs _after_ its
   recursive children have been folded, so a `Family` binding holds the **already-computed result**
   of the subterm, never the subterm itself — `Succ pred: Family` is bound to a value of the fold's
@@ -52,6 +82,19 @@ Pinned in `_docs/theory/language-design.md`, `_docs/theory/lc.md`, and `_docs/th
   Reading one orientation into the other is the defect this records — a top-down reading of data
   makes recursive fields subterms (so `Succ(pred)` would rebuild a list), and a bottom-up reading of
   codata makes a generator's `self` an already-observed value rather than the seed.
+- **The two `unfold`s are different constructs, and their evaluation orders differ.** A `data`
+  body's `unfold` _builds_ a value from a seed and is **eager**: its arms are keyed by variant, each
+  is a `guard | payload`, and the first guard that holds produces that variant together with the
+  next seed, so the `Family` field is recursively unfolded before the value exists. A `behavior`'s
+  `unfold` _observes_ on demand and is **lazy**: its arms are keyed by observation, and a generator
+  returns one observation's value together with the next seed. `lc.md` §5.4's `T-Unfold` and §6.1's
+  Progress argument are stated for the second only — "it does not step until observed" — which means
+  the first has **no formation rule and no termination premise** in the calculus, which is
+  `overview.md` §12.132. The two also carry different recursion spellings in their spec record: a
+  data unfold's `out:` is `Family`, a behavior unfold's is `Self`. The prototype implements both
+  (`installUnfoldImpl` in `src/Data.mts`, `unfold({ in, out: self })` in `src/Behavior.mts`), which
+  is why neither is an open question about _whether_ the form belongs — only about what the calculus
+  states for it.
 - **An implementation's capture scan binds a `Family` field to `⊥`, never to the carrier.** Before
   `σ` is known the body's type is not available to decide anything, so whatever an arm's scan binds
   a recursive field to is a placeholder for `σₙ` and not a premise. `⊥` is the only admissible
@@ -1409,6 +1452,53 @@ things. The exemption is gone, so a prefixed read anywhere is judged by its two 
 **A note for the next head kind.** The question to ask is never "did the author choose this name?"
 but "is this position a binder list?" Every production left of `->` is, so every one marks.
 
+## A merge composes today, and fuses next: the optimizer is wanted
+
+`merge` declares no body because it has no semantics of its own: its stages are the whole
+declaration, applied in the order written, so the first consumes the receiver and each later stage
+consumes its predecessor's result. **Composition is what the declaration says**, and the core
+already checks it — each application has to type at the previous stage's result, so a pipeline whose
+stages disagree is rejected by `T-Op` rather than by a rule invented for `merge`.
+
+Three consequences worth recording, because each is a place a reader could assume otherwise:
+
+- **Every stage traverses, so the intermediate structures are built.** Deforestation is the
+  optimisation `elaboration.md` §4.5 specifies, it is not implemented, and it stays #128's subject.
+  `overview.md` §3.3 and `users/rationale.md` §5 promise "one pass"; a program does not get one from
+  this construct.
+- **The name's case is the spelling, and it follows from the first stage.** A merge beginning with
+  an `unfold` takes a seed, so it is a static construction and is PascalCase; anything else is
+  reached through an instance and is camelCase. That is why the case is checked rather than
+  conventional — it is a reader's only signal for how the operation is reached.
+- **A composition has at most one `fold`, with no Horner exception.** The prototype collapses
+  adjacent Horner-fusable pairs first so a `distributive:` claim does not trip its own check, but a
+  Horner claim needs a **binary** inner fold and the outer one is consumed as the pair's second
+  stage — so the emitted composition would take an arity the declaration does not have. A merge
+  consumes the structure once. #128 owns both the fusion and whatever the pair is meant to mean.
+
+A **scan** is the one composition whose traversal is decided and whose _result_ is not: it yields
+the fold's answer at every subterm, which is a sequence, and the calculus has no array type. The
+declaration parses and resolves, and elaboration reports what is missing rather than installing a
+term that means something else. Naming the carrier is the decision that unblocks it.
+
+**Deforestation is wanted, and composition is not its substitute.** The seven rules `elaboration.md`
+§4.5 specifies are therefore acceptance criteria rather than a question, which closes the
+"pairing-only" reading: a validated law licensing a _named composition_ is where the implementation
+is, not where it stops. Two things follow, and they are worth separating because only the first is
+settled:
+
+- **Three of the seven rewrite pipeline _structure_** — map-map, inverse elimination, involutory
+  cancellation. They need no claim about a handler's body, only the pipeline's shape, so nothing
+  blocks them but a spelling to write against.
+- **Horner fusion needs a handler to be inspectable**, and a handler is reachable today only by
+  running it. So "an optimizer is wanted" and "single-traversal fusion is reachable" are separate
+  claims, and the second is an open language-design question this construct does not answer.
+
+**Every rule reduces to a cost assertion, and `cost.ts` already exists to make it.** A rewrite that
+leaves a fused pair costing `2·O(n)` has not done what its rule describes, and nothing in the suite
+would notice — which is how seven unimplemented rules survived a green suite. The cost check belongs
+with the first rule, not the seventh.
+
 ## A law is a spec key, not a nested list
 
 `properties:` was the one construct in the surface with **no working spelling**. `elaboration.md`
@@ -1740,11 +1830,16 @@ Admission is decided per form, not per family, so the record is:
 - **`data`** and **`protocol`** — admitted and implemented. `protocol` elaborates to a constraint
   over `IntersectionType` (`lc.md` §4.4), with conformance discharged at elaboration
   (`elaboration.md` §3.3).
-- **`behavior`** — not admitted, and it is the one form whose _core_ target already stands:
-  `CodataType` with its observations types and evaluates (`lc.md` §4.3), and `elaboration.md` §3.2
-  states the ν-type encoding. What is absent is the normative production, so this is a shape to
-  write rather than a decision to make — a different case from the three below, and the reason it is
-  not in their sentence.
+- **`behavior`** — **admitted in principle and unbuilt**, and it is the one form whose _core_ target
+  already stands: `CodataType` with its observations types and evaluates (`lc.md` §4.3), and
+  `elaboration.md` §3.2 states the ν-type encoding. What is absent is the normative production, so
+  this is a shape to write rather than a decision to make — a different case from the three below,
+  and the reason it is not in their sentence. **Admission in principle is not a production:**
+  `declarationProd()` admits `protocol` and `data` only, so writing one is still a parse failure,
+  and [#233](https://github.com/lapis-lang/lapis-lang/issues/233) is the work that closes the gap
+  (`overview.md` §12.131). The distinction matters because a form can otherwise read as _declined_
+  in one document and as _work to do_ in two others with nothing recording which was meant — which
+  is what happened here.
 - **`relation`**, **`query`**, **`io`** — declined for this version. Each is short a _semantic_, not
   a shape: a `relation`'s and a `query`'s value is partly carried by auto-generated operations
   (`closure()`, `reachableFrom()`, `reachingTo()`, `explore()`) that Lapis has not decided are `Ω`

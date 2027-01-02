@@ -229,6 +229,19 @@ interface SpanGenerator {
     bodySpan: Span
 }
 
+/**
+ * One T-Unfold-Data arm: a seed VARIANT head and a span-captured body.
+ *
+ * Distinct from `SpanHandler` because the head binds the seed's fields rather
+ * than the carrier's — the same record shape, but a different type keys it, and
+ * conflating them would let one arm set be handed to the wrong rule.
+ */
+interface SpanSeedArm {
+    variantName: string
+    bindings: string[]
+    bodySpan: Span
+}
+
 // ── SpanCodataVal — codata value with span-captured generators ────────────────
 
 /**
@@ -826,10 +839,12 @@ export class LCEval extends AbstractLC<EvalShape> {
             char("]"),
             this.ws,
         ).bind(([, , , , ty]) => {
-            // The annotation must be a CodataType. A wrong-kind annotation
-            // (e.g. `unfold [Nat] ...`) rejects the branch (`empty<Value>()`)
-            // like any other failed step — a throw here would surface as a
-            // crash instead of a clean parse rejection.
+            // The annotation selects the rule: a `ν` carrier is E-Unfold
+            // (arms keyed by observer, value lazy); a `μ` carrier is
+            // E-Unfold-Data (arms keyed by the seed's variants, value eager).
+            if (ty instanceof DataType) {
+                return this.evalDataUnfoldProd(ty, ctx)
+            }
             if (!(ty instanceof CodataType)) {
                 return empty<Value>()
             }
@@ -853,6 +868,163 @@ export class LCEval extends AbstractLC<EvalShape> {
                                 )
                         )
                 )
+        })
+    }
+
+    /**
+     * E-Unfold-Data: `unfold [T] s {cᵢ(x⃗) → bᵢ}` over a μ carrier.
+     *
+     * **Eager, and one step to a variant value.** A data value is a constructed
+     * variant whose fields are values (`lc.md` §2.2), so the rule must reduce to
+     * a `VariantVal` before it is a value at all — unlike its codata sibling,
+     * which stores a seed and defers.
+     *
+     * The step is:
+     *
+     * 1. evaluate the seed to a `VariantVal` (it must be one — the seed type is
+     *    a data type, and its shape selects the arm);
+     * 2. find the arm whose head names that variant (exhaustiveness was checked,
+     *    so it exists);
+     * 3. bind the arm's names to the seed's field values, plus `in` to the whole
+     *    seed;
+     * 4. evaluate the body — which is the layer's field assignment — and
+     * 5. **descend**: for each recursive field position, the body's value is not
+     *    a built value but the next SEED, so that position is itself an unfold
+     *    from that seed. This is where the anamorphism recurses, and it is why
+     *    the rule needs no fixpoint: the recursion is one unfold step per layer.
+     * 6. collect into a `VariantVal` of the declaring type.
+     *
+     * Termination is the seed's descent, which this rule cannot discharge — a
+     * body that supplies the seed back unchanged (`rest: in`) satisfies every
+     * premise and diverges, exactly as a non-structural fold does. `lc.md` §5.4
+     * states that obligation separately.
+     */
+    private evalDataUnfoldProd(dataType: DataType, ctx: unknown): Parser<Value> {
+        return this.exprProd(ctx).bind((seed) => {
+            if (!(seed instanceof VariantVal)) {
+                return empty<Value>()
+            }
+            return seq(this.ws, char("{"), this.ws)
+                .bind(() =>
+                    this.spanSeedArms(ctx).bind((arms) =>
+                        seq(this.ws, char("}"))
+                            .map(() =>
+                                this.evalDataUnfold(
+                                    dataType,
+                                    seed,
+                                    arms,
+                                    (ctx as ValueEnv).asAmbient(),
+                                )
+                            )
+                    )
+                )
+        })
+    }
+
+    /**
+     * Parse `c(x⃗) → b, …` arms, capturing each body's span.
+     *
+     * The head's variant is resolved by the **type check**, which read the seed's
+     * type and validated the heads against it; the evaluator only needs to bind
+     * the names, so it does not re-resolve them. Parsing them here rather than
+     * reusing the fold's handler production is what keeps the two arm sets from
+     * being interchangeable: a fold's head names the carrier's variant, an
+     * unfold's names the seed's.
+     */
+    @rule
+    protected spanSeedArms(ctx: unknown): Parser<SpanSeedArm[]> {
+        return sepBy(
+            this.spanSeedArm(ctx),
+            seq(this.ws, char(","), this.ws),
+        )
+    }
+
+    @rule
+    protected spanSeedArm(ctx: unknown): Parser<SpanSeedArm> {
+        return seq(
+            this.variantName,
+            this.ws,
+            char("("),
+            this.ws,
+            sepBy(this.ident, this.ws1),
+            this.ws,
+            char(")"),
+            this.ws,
+            this.arrow,
+            this.ws,
+        ).bind(([vName, , , , bindings]) =>
+            this.exprProd(capturingEnv(ctx)).map((_body, span) => ({
+                variantName: vName as string,
+                bindings: bindings as string[],
+                bodySpan: { ...this.absoluteSpan(span) } as Span,
+            }))
+        )
+    }
+
+    /**
+     * The reduction: one layer, then the recursive positions recurse.
+     *
+     * `in` is bound to the whole seed and the arm's names to its fields, because
+     * the surface's payload reads both — `head: in` takes the seed, `rest: pred`
+     * takes one of its parts.
+     */
+    private evalDataUnfold(
+        dataType: DataType,
+        seed: VariantVal,
+        arms: SpanSeedArm[],
+        ambientEnv: ValueEnv,
+    ): Value {
+        const arm = arms.find((a) => a.variantName === seed.variantName)
+        if (arm === undefined) {
+            return EVAL_ERROR(
+                `no unfold arm for seed variant: ${seed.variantName}`,
+            )
+        }
+        // The arm body's scope is the seed variant's fields. The whole seed is
+        // named on the HEAD by the surface (`@in`), not bound by the core — `in`
+        // is in `LC_RESERVED_WORDS`, so it could not be a variable name anyway.
+        let env = ambientEnv
+        for (const binding of arm.bindings) {
+            const fieldValue = seed.fields.get(binding)
+            if (fieldValue !== undefined) env = env.extend(binding, fieldValue)
+        }
+        return this.withSource(this.sourceText, arm.bodySpan.start, () => {
+            const results = [...this._forward(
+                this.sourceText,
+                arm.bodySpan,
+                this.exprProd(env),
+            )]
+            if (results.length === 0) {
+                return EVAL_ERROR(
+                    "unfold arm body evaluation produced no results",
+                    { source: this.sourceText, span: arm.bodySpan },
+                )
+            }
+            const layer = results[0]!
+            if (!(layer instanceof VariantVal)) {
+                return EVAL_ERROR(
+                    `unfold arm for ${seed.variantName} did not produce a variant`,
+                    { source: this.sourceText, span: arm.bodySpan },
+                )
+            }
+            // **The descent.** Each recursive field's value is a next SEED, not a
+            // built layer — so the field becomes the result of unfolding from it.
+            // The body supplied it as a value (that is what `rest: pred` writes),
+            // and this is the step that turns "the seed pred" into "the layer pred
+            // produces".
+            const fields = new Map<string, Value>()
+            const variant = dataType.findVariant(layer.variantName)
+            for (const [fieldName, fieldValue] of layer.fields) {
+                const declared = variant?.fields.find((f) => f.name === fieldName)
+                fields.set(
+                    fieldName,
+                    declared?.type instanceof FamilyType &&
+                        fieldValue instanceof VariantVal
+                        ? this.evalDataUnfold(dataType, fieldValue, arms, ambientEnv)
+                        : fieldValue,
+                )
+            }
+            return new VariantVal(layer.variantName, dataType, fields)
         })
     }
 

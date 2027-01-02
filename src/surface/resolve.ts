@@ -39,12 +39,16 @@ import type {
     Expr,
     FoldDecl,
     MapDecl,
+    MergeDecl,
     Primary,
     ProtocolDecl,
     ProtocolMember,
+    ScanDecl,
     SpecEntry,
     SpecRecord,
     SurfaceProgram,
+    UnfoldArm,
+    UnfoldDecl,
     VariantDecl,
 } from "./ast.ts"
 
@@ -104,6 +108,10 @@ export interface ResolutionError {
         | "duplicate-member"
         | "duplicate-satisfies"
         | "diamond-mismatch"
+        | "operation-case"
+        | "scan-target"
+        | "invalid-composition"
+        | "incomplete-arms"
     readonly message: string
 }
 
@@ -121,7 +129,10 @@ export interface ResolvedData {
     readonly parent?: string
     readonly variants: readonly ResolvedVariant[]
     readonly folds: readonly FoldDecl[]
+    readonly unfolds: readonly UnfoldDecl[]
     readonly maps: readonly MapDecl[]
+    readonly merges: readonly MergeDecl[]
+    readonly scans: readonly ScanDecl[]
     /** The protocols this declaration claims conformance to, in source order. */
     readonly satisfies: readonly string[]
 }
@@ -332,12 +343,18 @@ function collectTable(
     //
     // A `map` contributes an entry just as a fold does: it elaborates to an
     // operation (`elaboration.md` §4.4), so its name is one a body may send to.
+    // So does an `unfold`: it takes a seed and constructs, which makes it the
+    // *static* end of a composition rather than an instance member — and a merge
+    // that fuses an unfold with a fold (`merge Total <#From, #sum>`) is the shape
+    // a merge exists for, so leaving it out would make the sharpest case
+    // unspellable.
     const operations = new Set<string>()
     const operationsByCarrier = new Map<string, Set<string>>()
     for (const data of types.values()) {
         const owned = new Set<string>()
         for (const fold of data.folds) owned.add(fold.name)
         for (const map of data.maps) owned.add(map.name)
+        for (const unfold of data.unfolds) owned.add(unfold.name)
         operationsByCarrier.set(data.name, owned)
         for (const name of owned) operations.add(name)
     }
@@ -443,7 +460,10 @@ function variantsInLineage(
 function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
     const variants: ResolvedVariant[] = []
     const folds: FoldDecl[] = []
+    const unfolds: UnfoldDecl[] = []
     const maps: MapDecl[] = []
+    const merges: MergeDecl[] = []
+    const scans: ScanDecl[] = []
     const satisfies: string[] = []
     const seen = new Set<string>()
 
@@ -468,8 +488,17 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
             case "foldDecl":
                 folds.push(item)
                 break
+            case "unfoldDecl":
+                unfolds.push(item)
+                break
             case "mapDecl":
                 maps.push(item)
+                break
+            case "mergeDecl":
+                merges.push(item)
+                break
+            case "scanDecl":
+                scans.push(item)
                 break
             // A conformance claim is collected here and validated in phase two,
             // because the protocol it names may be declared below this type.
@@ -492,8 +521,18 @@ function resolveData(decl: DataDecl, errors: ResolutionError[]): ResolvedData {
     }
 
     return decl.parent === undefined
-        ? { name: decl.name, satisfies, variants, folds, maps }
-        : { name: decl.name, parent: decl.parent, satisfies, variants, folds, maps }
+        ? { name: decl.name, satisfies, variants, folds, unfolds, maps, merges, scans }
+        : {
+            name: decl.name,
+            parent: decl.parent,
+            satisfies,
+            variants,
+            folds,
+            unfolds,
+            maps,
+            merges,
+            scans,
+        }
 }
 
 /**
@@ -853,6 +892,9 @@ function validateBodyItem(
         case "foldDecl":
             validateFold(decl, item, table, errors)
             return
+        case "unfoldDecl":
+            validateUnfold(decl, item, table, errors)
+            return
         case "mapDecl": {
             // A map is an operation, so its contract clauses follow the fold's
             // rules — the same four kinds, the same order, one of each, and the
@@ -974,7 +1016,439 @@ function validateBodyItem(
             }
             return
         }
+        case "mergeDecl":
+            validateMerge(decl, item, table, errors)
+            return
+        case "scanDecl":
+            validateScan(decl, item, table, errors)
+            return
     }
+}
+
+/**
+ * Validate a composed operation: its stages exist, compose, and its name's case
+ * follows from them.
+ *
+ * A merge's semantics are its stages, in order — the first consumes the receiver
+ * and each later stage consumes its predecessor's result — so the declaration is
+ * answerable from the table alone. Three things are checked:
+ *
+ * - **Every stage is a declared operation.** A reference names an operation; a
+ *   name nothing declares describes nothing.
+ * - **A composition has at most one `unfold` and at most one `fold`.** That is
+ *   not a typing fact: a second fold would type (each rebuilds the carrier), but
+ *   a merge consumes the structure once, so a pipeline with two says nothing one
+ *   fold with composed arms cannot. Maps are unbounded because composing them
+ *   narrows work rather than repeating it.
+ * - **The name's case follows from the FIRST stage.** A merge beginning with an
+ *   `unfold` takes a seed, so it is a **static constructor** and must be
+ *   PascalCase; anything else is reached through an instance and must be
+ *   camelCase. The case is a reader's only signal for which spelling reaches it,
+ *   so a wrong case names the remedy rather than being accepted silently.
+ */
+function validateMerge(
+    _decl: DataDecl,
+    merge: MergeDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    for (const stage of merge.stages) {
+        if (!table.operations.has(stage)) {
+            errors.push({
+                reason: "unknown-operation",
+                message: `\`merge ${merge.name}\` composes \`#${stage}\`, which no type ` +
+                    `declares — a stage is a reference to an operation, and a merge ` +
+                    `has no body of its own`,
+            })
+        }
+    }
+
+    const unfolds = merge.stages.filter(
+        (stage) => operationKindOf(stage, table) === "unfold",
+    )
+    if (unfolds.length > 1) {
+        errors.push({
+            reason: "invalid-composition",
+            message: `\`merge ${merge.name}\` composes ${unfolds.length} unfolds ` +
+                `(${unfolds.map((s) => `#${s}`).join(", ")}) — only one stage may ` +
+                `generate a structure`,
+        })
+    }
+
+    // At most one fold, with **no exception**. The prototype collapses adjacent
+    // Horner-fusable pairs before this check so a `distributive:` claim does not
+    // trip it, but a Horner claim needs a **binary** inner fold and the outer one
+    // is consumed as the pair's second stage, so the emitted composition would
+    // take an arity the declaration does not have. A merge consumes the structure
+    // once; two folds that both consume it say nothing one fold with composed
+    // arms cannot (`overview.md` §12.134).
+    const folds = merge.stages.filter(
+        (stage) => operationKindOf(stage, table) === "fold",
+    )
+    if (folds.length > 1) {
+        errors.push({
+            reason: "invalid-composition",
+            message: `\`merge ${merge.name}\` composes ${folds.length} folds ` +
+                `(${folds.map((s) => `#${s}`).join(", ")}) — a merge consumes the ` +
+                `structure once, so only one stage may be a fold`,
+        })
+    }
+
+    // A stage-0 unfold takes the seed, so the whole composition is a static
+    // construction; any other shape is reached through an instance.
+    const first = merge.stages[0]
+    const hylomorphic = first !== undefined &&
+        operationKindOf(first, table) === "unfold"
+    const isPascal = /^[A-Z]/.test(merge.name)
+    if (hylomorphic && !isPascal) {
+        errors.push({
+            reason: "operation-case",
+            message: `\`merge ${merge.name}\` begins with the unfold \`#${first}\`, ` +
+                `so it takes a seed and is constructed rather than sent — spell ` +
+                `it \`${upperFirst(merge.name)}\``,
+        })
+    } else if (!hylomorphic && isPascal) {
+        errors.push({
+            reason: "operation-case",
+            message: `\`merge ${merge.name}\` begins with \`#${first ?? ""}\`, so it ` +
+                `is reached through an instance rather than constructed — spell it ` +
+                `\`${lowerFirst(merge.name)}\``,
+        })
+    }
+}
+
+/**
+ * Validate a scan: its target is a declared **getter** on the same type.
+ *
+ * A scan applies an existing fold at every subterm, so the fold has to exist and
+ * has to be reachable without an argument. A target taking `in:` would need a
+ * value at every inner node, which nobody has decided, so it is rejected rather
+ * than given a guessed rule (`overview.md` §12.134).
+ */
+function validateScan(
+    decl: DataDecl,
+    scan: ScanDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    if (!table.operations.has(scan.target)) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`scan ${scan.name}\` names \`#${scan.target}\`, which no type ` +
+                `declares — a scan applies a declared fold at every subterm`,
+        })
+        return
+    }
+    const target = table.types.get(decl.name)?.folds.find(
+        (fold) => fold.name === scan.target,
+    )
+    if (target === undefined) {
+        errors.push({
+            reason: "unknown-operation",
+            message: `\`scan ${scan.name}\` names \`#${scan.target}\`, which ` +
+                `"${decl.name}" does not declare — a scan applies one of its own ` +
+                `type's folds`,
+        })
+        return
+    }
+    if (declaresInParameter(target)) {
+        errors.push({
+            reason: "scan-target",
+            message: `\`scan ${scan.name}\` names \`#${scan.target}\`, which declares ` +
+                `\`in:\` — a scan installs as a getter, so its target must take ` +
+                `the receiver alone`,
+        })
+    }
+}
+
+/** The kind of operation a name denotes, when a type declares one of that name. */
+function operationKindOf(
+    name: string,
+    table: DeclarationTable,
+): "fold" | "map" | "merge" | "scan" | "unfold" | undefined {
+    for (const type of table.types.values()) {
+        if (type.folds.some((fold) => fold.name === name)) return "fold"
+        if (type.maps.some((map) => map.name === name)) return "map"
+        if (type.merges.some((merge) => merge.name === name)) return "merge"
+        if (type.scans.some((scan) => scan.name === name)) return "scan"
+        // An unfold is a stage like any other. Omitting it would make the sharpest
+        // composition unspellable — a merge exists to fuse an unfold with a fold
+        // (`overview.md:599`'s `merge Total <#From, #sum>`), and that is the one
+        // shape a merge is *for*.
+        if (type.unfolds.some((unfold) => unfold.name === name)) return "unfold"
+    }
+    return undefined
+}
+
+function upperFirst(name: string): string {
+    return name.length === 0 ? name : name[0]!.toUpperCase() + name.slice(1)
+}
+
+function lowerFirst(name: string): string {
+    return name.length === 0 ? name : name[0]!.toLowerCase() + name.slice(1)
+}
+
+/**
+ * An unfold's name is `PascalCase`, because an unfold is constructed.
+ *
+ * It takes a seed and **builds** its result, so it is reached as a construction
+ * rather than sent to an existing value — the same construction/instance split
+ * `merge`'s `operation-case` draws for a stage-0 unfold, and the two rules are one
+ * rule read at two sites.
+ *
+ * The grammar admits either casing precisely so this can report it: a wrong
+ * spelling is a mistake with an obvious remedy, and rejecting it at the lexeme
+ * would be `forest=0` with no diagnostic — a silent failure dressed as a parse
+ * error.
+ */
+function requirePascalName(name: string, errors: ResolutionError[]): void {
+    if (/^[A-Z]/.test(name)) return
+    errors.push({
+        reason: "operation-case",
+        message: `\`unfold ${name}\` is a construction, so it is named the way a type is ` +
+            `— spell it \`${upperFirst(name)}\``,
+    })
+}
+
+/**
+ * Validate a data unfold: its spec, its contract clauses, and its arms.
+ *
+ * **The arms are keyed by the SEED's variants, and that is what makes the
+ * construct total at compile time.** A seed is always one of its type's variants,
+ * so one arm per seed variant covers every seed by construction — there is no
+ * premise about which arm applies, because the seed's own shape decides it and the
+ * checker has the finite variant set in hand. Exhaustiveness is therefore a set
+ * comparison over a declared list, not a question about an expression's value.
+ *
+ * This is the property a `Bool` **guard** cannot have. A guard is arbitrary, so
+ * "some arm applies to every seed" is undecidable: a wrong comparison, or two
+ * guards that are both false, type-checks and then strands the value at run time.
+ * Keying on the seed removes the guard entirely — the variant that selected the arm
+ * is the condition, so nothing in the arm can disagree with it.
+ *
+ * A seed with **no variants** — a pattern carrier such as `Int`, or a missing
+ * `in:` — has no case split to key on, so it is rejected at the signature rather
+ * than accepted as a declaration whose partiality nothing could detect.
+ *
+ * The result carrier is the declaring type and is unwritable — see `UnfoldDecl`
+ * for why `out:` was removed rather than fixed. That is what makes this rule
+ * (`lc.md` §5.4's `T-Unfold, data`) a different judgement from a `behavior`'s
+ * observation-keyed unfold rather than a variant of it.
+ */
+function validateUnfold(
+    decl: DataDecl,
+    unfold: UnfoldDecl,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    requirePascalName(unfold.name, errors)
+    if (unfold.spec !== undefined) {
+        validateSpec(
+            unfold.spec,
+            `unfold "${unfold.name}"`,
+            "fold",
+            decl.name,
+            unfold.name,
+            table,
+            errors,
+        )
+        rejectUnfoldOut(unfold, decl, errors)
+    }
+
+    const resolved = table.types.get(decl.name)
+    const declaresIn = declaresInParameter(unfold)
+    validateContractClauses(
+        unfold.contractClauses,
+        `unfold ${unfold.name}`,
+        declaresIn,
+        table,
+        errors,
+        {
+            owner: "clause",
+            schemes: declaredSchemes(unfold.spec),
+            declared: new Set(),
+            carrier: decl.name,
+        },
+    )
+
+    if (resolved === undefined) return
+    const seed = seedVariants(unfold, table)
+    if (seed === undefined) {
+        // Three real cases, each with its own remedy. Without a variant-bearing
+        // seed there is no finite set to be exhaustive over, so the construct
+        // could not be total — and saying only "needs a seed" would leave the
+        // author guessing which of the three they wrote.
+        if (declaresIn) {
+            const named = unfold.spec?.entries.find((e) => e.key === "in")
+            const seedName = named?.kind === "type" ? named.type.name : "that type"
+            const known = named?.kind === "type" && table.types.has(named.type.name)
+            errors.push(
+                known
+                    ? {
+                        reason: "invalid-composition",
+                        message: `\`unfold ${unfold.name}\` seeds from "${seedName}", which ` +
+                            `declares no variants — an unfold's arms are keyed by the seed's ` +
+                            `variants, so a seed with no case split has no finite arm set ` +
+                            `and the construct could not be shown total`,
+                    }
+                    : {
+                        reason: "unknown-type",
+                        message: `\`unfold ${unfold.name}\` seeds from "${seedName}", which is ` +
+                            `not a declared type — a seed must be a data type whose ` +
+                            `variants can key the arms`,
+                    },
+            )
+        } else {
+            // **A seedless unfold is rejected, and the reason is the calculus.**
+            // `lc.md` §2.2's term grammar is `unfold [T] s {oⱼ → gⱼ}` — a seed
+            // is part of the form — and §5.4's `T-Unfold`/`T-Unfold-Data` both
+            // premise `Γ ⊢ s : Σ`. There is no seedless rule, so a term without
+            // one has no type and no step. `elaboration.md` §3.1 described the
+            // shape as a constant constructor; that description was of a construct
+            // this calculus does not have, and it is corrected rather than
+            // implemented. Reported here so the surface cannot emit a term the core
+            // cannot read — the accept-and-drop class this milestone exists to
+            // remove.
+            errors.push({
+                reason: "invalid-composition",
+                message: `\`unfold ${unfold.name}\` declares no \`in:\` — an unfold ` +
+                    `takes a seed (\`lc.md\` §2.2's \`unfold [T] s {…}\`), and ` +
+                    `T-Unfold-Data premises one, so there is no seedless form to ` +
+                    `emit; declare the seed the constant is built from`,
+            })
+        }
+        return
+    }
+
+    // **Exhaustiveness over the seed's variants, and nothing else.** A seed always
+    // *is* one of its type's variants, so one arm per variant is total by
+    // construction — no expression decides anything, and there is no premise left
+    // for a checker to discharge at run time.
+    const seen = new Set<string>()
+    for (const arm of unfold.arms) {
+        const variantName = arm.head.variant
+        if (variantName === undefined) {
+            errors.push({
+                reason: "wildcard-arm",
+                message: `\`unfold ${unfold.name}\` uses a wildcard arm — an unfold arm must ` +
+                    `name the seed variant it handles, because the payload is typed ` +
+                    `against that variant's fields`,
+            })
+            continue
+        }
+        const variant = seed.find((v) => v.name === variantName)
+        if (variant === undefined) {
+            errors.push({
+                reason: "unknown-variant",
+                message: `\`unfold ${unfold.name}\` has an arm for "${variantName}", which ` +
+                    `the seed type declares no variant of`,
+            })
+            continue
+        }
+        declareBinding(
+            variantName,
+            seen,
+            "duplicate-arm",
+            `\`unfold ${unfold.name}\` declares an arm for "${variantName}" more than ` +
+                `once — one arm per seed variant, so the second handles a seed the ` +
+                `first already answered`,
+            errors,
+        )
+        // The head binds the **seed** variant's fields, flat: one binder per field,
+        // in declaration order, with `:name` claiming the field is also named
+        // `name`. It is not a nested pattern — `Slice remaining: (Succ ...)` does
+        // not parse — so a variant's inner shape cannot be destructured here.
+        validateArmBindings(unfold, variant, { head: arm.head } as CaseArm, errors)
+        validateUnfoldArm(decl, unfold, arm, declaresIn, table, errors)
+    }
+
+    for (const variant of seed) {
+        if (!seen.has(variant.name)) {
+            errors.push({
+                reason: "incomplete-arms",
+                message: `\`unfold ${unfold.name}\` has no arm for the seed variant ` +
+                    `"${variant.name}" — every seed variant needs one, or a seed of ` +
+                    `that shape has no result and the declaration is not total`,
+            })
+        }
+    }
+}
+
+/**
+ * The variants an unfold's arms are keyed by: the seed type's own.
+ *
+ * `undefined` when there is no seed type to read them from — no `in:`, or an `in:`
+ * whose entry is not a type. **Both are the only cases that reach here**, which is
+ * narrower than "a seed with no variants": a pattern carrier such as `Int` creates
+ * no `table.types` entry at all (`grammar.ts` lists pattern members as
+ * unimplemented), and `Family` in `in:` is already rejected as `unknown-type` by
+ * `validateSpec` before this runs. So the branch below reports *no usable seed*,
+ * and the "no variants" reading is not a state the checker can produce.
+ */
+function seedVariants(
+    unfold: UnfoldDecl,
+    table: DeclarationTable,
+): readonly ResolvedVariant[] | undefined {
+    const entry = unfold.spec?.entries.find((e) => e.key === "in")
+    if (entry === undefined || entry.kind !== "type") return undefined
+    const seedType = table.types.get(entry.type.name)
+    if (seedType === undefined) return undefined
+    return seedType.variants
+}
+
+/**
+ * A data unfold has no `out:`, and writing one is an error rather than a no-op.
+ *
+ * The result is the declaring type — there is nothing to choose — so the only
+ * spelling an `out:` could take is `Family`, which `prelude.md` §3 bans from a
+ * result because no value is `<: Family`. Accepting it would leave a declaration
+ * asserting that every arm returns something nobody can hold, and silently
+ * ignoring it would leave the author believing they had chosen something. Naming
+ * the reason is the only useful response.
+ */
+function rejectUnfoldOut(
+    unfold: UnfoldDecl,
+    decl: DataDecl,
+    errors: ResolutionError[],
+): void {
+    if (unfold.spec?.entries.some((e) => e.key === "out") !== true) return
+    errors.push({
+        reason: "invalid-field-type",
+        message: `\`unfold ${unfold.name}\` declares \`out:\`, but a data unfold ` +
+            `builds "${decl.name}" itself — its result is the declaring type, so ` +
+            `there is nothing to name and no \`out:\` to write`,
+    })
+}
+
+/**
+ * Resolve an unfold arm's guard and payload as expressions.
+ *
+ * An arm's scope is its own head plus `in` when the declaration takes a seed.
+ * `self` is *not* in scope: in a `data` unfold the arms build the value rather
+ * than observe it, so there is no constructed value to name — that is the codata
+ * unfold's binding, and the two are different constructs (`lc.md` §5.4).
+ *
+ * The payload is the arm's only expression. There is no guard to walk, which is
+ * what leaves nothing in an arm whose value could disagree with the seed variant
+ * that selected it.
+ */
+function validateUnfoldArm(
+    decl: DataDecl,
+    unfold: UnfoldDecl,
+    arm: UnfoldArm,
+    declaresIn: boolean,
+    table: DeclarationTable,
+    errors: ResolutionError[],
+): void {
+    const scope = new Set<string>(arm.head.bindings.map((b) => b.name.text))
+    if (declaresIn) scope.add("in")
+    const context: ReferenceContext = {
+        owner: "fold-arm",
+        schemes: declaredSchemes(unfold.spec),
+        declared: new Set(),
+        carrier: decl.name,
+    }
+    validateExpression(arm.payload, table, errors, scope, context)
 }
 
 /**
@@ -1066,7 +1540,9 @@ function validateFold(
  * A fold without one has no `in` to read, so naming it there is an error rather
  * than a reference to nothing.
  */
-function declaresInParameter(decl: FoldDecl | MapDecl): boolean {
+function declaresInParameter(
+    decl: FoldDecl | MapDecl | UnfoldDecl,
+): boolean {
     return decl.spec?.entries.some((entry) => entry.key === "in") ?? false
 }
 
@@ -1417,11 +1893,18 @@ function validateArm(
  * emitter's to spell from the declaration.
  */
 function validateArmBindings(
-    fold: FoldDecl,
+    fold: FoldDecl | UnfoldDecl,
     variant: ResolvedVariant,
     arm: CaseArm,
     errors: ResolutionError[],
 ): void {
+    // An **unfold** arm's head binds the SEED variant's fields, flat — one binder
+    // per field, in declaration order — so the arity rule is the same one a fold's
+    // arm has, one type over. It is not a nested pattern: a variant's *inner* shape
+    // cannot be destructured, which is why a one-variant seed admits exactly one arm.
+    // The payload then reads those bindings to build the declaring type's field list. This is what a target-keyed head could not check: it bound
+    // the whole seed as one value, so the arity said nothing about the variant it
+    // named.
     // A `@name` binding is a **machine parameter**, not a field, so the field
     // arity counts author bindings only: `Succ :pred @in` binds one field and a
     // parameter, and the parameter is not a second field.
@@ -1435,7 +1918,8 @@ function validateArmBindings(
                 ? `the arm for "${variant.name}" binds ${bound} name(s), but the variant has ` +
                     `${fields} field(s) — every field must be bound`
                 : `the arm for "${variant.name}" binds ${bound} name(s), but the variant has ` +
-                    `${fields} field(s) and \`fold ${fold.name}\` binds no extra argument — ` +
+                    `${fields} field(s) and \`${fold.kind === "unfoldDecl" ? "unfold" : "fold"}` +
+                    ` ${fold.name}\` binds no extra argument — ` +
                     `the \`in:\` value is read from the body as \`in\``,
         })
         return
@@ -2462,6 +2946,28 @@ function validateConstruction(
 }
 
 /**
+ * The type that declares `name` as an unfold, if any.
+ *
+ * An **introduction operation is a constructor** as far as a reader is concerned:
+ * it takes a seed and produces a value of the declaring type, which is what
+ * `Cons` does too. So a construction position may name one, and both spellings
+ * work — bare (`Range`) and qualified (`NatList Range`) — because a user cannot
+ * be expected to know that one is a variant and the other is an operation. The
+ * declaration's casing carries that fact instead: `unfold` is PascalCase-only
+ * (`grammar.ts`'s `unfoldNameProd`), so a PascalCase name in a construction
+ * position is either a variant or an unfold and nothing else.
+ */
+function unfoldOwnerOf(
+    name: string,
+    table: DeclarationTable,
+): string | undefined {
+    for (const type of table.types.values()) {
+        if (type.unfolds.some((unfold) => unfold.name === name)) return type.name
+    }
+    return undefined
+}
+
+/**
  * A bare construction's declaring types, or `undefined` when the name is
  * unknown or ambiguous (each already reported).
  */
@@ -2472,6 +2978,12 @@ function resolveBareConstructor(
 ): readonly string[] | undefined {
     const candidates = table.variants.get(name)
     if (candidates === undefined || candidates.length === 0) {
+        // **An unfold is an introduction operation, so it is a constructor to a
+        // reader** — `Range` and `NatList Range` are both spellings of the same
+        // thing, and neither is an accident. A declaration's casing says which
+        // (`unfold` is PascalCase-only), so a PascalCase name that is no variant
+        // is looked up as an unfold before being rejected.
+        if (unfoldOwnerOf(name, table) !== undefined) return []
         errors.push({
             reason: "unknown-constructor",
             message: `"${name}" is not a declared variant — a construction must name a variant ` +
@@ -2521,6 +3033,9 @@ function resolveQualifiedConstructor(
         )
         return undefined
     }
+    // An unfold declared in this type is a constructor of it, so a qualified
+    // reference to one resolves the same way a variant does.
+    if (type.unfolds.some((u) => u.name === name)) return [qualifier]
     if (!type.variants.some((v) => v.name === name)) {
         errors.push({
             reason: "bad-qualifier",

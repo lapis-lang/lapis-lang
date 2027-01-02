@@ -186,12 +186,16 @@ Deno.test("Ω: declare rejects a duplicate operation name", () => {
     )
 })
 
-Deno.test("Ω: declare rejects a PascalCase operation name", () => {
+Deno.test("Ω: declare admits a PascalCase operation name", () => {
+    // PascalCase is how an INTRODUCTION operation is named (`unfold Range`), so
+    // `Ω` must accept one — the `#` sigil keeps `#Range(a)` from being read as
+    // the variant `Range`, so the namespaces do not collide in emitted text.
+    // Which side of the line a declaration is on is the surface grammar's rule
+    // (`unfold` is PascalCase-only, `fold`/`map`/`scan` camelCase-only), not
+    // this registry's.
     const ops = new OpRegistry()
-    assertThrows(
-        () => ops.declare(new OpSig("Add", [nat, nat], nat, "Zero()"), permissive),
-        OpDeclarationError,
-    )
+    ops.declare(new OpSig("Range", [nat], nat, "Zero()"), permissive)
+    assertEquals(ops.unique("Range") !== undefined, true)
 })
 
 Deno.test("Ω: declare rejects an operation named with a built-in call form", () => {
